@@ -1,0 +1,67 @@
+# Dependências e gerenciador de pacotes
+node_modules/
+.pnpm-store/
+.pnp
+.pnp.js
+
+# Variáveis de ambiente e segredos (nunca versionar)
+.env
+.env.local
+.env.*.local
+*.secret
+*.secrets
+
+# Certificados e chaves TLS/MQTT (nunca versionar)
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.pfx
+*.jks
+infrastructure/mqtt/certs/*
+!infrastructure/mqtt/certs/.gitkeep
+
+# Build e artefatos compilados
+dist/
+build/
+out/
+.next/
+.turbo/
+.cache/
+*.tsbuildinfo
+
+# React Native / Mobile
+apps/mobile/android/app/build/
+apps/mobile/android/.gradle/
+apps/mobile/ios/Pods/
+apps/mobile/ios/build/
+*.hbc
+.metro-health-check*
+
+# Logs e diagnóstico
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Cobertura de testes
+coverage/
+
+# Volumes locais de infraestrutura
+infrastructure/docker/data/
+infrastructure/postgres/data/
+infrastructure/mqtt/data/
+infrastructure/mqtt/log/
+
+# Sistema operacional e IDEs
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo

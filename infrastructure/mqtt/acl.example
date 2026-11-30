@@ -1,0 +1,15 @@
+# ==============================================================================
+# MoraVoz 2.0 — Modelo Estrutural de ACL MQTT Multiempresa
+# ==============================================================================
+# Convenção de tópicos segregados por empresa (tenant):
+#   moravoz/<tenantId>/telemetry/#
+#   moravoz/<tenantId>/commands/#
+#   moravoz/<tenantId>/events/#
+#   moravoz/<tenantId>/status/#
+#
+# Substituir por regras provisionadas dinamicamente nas etapas futuras.
+# Nenhum usuário, dispositivo ou credencial real é definido nesta etapa.
+# ==============================================================================
+
+# Exemplo de padrão (pattern) de isolamento por identidade de cliente:
+# pattern readwrite moravoz/%u/#

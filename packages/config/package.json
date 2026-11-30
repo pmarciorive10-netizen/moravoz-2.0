@@ -1,0 +1,12 @@
+{
+  "name": "@moravoz/config",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Configurações base compartilhadas (TypeScript) do monorepositório MoraVoz 2.0",
+  "exports": {
+    "./tsconfig/base.json": "./tsconfig/base.json",
+    "./tsconfig/nextjs.json": "./tsconfig/nextjs.json",
+    "./tsconfig/nestjs.json": "./tsconfig/nestjs.json",
+    "./tsconfig/react-native.json": "./tsconfig/react-native.json"
+  }
+}

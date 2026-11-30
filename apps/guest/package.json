@@ -1,0 +1,27 @@
+{
+  "name": "@moravoz/guest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Acesso web dos hóspedes da plataforma MoraVoz 2.0 (Next.js)",
+  "scripts": {
+    "dev": "next dev --port 3002",
+    "build": "NODE_ENV=production next build",
+    "start": "next start --port 3002",
+    "typecheck": "tsc --noEmit",
+    "clean": "rm -rf .next out"
+  },
+  "dependencies": {
+    "@moravoz/brand": "workspace:*",
+    "@moravoz/shared-types": "workspace:*",
+    "next": "15.5.29",
+    "react": "19.0.9",
+    "react-dom": "19.0.9"
+  },
+  "devDependencies": {
+    "@moravoz/config": "workspace:*",
+    "@types/node": "22.13.10",
+    "@types/react": "19.0.10",
+    "@types/react-dom": "19.0.4",
+    "typescript": "5.7.3"
+  }
+}

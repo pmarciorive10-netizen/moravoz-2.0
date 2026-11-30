@@ -1,0 +1,19 @@
+{
+  "name": "@moravoz/shared-types",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Contratos e tipos TypeScript compartilhados com suporte multiempresa na plataforma MoraVoz 2.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@moravoz/config": "workspace:*",
+    "typescript": "5.7.3"
+  }
+}

@@ -1,0 +1,27 @@
+# ==============================================================================
+# MoraVoz 2.0 — Modelo Estrutural Eclipse Mosquitto 2.0 (MQTT com TLS)
+# ==============================================================================
+# Nenhuma porta sem TLS (1883) deve ser exposta.
+# Certificados devem ser montados em /mosquitto/certs fora do controle de versão.
+# ==============================================================================
+
+persistence true
+persistence_location /mosquitto/data/
+log_dest file /mosquitto/log/mosquitto.log
+log_dest stdout
+
+# Segurança base: desabilitar acesso anônimo desde a concepção
+allow_anonymous false
+
+# Listener exclusivamente com TLS 1.2+
+listener 8883
+protocol mqtt
+tls_version tlsv1.2
+
+cafile /mosquitto/certs/ca.crt
+certfile /mosquitto/certs/server.crt
+keyfile /mosquitto/certs/server.key
+
+# Autenticação mútua (mTLS) recomendada para módulos físicos em etapas futuras
+require_certificate true
+use_identity_as_username true

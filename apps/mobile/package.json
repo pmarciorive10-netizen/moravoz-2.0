@@ -1,0 +1,25 @@
+{
+  "name": "@moravoz/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aplicativo dos moradores da plataforma MoraVoz 2.0 (React Native)",
+  "scripts": {
+    "start": "react-native start",
+    "android": "react-native run-android",
+    "ios": "react-native run-ios",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@moravoz/brand": "workspace:*",
+    "@moravoz/shared-types": "workspace:*",
+    "react": "19.0.9",
+    "react-native": "0.78.2"
+  },
+  "devDependencies": {
+    "@moravoz/config": "workspace:*",
+    "@react-native/babel-preset": "0.78.2",
+    "@react-native/metro-config": "0.78.2",
+    "@types/react": "19.0.10",
+    "typescript": "5.7.3"
+  }
+}

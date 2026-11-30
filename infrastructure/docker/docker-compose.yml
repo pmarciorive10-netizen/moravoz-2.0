@@ -1,0 +1,42 @@
+# Estrutura base de infraestrutura para desenvolvimento local (Etapa 1)
+# Nenhuma credencial padrão está hardcoded; todas as variáveis devem vir de .env local.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: moravoz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Defina POSTGRES_DB no arquivo .env local}
+      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER no arquivo .env local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env local}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - moravoz_postgres_data:/var/lib/postgresql/data
+      - ../postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - moravoz_internal
+
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0
+    container_name: moravoz-mqtt-tls
+    restart: unless-stopped
+    ports:
+      - "${MQTT_TLS_PORT:-8883}:8883"
+    volumes:
+      - ../mqtt/mosquitto.conf.template:/mosquitto/config/mosquitto.conf:ro
+      - ../mqtt/certs:/mosquitto/certs:ro
+      - moravoz_mqtt_data:/mosquitto/data
+      - moravoz_mqtt_log:/mosquitto/log
+    networks:
+      - moravoz_internal
+
+volumes:
+  moravoz_postgres_data:
+  moravoz_mqtt_data:
+  moravoz_mqtt_log:
+
+networks:
+  moravoz_internal:
+    driver: bridge

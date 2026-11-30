@@ -1,0 +1,28 @@
+{
+  "name": "moravoz-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma MoraVoz 2.0 — Sua casa sempre ao seu alcance.",
+  "packageManager": "pnpm@9.15.4",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pmarciorive10-netizen/moravoz-2.0.git"
+  },
+  "scripts": {
+    "dev:web": "pnpm --filter @moravoz/web dev",
+    "dev:guest": "pnpm --filter @moravoz/guest dev",
+    "dev:mobile": "pnpm --filter @moravoz/mobile start",
+    "dev:backend": "pnpm --filter @moravoz/backend start:dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "pnpm -r --if-present lint",
+    "clean": "pnpm -r --if-present clean"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}
