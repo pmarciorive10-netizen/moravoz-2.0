@@ -1,0 +1,34 @@
+import {
+  MiddlewareConsumer,
+  Module,
+  type NestModule,
+  RequestMethod,
+} from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { GlobalHttpExceptionFilter } from '../shared/filters/global-http-exception.filter';
+import { SharedModule } from '../shared/shared.module';
+import { DatabaseModule } from './database/database.module';
+import { HealthController } from './health/health.controller';
+import { HealthService } from './health/health.service';
+import { RequestContextMiddleware } from './tenancy/request-context.middleware';
+import { TenancyModule } from './tenancy/tenancy.module';
+
+@Module({
+  imports: [TenancyModule, SharedModule, DatabaseModule],
+  controllers: [HealthController],
+  providers: [
+    HealthService,
+    {
+      provide: APP_FILTER,
+      useClass: GlobalHttpExceptionFilter,
+    },
+  ],
+  exports: [TenancyModule, SharedModule, DatabaseModule, HealthService],
+})
+export class CoreModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer
+      .apply(RequestContextMiddleware)
+      .forRoutes({ path: '*path', method: RequestMethod.ALL });
+  }
+}

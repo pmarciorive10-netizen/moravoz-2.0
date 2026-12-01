@@ -6,6 +6,8 @@ node_modules/
 
 # Variáveis de ambiente e segredos (nunca versionar)
 .env
+.env.*
+!.env.example
 .env.local
 .env.*.local
 *.secret
@@ -19,6 +21,7 @@ node_modules/
 *.p12
 *.pfx
 *.jks
+*.keystore
 infrastructure/mqtt/certs/*
 !infrastructure/mqtt/certs/.gitkeep
 
@@ -30,6 +33,7 @@ out/
 .turbo/
 .cache/
 *.tsbuildinfo
+next-env.d.ts
 
 # React Native / Mobile
 apps/mobile/android/app/build/

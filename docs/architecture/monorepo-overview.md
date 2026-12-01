@@ -9,7 +9,7 @@ O repositório `moravoz-2.0` adota o modelo de **monorepositório com pnpm works
 | `apps/web` | `@moravoz/web` | Next.js `15.5.29` | Painel administrativo e técnico |
 | `apps/mobile` | `@moravoz/mobile` | React Native `0.78.2` | Aplicativo dos moradores |
 | `apps/guest` | `@moravoz/guest` | Next.js `15.5.29` | Acesso web dos hóspedes |
-| `backend` | `@moravoz/backend` | NestJS `11.0.12` | API central e regras de negócio |
+| `backend` | `@moravoz/backend` | NestJS `11.2.12` | API central e regras de negócio |
 | `packages/brand` | `@moravoz/brand` | TypeScript `5.7.3` | Tokens oficiais da identidade visual |
 | `packages/config` | `@moravoz/config` | TypeScript `5.7.3` | Perfis compartilhados de `tsconfig` |
 | `packages/shared-types` | `@moravoz/shared-types` | TypeScript `5.7.3` | Contratos multiempresa e MQTT |

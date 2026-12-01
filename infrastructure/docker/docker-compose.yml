@@ -8,8 +8,11 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?Defina POSTGRES_DB no arquivo .env local}
-      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER no arquivo .env local}
+      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER (bootstrap administrativo) no arquivo .env local}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env local}
+      MORAVOZ_MIGRATOR_PASSWORD: ${MORAVOZ_MIGRATOR_PASSWORD:?Defina MORAVOZ_MIGRATOR_PASSWORD no arquivo .env local}
+      MORAVOZ_APP_PASSWORD: ${MORAVOZ_APP_PASSWORD:?Defina MORAVOZ_APP_PASSWORD no arquivo .env local}
+      MORAVOZ_GLOBAL_ADMIN_PASSWORD: ${MORAVOZ_GLOBAL_ADMIN_PASSWORD:-}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:

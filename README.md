@@ -44,7 +44,7 @@ moravoz-2.0/
 | Linguagem | TypeScript | `5.7.3` |
 | Frontend Web (`apps/web`, `apps/guest`) | Next.js + React | `15.5.29` / `19.0.9` |
 | Aplicativo Moradores (`apps/mobile`) | React Native + React | `0.78.2` / `19.0.9` |
-| Backend (`backend`) | NestJS | `11.0.12` |
+| Backend (`backend`) | NestJS | `11.2.12` |
 | Banco de Dados | PostgreSQL | `16` |
 | Comunicação de Módulos | MQTT com TLS (Eclipse Mosquitto) | `2.0` (porta `8883`) |
 
