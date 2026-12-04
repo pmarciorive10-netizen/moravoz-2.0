@@ -33,6 +33,8 @@ export interface CallCreated {
   readonly visitorName: string;
   readonly organizationName: string;
   readonly unitCode: string;
+  /** Unidade chamada (o push usa-a quando a chamada não é dirigida). */
+  readonly targetUnitId: string;
   /** Morador escolhido pelo visitante (nulo = chamada para a unidade). */
   readonly targetUserId: string | null;
   readonly status: 'ringing';
@@ -240,6 +242,7 @@ export class CallService {
       visitorName: name,
       organizationName: invitation.organizationName,
       unitCode: invitation.unitCode,
+      targetUnitId: invitation.unitId,
       targetUserId,
       status: 'ringing',
       createdAt: toIsoString(created.ring_started_at),

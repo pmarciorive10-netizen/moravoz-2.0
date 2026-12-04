@@ -10,6 +10,7 @@ import { GuestRateLimiter } from '../guest/guest-rate-limiter';
 import { GENERIC_INVITATION_FAILURE_MESSAGE } from '../guest/guest.service';
 import { CallsGateway } from './calls.gateway';
 import { CallService, type CallCreated } from './call.service';
+import { PushService } from '../push/push.service';
 
 interface GuestRequestLike {
   readonly ip?: string;
@@ -46,6 +47,12 @@ function clientIp(request: GuestRequestLike): string {
  * A sinalização (oferta/resposta SDP, ICE, aceitar, recusar, desligar)
  * corre no gateway WebSocket (`/calls`), não aqui. O toque expira ao
  * fim de 60 s sem atendimento (`ringing` -> `missed`).
+ *
+ * A seguir ao toque por Socket.IO, o controlador dispara também o push
+ * FCM ao morador-alvo (`PushService.sendIncomingCall`, sem esperar pela
+ * resposta): é o push que acorda o app fechado ou em segundo plano. O
+ * envio é fail-safe — sem FCM configurado, a chamada continua só por
+ * Socket.IO e este pedido nunca falha por causa do push.
  */
 @Controller('guest')
 export class CallsController {
@@ -53,6 +60,7 @@ export class CallsController {
     private readonly callService: CallService,
     private readonly callsGateway: CallsGateway,
     private readonly guestRateLimiter: GuestRateLimiter,
+    private readonly pushService: PushService,
   ) {}
 
   @Post('calls')
@@ -77,6 +85,9 @@ export class CallsController {
       residentUserId,
     );
     this.callsGateway.notifyIncomingCall(created);
+    // Push FCM ao morador-alvo (acorda o app fechado/em segundo plano).
+    // Sem esperar: o envio nunca atrasa nem falha esta resposta.
+    void this.pushService.sendIncomingCall(created);
     return created;
   }
 }

@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "1005826831960",
+    "project_id": "moravoz-app",
+    "storage_bucket": "moravoz-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1005826831960:android:322d0345da31b59aa43c2d",
+        "android_client_info": {
+          "package_name": "br.com.moravoz.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDuRhX2BThM8g6_n5bvyHjgIDu0XAf2FzE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1005826831960:android:a6415c5e109700f6a43c2d",
+        "android_client_info": {
+          "package_name": "br.moravoz.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDuRhX2BThM8g6_n5bvyHjgIDu0XAf2FzE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1005826831960:android:6e00dcef7e963fd8a43c2d",
+        "android_client_info": {
+          "package_name": "com.moravoz"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDuRhX2BThM8g6_n5bvyHjgIDu0XAf2FzE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

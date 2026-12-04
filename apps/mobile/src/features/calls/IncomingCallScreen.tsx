@@ -3,8 +3,8 @@
 // Mostra quem está a chamar (nome do visitante e unidade) e deixa o
 // morador aceitar ou recusar. Aceitar pede a câmara e o microfone e
 // avisa o gateway (`call-accept`); recusar avisa `call-decline`.
-// Sem notificação push nesta versão: esta tela só aparece com o app
-// aberto (primeiro plano).
+// Chega aqui pelo toque do socket (app aberto) ou pela notificação
+// push (app fechado/em segundo plano) — ver services/push-notifications.ts.
 import { Pressable, Text, View } from 'react-native';
 import type { IncomingCallEvent } from '../../services/calls';
 import { styles } from '../../app/styles';

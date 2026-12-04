@@ -137,14 +137,20 @@ com RN ≥ 0.60) e `@react-native-async-storage/async-storage@2.2.0`.
   `moravoz-debug-apk`). Não há APK de release assinado nem publicação
   nas lojas nesta versão.
 
-### Limitação conhecida: sem notificação push
+### Notificação push (FCM) — chamada com o app fechado/em segundo plano
 
-A chamada **só toca com o app aberto (primeiro plano)**. Não há
-FCM (Android) nem APNs (iOS) nesta versão: com o app fechado ou em
-segundo plano, o morador não recebe o toque e a chamada expira ao fim
-de 60 segundos (`missed`). O próximo passo é a notificação push com
-`data` da chamada + `CallKeep`/serviço em primeiro plano, o que exige
-projeto Firebase e certificados APNs.
+A chamada chega por **push FCM** quando o app não está aberto (ver
+`docs/architecture/push-notifications.md`): o app regista o token FCM
+no backend (`POST /mobile/push-token`), e o `POST /guest/calls`
+envia uma mensagem `data` ao morador-alvo a seguir ao toque por
+Socket.IO. Com o app fechado ou em segundo plano, o handler em
+segundo plano mostra a notificação de chamada (Notifee: alta
+prioridade, som em repetição, vibração, full-screen intent) e tocar
+nela abre o app na tela de chamada recebida. Com o app aberto, o
+socket continua a ser o caminho do toque (dedupe por `callId`).
+
+Falta a service account do Firebase no backend (o envio é fail-safe
+sem ela): ver o documento de push para o que falta configurar.
 
 ## Painel web (`apps/web`)
 
@@ -174,8 +180,9 @@ permissão veem a mensagem correspondente em vez do botão.
    (vídeo preto). O próximo passo é um servidor TURN (ex.: coturn).
 2. **Sem hardware de portão e sem broker MQTT:** `POST /gate/open`
    regista o comando com `device_offline`; nada abre fisicamente.
-3. **Sem notificação push:** a chamada só toca com o app aberto (ver
-   acima).
+3. **Sem APNs (iOS):** o push FCM está feito para Android; o iOS
+   precisa do certificado APNs no Firebase e do código iOS no app
+   (ainda não feito — ver `docs/architecture/push-notifications.md`).
 4. **Um só servidor:** o gateway guarda as salas em memória; com
    várias instâncias do backend seria preciso um adaptador (ex.: Redis).
 5. **Sessão curta:** o JWT expira ao fim de 15 minutos; o app volta

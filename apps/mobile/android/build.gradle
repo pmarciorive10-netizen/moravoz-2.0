@@ -15,6 +15,9 @@ buildscript {
         classpath("com.android.tools.build:gradle")
         classpath("com.facebook.react:react-native-gradle-plugin")
         classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")
+        // Plugin do Firebase (google-services.json): lê a configuração
+        // do projeto moravoz-app para o FCM (notificações push).
+        classpath("com.google.gms:google-services:4.4.3")
     }
 }
 

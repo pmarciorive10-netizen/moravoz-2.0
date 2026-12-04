@@ -10,9 +10,10 @@
 // O servidor só entrega a sinalização (oferta/resposta SDP e ICE) ao
 // outro participante da sala; nunca interpreta nem guarda o conteúdo.
 //
-// A chamada só funciona com o app aberto (primeiro plano): não há
-// notificação push com o app em segundo plano nesta versão — ver o
-// documento de arquitetura.
+// A chamada só funciona com o app aberto (primeiro plano) —
+// exceto pelo push: com o app fechado ou em segundo plano, a chamada
+// chega por FCM (ver services/push-notifications.ts) e abre a tela
+// de chamada recebida; com o app aberto, o socket entrega o toque.
 // ===========================================================================
 
 import { PermissionsAndroid, Platform } from 'react-native';

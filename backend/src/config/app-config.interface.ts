@@ -51,6 +51,19 @@ export interface AuthJwtConfig {
   readonly verificationEnabled: boolean;
 }
 
+export interface FirebaseConfig {
+  /**
+   * JSON inline da service account do Firebase (chave privada de
+   * servidor), ou `null` quando não configurada. Nunca é registada
+   * em logs nem devolvida em respostas — ver
+   * `FirebaseMessagingService` (o envio FCM é fail-safe: sem ela,
+   * as chamadas continuam só por Socket.IO).
+   */
+  readonly serviceAccountJson: string | null;
+  /** Caminho no disco para o JSON da service account (alternativa). */
+  readonly serviceAccountPath: string | null;
+}
+
 export interface AppConfig {
   readonly nodeEnv: NodeEnvironment;
   readonly isProduction: boolean;
@@ -60,6 +73,7 @@ export interface AppConfig {
   readonly globalAdminDatabase: DatabaseConfig | null;
   readonly cors: CorsConfig;
   readonly authJwt: AuthJwtConfig;
+  readonly firebase: FirebaseConfig;
 }
 
 export interface SafeAppConfigSummary {
@@ -83,4 +97,5 @@ export interface SafeAppConfigSummary {
     readonly signingEnabled: boolean;
     readonly verificationEnabled: boolean;
   };
+  readonly firebaseConfigured: boolean;
 }

@@ -5,13 +5,14 @@
 // Navegação simples por estado (sem biblioteca de navegação nesta
 // primeira versão de teste).
 //
-// A chamada só toca com o app aberto (primeiro plano): quando o
-// morador está logado, o app liga-se ao gateway de sinalização
-// (`/calls`) com o JWT e aguarda o evento `incoming-call`. A tela
-// de chamada recebida toca o toque padrão do sistema em repetição
-// com vibração (ver services/ringtone.ts) até atender, recusar ou
-// a chamada expirar. Não há notificação push com o app em segundo
-// plano nesta versão — ver docs/architecture/live-call.md.
+// A chamada toca por Socket.IO com o app aberto (primeiro plano):
+// quando o morador está logado, o app liga-se ao gateway de
+// sinalização (`/calls`) com o JWT e aguarda o evento `incoming-call`.
+// Com o app fechado ou em segundo plano, a chamada chega por push FCM
+// (ver services/push-notifications.ts): a notificação de chamada abre
+// o app na tela de chamada recebida. A tela de chamada recebida toca
+// o toque padrão do sistema em repetição com vibração (ver
+// services/ringtone.ts) até atender, recusar ou a chamada expirar.
 //
 // A mídia é WebRTC direta (P2P) com o navegador do visitante. O
 // visitante é quem inicia a oferta SDP (depois de receber
@@ -51,6 +52,13 @@ import {
   stopCallKeepAlive,
 } from '../services/call-keep-alive';
 import { startRingtone, stopRingtone } from '../services/ringtone';
+import {
+  cancelIncomingCallNotification,
+  getInitialPushCall,
+  registerCurrentPushToken,
+  subscribeToPushCalls,
+  unregisterCurrentPushToken,
+} from '../services/push-notifications';
 import {
   flushPendingCrashReport,
   setCrashContext,
@@ -122,6 +130,10 @@ export function App() {
   // toque mostra-se como antes (o banco bloqueia na mesma um
   // atendimento por outro morador).
   const userIdRef = useRef<string | null>(null);
+  // Chamada recebida que lançou o app a partir da notificação push
+  // (app fechado): fica pendente até o socket de sinalização ligar,
+  // porque o toque por socket já passou quando o app estava fechado.
+  const pendingPushCallRef = useRef<IncomingCallEvent | null>(null);
 
   const cleanupCallMedia = useCallback(() => {
     pcRef.current?.close();
@@ -136,6 +148,10 @@ export function App() {
   const endCallLocally = useCallback(
     (message: string) => {
       stopCallKeepAlive();
+      const endedCall = activeCallRef.current;
+      if (endedCall) {
+        void cancelIncomingCallNotification(endedCall.callId);
+      }
       setCallEndMessage(message);
       activeCallRef.current = null;
       setActiveCall(null);
@@ -147,6 +163,12 @@ export function App() {
   );
 
   const handleLogout = useCallback(() => {
+    const jwt = tokenRef.current;
+    if (jwt) {
+      // Apaga o token push no backend (best-effort): o aparelho
+      // deixa de receber as chamadas deste morador.
+      void unregisterCurrentPushToken(jwt);
+    }
     stopCallKeepAlive();
     socketRef.current?.disconnect();
     socketRef.current = null;
@@ -155,11 +177,35 @@ export function App() {
     activeCallRef.current = null;
     setActiveCall(null);
     setIncomingCall(null);
+    pendingPushCallRef.current = null;
     tokenRef.current = null;
     userIdRef.current = null;
     setToken(null);
     setScreen('login');
   }, [cleanupCallMedia]);
+
+  /**
+   * Mostra a tela de chamada recebida para um toque — do socket ou do
+   * push (mesma regra nos dois caminhos). Chamada dirigida a outro
+   * morador não toca aqui; um toque que já está no ecrã não duplica
+   * (dedupe por `callId` — o push e o socket podem entregar a mesma
+   * chamada com o app aberto). A notificação de chamada (se houver)
+   * dá lugar à tela do app.
+   */
+  const showIncomingCall = useCallback((event: IncomingCallEvent) => {
+    if (
+      event.targetUserId &&
+      userIdRef.current &&
+      event.targetUserId !== userIdRef.current
+    ) {
+      return;
+    }
+    void cancelIncomingCallNotification(event.callId);
+    setIncomingCall((current) => current ?? event);
+    setScreen((current) =>
+      current === 'home' || current === 'incoming' ? 'incoming' : current,
+    );
+  }, []);
 
   const connectCallSocket = useCallback(
     (jwt: string) => {
@@ -168,25 +214,25 @@ export function App() {
       }
       const socket = connectResidentCallSocket(jwt);
       socketRef.current = socket;
-      socket.on('connect', () => setSignalingConnected(true));
+      socket.on('connect', () => {
+        setSignalingConnected(true);
+        // O app foi lançado por uma notificação push (app fechado):
+        // o toque por socket já passou, por isso mostra-se a chamada
+        // pendente agora que há socket para atender.
+        const pending = pendingPushCallRef.current;
+        if (pending) {
+          pendingPushCallRef.current = null;
+          showIncomingCall(pending);
+        }
+      });
       socket.on('disconnect', () => setSignalingConnected(false));
       socket.on('incoming-call', (event: IncomingCallEvent) => {
-        // Chamada dirigida a outro morador: não toca aqui.
-        if (
-          event.targetUserId &&
-          userIdRef.current &&
-          event.targetUserId !== userIdRef.current
-        ) {
-          return;
-        }
-        setIncomingCall((current) => current ?? event);
-        setScreen((current) =>
-          current === 'home' || current === 'incoming' ? 'incoming' : current,
-        );
+        showIncomingCall(event);
       });
       socket.on(
         'incoming-call-resolved',
         (event: IncomingCallResolvedEvent) => {
+          void cancelIncomingCallNotification(event.callId);
           setIncomingCall((current) =>
             current && current.callId === event.callId ? null : current,
           );
@@ -244,7 +290,7 @@ export function App() {
       });
       socket.on('connect_error', () => setSignalingConnected(false));
     },
-    [endCallLocally],
+    [endCallLocally, showIncomingCall],
   );
 
   // Contexto enviado com o próximo relatório de crash (se houver).
@@ -276,6 +322,23 @@ export function App() {
           });
         connectCallSocket(saved);
         setScreen('home');
+        // Push das chamadas recebidas (app fechado/em segundo plano):
+        // regista o token FCM, subscreve as mensagens com o app aberto
+        // e lê a chamada que lançou o app a partir da notificação.
+        void registerCurrentPushToken(saved);
+        subscribeToPushCalls(showIncomingCall);
+        void getInitialPushCall().then((pending) => {
+          if (cancelled || !pending) {
+            return;
+          }
+          // O socket pode já estar ligado (arranque rápido): nesse
+          // caso mostra-se já; senão fica pendente até o `connect`.
+          if (socketRef.current?.connected) {
+            showIncomingCall(pending);
+          } else {
+            pendingPushCallRef.current = pending;
+          }
+        });
       } else {
         await clearSession();
         setScreen('login');
@@ -284,7 +347,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [connectCallSocket]);
+  }, [connectCallSocket, showIncomingCall]);
 
   useEffect(
     () => () => {
@@ -323,6 +386,9 @@ export function App() {
       });
     connectCallSocket(jwt);
     setScreen('home');
+    // Push das chamadas recebidas (app fechado/em segundo plano).
+    void registerCurrentPushToken(jwt);
+    subscribeToPushCalls(showIncomingCall);
   }
 
   async function acceptCall() {
@@ -382,6 +448,9 @@ export function App() {
 
   function declineCall() {
     const call = incomingCall;
+    if (call) {
+      void cancelIncomingCallNotification(call.callId);
+    }
     const socket = socketRef.current;
     if (call && socket) {
       socket.emit('call-decline', { callId: call.callId });

@@ -1,0 +1,233 @@
+import { Injectable } from '@nestjs/common';
+import { AuthSessionService } from '../auth/auth-session.service';
+import type { VerifiedAuthSession } from '../auth/auth.types';
+import { DatabaseAccessService } from '../database/database-access.service';
+import type { QueryExecutor } from '../database/database.types';
+import type { CallCreated } from '../calls/call.service';
+import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.service';
+import {
+  FirebaseMessagingService,
+  type IncomingCallPush,
+} from './firebase-messaging.service';
+import type { PushTokenInput } from './push-token';
+
+/** Resultado do envio push de uma chamada recebida. */
+export interface IncomingCallPushReport {
+  /** Tokens encontrados para o morador-alvo (ou da unidade). */
+  readonly tokensFound: number;
+  /** Envios aceites pelo Firebase. */
+  readonly sent: number;
+  /** Envios recusados pelo Firebase. */
+  readonly failed: number;
+  /** Tokens inválidos apagados da tabela. */
+  readonly invalidTokensRemoved: number;
+}
+
+/**
+ * Tokens FCM para os quais a chamada é dirigida: só o morador-alvo
+ * quando a chamada é dirigida; quando não é (chamada para a unidade,
+ * sem `targetUserId`), todos os utilizadores com vínculo ativo na
+ * unidade chamada — os mesmos que veem o toque por Socket.IO na sala
+ * do condomínio.
+ */
+const TOKENS_FOR_CALL_SQL = `
+  SELECT DISTINCT p.token AS token
+    FROM moravoz_core.push_tokens p
+   WHERE p.tenant_id = $1
+     AND (
+       ($2::uuid IS NOT NULL AND p.user_id = $2)
+       OR ($2::uuid IS NULL AND p.user_id IN (
+         SELECT m.user_id
+           FROM moravoz_core.organization_memberships m
+          WHERE m.tenant_id = $1
+            AND m.unit_id = $3
+            AND m.status = 'active'
+       ))
+     )
+`;
+
+/**
+ * Tokens push (FCM) dos moradores e envio da chamada recebida.
+ *
+ * - O registo (`POST /mobile/push-token`) e a remoção (logout) correm
+ *   sob a sessão validada do morador (`withNeonValidatedSession`, pool
+ *   `moravoz_app` com RLS do tenant): o `user_id` guardado é sempre o
+ *   da sessão, nunca o do corpo. Um token que muda de conta muda de
+ *   dono no upsert (`ON CONFLICT (token) DO UPDATE`).
+ * - O envio corre no `POST /guest/calls`, a seguir à criação da
+ *   chamada e ao toque por Socket.IO: lê os tokens do morador-alvo
+ *   pelo pool administrativo global (`withCallSystemOperation`) e
+ *   envia a mensagem `data` pelo Firebase. Nunca lança nem atrasa a
+ *   resposta da criação da chamada — sem FCM configurado, sem tokens
+ *   ou com o Firebase em baixo, a chamada continua só por Socket.IO.
+ * - Os tokens que o Firebase diz que já não existem são apagados,
+ *   para o envio seguinte não tentar outra vez.
+ */
+@Injectable()
+export class PushService {
+  constructor(
+    private readonly databaseAccessService: DatabaseAccessService,
+    private readonly authSessionService: AuthSessionService,
+    private readonly firebaseMessagingService: FirebaseMessagingService,
+    private readonly logger: SanitizedLoggerService,
+  ) {}
+
+  /** Regista (ou atualiza) o token FCM do aparelho do morador. */
+  async registerToken(
+    rawToken: string,
+    input: PushTokenInput,
+  ): Promise<{ registered: true }> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) => {
+        await executor.query(
+          `INSERT INTO moravoz_core.push_tokens
+             (tenant_id, user_id, token, platform)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (token) DO UPDATE SET
+             tenant_id = EXCLUDED.tenant_id,
+             user_id = EXCLUDED.user_id,
+             platform = EXCLUDED.platform,
+             updated_at = now()`,
+          [session.tenantId, session.userId, input.token, input.platform],
+        );
+        return { registered: true as const };
+      },
+    );
+  }
+
+  /**
+   * Apaga o token push do morador. Com `token`, apaga só esse aparelho;
+   * sem ele (logout), apaga TODOS os tokens do utilizador.
+   */
+  async unregisterToken(
+    rawToken: string,
+    token?: string,
+  ): Promise<{ removed: boolean }> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) => {
+        const result =
+          token === undefined
+            ? await executor.query(
+                `DELETE FROM moravoz_core.push_tokens
+                  WHERE tenant_id = $1
+                    AND user_id = $2`,
+                [session.tenantId, session.userId],
+              )
+            : await executor.query(
+                `DELETE FROM moravoz_core.push_tokens
+                  WHERE tenant_id = $1
+                    AND user_id = $2
+                    AND token = $3`,
+                [session.tenantId, session.userId, token],
+              );
+        return { removed: (result.rowCount ?? 0) > 0 };
+      },
+    );
+  }
+
+  /**
+   * Envia o push da chamada recebida ao morador-alvo (ou à unidade).
+   * Fail-safe: nunca lança — qualquer falha (sem FCM, sem tokens,
+   * Firebase em baixo) devolve um relatório com zero envios e a
+   * chamada continua por Socket.IO.
+   */
+  async sendIncomingCall(
+    call: CallCreated,
+  ): Promise<IncomingCallPushReport> {
+    const empty: IncomingCallPushReport = {
+      tokensFound: 0,
+      sent: 0,
+      failed: 0,
+      invalidTokensRemoved: 0,
+    };
+    try {
+      const tokens = await this.findTokensForCall(
+        call.tenantId,
+        call.targetUserId,
+        call.targetUnitId,
+      );
+      if (tokens.length === 0) {
+        return empty;
+      }
+      const push: IncomingCallPush = {
+        callId: call.callId,
+        roomId: call.roomId,
+        visitorName: call.visitorName,
+        unitCode: call.unitCode,
+        organizationName: call.organizationName,
+        targetUserId: call.targetUserId,
+        createdAt: call.createdAt,
+      };
+      const result =
+        await this.firebaseMessagingService.sendIncomingCallMessage(
+          tokens,
+          push,
+        );
+      let invalidTokensRemoved = 0;
+      if (result.invalidTokens.length > 0) {
+        invalidTokensRemoved = await this.removeTokens(
+          result.invalidTokens,
+        );
+      }
+      this.logger.info('PushService', 'Push da chamada recebida enviado', {
+        callId: call.callId,
+        tokensFound: tokens.length,
+        sent: result.successCount,
+        failed: result.failureCount,
+        invalidTokensRemoved,
+      });
+      return {
+        tokensFound: tokens.length,
+        sent: result.successCount,
+        failed: result.failureCount,
+        invalidTokensRemoved,
+      };
+    } catch {
+      this.logger.warn(
+        'PushService',
+        'Falha ao enviar o push da chamada (a chamada continua por Socket.IO).',
+        { callId: call.callId },
+      );
+      return empty;
+    }
+  }
+
+  /** Tokens FCM do morador-alvo (ou da unidade) para esta chamada. */
+  async findTokensForCall(
+    tenantId: string,
+    targetUserId: string | null,
+    targetUnitId: string,
+  ): Promise<readonly string[]> {
+    return this.databaseAccessService.withCallSystemOperation(
+      async (executor: QueryExecutor) => {
+        const result = await executor.query(TOKENS_FOR_CALL_SQL, [
+          tenantId,
+          targetUserId,
+          targetUnitId,
+        ]);
+        return (result.rows as unknown as readonly { token: string }[]).map(
+          (row) => row.token,
+        );
+      },
+    );
+  }
+
+  /** Apaga os tokens que o Firebase diz que já não existem. */
+  private async removeTokens(tokens: readonly string[]): Promise<number> {
+    if (tokens.length === 0) {
+      return 0;
+    }
+    return this.databaseAccessService.withCallSystemOperation(
+      async (executor: QueryExecutor) => {
+        const result = await executor.query(
+          `DELETE FROM moravoz_core.push_tokens
+            WHERE token = ANY($1::text[])`,
+          [tokens],
+        );
+        return result.rowCount ?? 0;
+      },
+    );
+  }
+}

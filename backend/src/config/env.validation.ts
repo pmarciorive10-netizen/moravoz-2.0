@@ -328,6 +328,17 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
 
   const authJwt = parseAuthJwtConfig(env, issues);
 
+  // Firebase Cloud Messaging (envio push das chamadas recebidas).
+  // Opcional e fail-safe: sem service account configurada o backend
+  // arranca na mesma e as chamadas continuam só por Socket.IO (ver
+  // `FirebaseMessagingService`). O JSON nunca é validado aqui para o
+  // arranque não falhar por uma credencial má — o serviço regista o
+  // aviso quando tenta iniciar o Firebase Admin.
+  const firebaseServiceAccountJson =
+    env['FIREBASE_SERVICE_ACCOUNT_JSON']?.trim() || null;
+  const firebaseServiceAccountPath =
+    env['FIREBASE_SERVICE_ACCOUNT_PATH']?.trim() || null;
+
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
   }
@@ -353,5 +364,9 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
       allowedOrigins: Object.freeze([...allowedOrigins]),
     }),
     authJwt,
+    firebase: Object.freeze({
+      serviceAccountJson: firebaseServiceAccountJson,
+      serviceAccountPath: firebaseServiceAccountPath,
+    }),
   });
 }

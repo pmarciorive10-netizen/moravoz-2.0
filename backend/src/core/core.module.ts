@@ -15,6 +15,7 @@ import { GateModule } from './gate/gate.module';
 import { GuestModule } from './guest/guest.module';
 import { HealthController } from './health/health.controller';
 import { HealthService } from './health/health.service';
+import { PushModule } from './push/push.module';
 import { RequestContextMiddleware } from './tenancy/request-context.middleware';
 import { TenancyModule } from './tenancy/tenancy.module';
 
@@ -28,6 +29,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     CallModule,
     GateModule,
     CrashReportModule,
+    PushModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -46,6 +48,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     CallModule,
     GateModule,
     CrashReportModule,
+    PushModule,
     HealthService,
   ],
 })

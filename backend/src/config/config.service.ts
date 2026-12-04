@@ -4,6 +4,7 @@ import type {
   AuthJwtConfig,
   CorsConfig,
   DatabaseConfig,
+  FirebaseConfig,
   NodeEnvironment,
   SafeAppConfigSummary,
 } from './app-config.interface';
@@ -49,6 +50,10 @@ export class AppConfigService {
     return this.config.authJwt;
   }
 
+  get firebase(): FirebaseConfig {
+    return this.config.firebase;
+  }
+
   /**
    * Resumo técnico seguro para logs de inicialização, omitindo credenciais.
    */
@@ -74,6 +79,9 @@ export class AppConfigService {
         signingEnabled: this.config.authJwt.signingEnabled,
         verificationEnabled: this.config.authJwt.verificationEnabled,
       },
+      firebaseConfigured:
+        this.config.firebase.serviceAccountJson !== null ||
+        this.config.firebase.serviceAccountPath !== null,
     };
   }
 }

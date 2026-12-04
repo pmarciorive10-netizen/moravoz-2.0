@@ -149,6 +149,64 @@ export async function listPendingVisits(
 }
 
 /**
+ * POST /mobile/push-token. Regista o token FCM do aparelho para o
+ * backend enviar a notificação de chamada recebida com o app fechado
+ * ou em segundo plano. O token nunca é guardado localmente: o
+ * Firebase gera-o e renova-o, e o app volta a enviá-lo quando muda.
+ */
+export async function registerPushToken(
+  token: string,
+  pushToken: string,
+  platform: 'android' | 'ios',
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/mobile/push-token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ token: pushToken, platform }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Registo do token push falhou (HTTP ${res.status}).`,
+    );
+  }
+}
+
+/**
+ * DELETE /mobile/push-token. Apaga o token push do morador (logout):
+ * sem `pushToken`, apaga todos os tokens do utilizador; com ele,
+ * apaga só esse aparelho. Best-effort: o logout nunca falha por isto.
+ */
+export async function unregisterPushToken(
+  token: string,
+  pushToken?: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/mobile/push-token`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(
+      pushToken === undefined ? {} : { token: pushToken },
+    ),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Remoção do token push falhou (HTTP ${res.status}).`,
+    );
+  }
+}
+
+/**
  * POST /gate/open. Regista o comando de abertura do portão na
  * auditoria. Sem dispositivo ligado, o resultado é `device_offline`
  * — o comando fica registado, mas o portão não abre.

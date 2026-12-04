@@ -19,6 +19,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Notificação de chamada em ecrã inteiro (full-screen intent do
+         Notifee) com o app fechado ou bloqueado: Android 14+ exige a
+         permissão declarada e a concessão pelo utilizador. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <application
       android:name=".MainApplication"
