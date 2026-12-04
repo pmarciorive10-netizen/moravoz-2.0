@@ -1,0 +1,77 @@
+# Android — APK de teste (Debug)
+#
+# Gera o APK Debug instalável do aplicativo MoraVoz (apps/mobile) em
+# cada push para a main que toque no app, e sob pedido manual. O APK
+# Debug é instalável num aparelho Android sem assinatura de release e
+# serve para testar a chamada ao vivo; a assinatura de release e a
+# publicação nas lojas ficam para depois (ver
+# docs/architecture/live-call.md).
+#
+# O build corre o Gradle do projeto nativo (apps/mobile/android),
+# gerado a partir do template React Native 0.78.2. O plugin do Gradle
+# do React Native é dependência de desenvolvimento do app
+# (@react-native/gradle-plugin) para que o pnpm o ligue em
+# apps/mobile/node_modules, onde o settings.gradle o espera.
+name: Android (APK Debug)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/**'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Instalar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Instalar Java 17 (Gradle 8.12)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Instalar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar Gradle 8.12
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.12
+
+      - name: Instalar dependências
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck do app
+        run: pnpm --filter @moravoz/mobile typecheck
+
+      # O wrapper do Gradle (gradle-wrapper.jar) é binário e não vai
+      # no push por snapshot (só UTF-8); o workflow usa o Gradle
+      # instalado pela ação acima, na mesma versão do wrapper (8.12).
+      - name: Gerar APK Debug
+        run: gradle assembleDebug --no-daemon
+        working-directory: apps/mobile/android
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: moravoz-debug-apk
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
