@@ -84,7 +84,9 @@ interface CallAck {
  *
  * Eventos (do servidor para os clientes):
  * - `incoming-call {callId, roomId, visitorName, unitCode,
- *   organizationName, createdAt}` — para a sala do condomínio;
+ *   organizationName, targetUserId, createdAt}` — para a sala do condomínio;
+ *   com `targetUserId`, a chamada é dirigida a esse morador (só ele
+ *   mostra o toque); nulo = chamada para a unidade, como antes;
  * - `incoming-call-resolved {callId, status}` — o toque deixou de
  *   estar pendente (atendido, recusado ou perdido);
  * - `call-answered {callId, roomId, answeredBy}` — para a sala da chamada;
@@ -125,6 +127,9 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         visitorName: call.visitorName,
         unitCode: call.unitCode,
         organizationName: call.organizationName,
+        // Chamada dirigida: só o morador-alvo mostra o toque
+        // (o app filtra por este id; nulo = chamada para a unidade).
+        targetUserId: call.targetUserId,
         createdAt: call.createdAt,
       });
     this.ringCallInfo.set(call.callId, {

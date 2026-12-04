@@ -35,6 +35,16 @@ export function isValidVisitorName(name: unknown): name is string {
   );
 }
 
+/** UUID (v1-v5) em minúsculas ou maiúsculas, com hífens. */
+export function isValidUuidFormat(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
+      value,
+    )
+  );
+}
+
 /** Linha de convite lida do banco (só os campos necessários à decisão). */
 export interface InvitationRow {
   readonly status: string;

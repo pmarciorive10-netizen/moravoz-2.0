@@ -38,6 +38,8 @@ export interface IncomingCallEvent {
   readonly visitorName: string;
   readonly unitCode: string;
   readonly organizationName: string;
+  /** Morador-alvo da chamada dirigida (nulo = chamada para a unidade). */
+  readonly targetUserId: string | null;
   readonly createdAt: string;
 }
 

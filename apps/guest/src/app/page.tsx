@@ -9,9 +9,10 @@ import {
   createCall,
   createVisitRequest,
   getInvitation,
+  getUnitResidents,
   type CallCreated,
   type InvitationView,
-  type VisitRequestCreated,
+  type UnitResident,
 } from '@/lib/api';
 import {
   connectGuestCallSocket,
@@ -21,7 +22,15 @@ import {
   type CallSignalEvent,
 } from '@/lib/calls';
 
-type Stage = 'code' | 'loading' | 'form' | 'sent';
+/**
+ * Fluxo do visitante (sem nome): código do convite -> escolhe o
+ * morador -> confirma e a chamada começa logo. O pedido de visita
+ * continua a ser registado para o painel do síndico/porteiro, com o
+ * nome genérico "Visitante"; a chamada usa o mesmo nome.
+ */
+const VISITOR_DISPLAY_NAME = 'Visitante';
+
+type Stage = 'code' | 'loading' | 'residents' | 'calling';
 
 type CallStage = 'idle' | 'ringing' | 'in-call' | 'ended';
 
@@ -60,14 +69,35 @@ function unitLabel(invitation: InvitationView): string {
     : `Unidade ${invitation.unitCode}`;
 }
 
+function roleLabel(role: string): string {
+  switch (role) {
+    case 'resident_owner':
+      return 'Proprietário';
+    case 'resident':
+      return 'Morador';
+    case 'dependent':
+      return 'Dependente';
+    case 'syndic':
+      return 'Síndico';
+    case 'org_admin':
+      return 'Administrador';
+    case 'doorman':
+      return 'Porteiro';
+    default:
+      return 'Morador';
+  }
+}
+
 function GuestPageInner() {
   const searchParams = useSearchParams();
   const [stage, setStage] = useState<Stage>('code');
   const [code, setCode] = useState('');
-  const [visitorName, setVisitorName] = useState('');
   const [invitation, setInvitation] = useState<InvitationView | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const [created, setCreated] = useState<VisitRequestCreated | null>(null);
+  const [residents, setResidents] = useState<readonly UnitResident[]>([]);
+  const [selectedResidentId, setSelectedResidentId] = useState<string | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -131,7 +161,7 @@ function GuestPageInner() {
     }
   }, [remoteStream]);
 
-  async function startCall() {
+  async function startCall(residentUserId: string) {
     if (!token || callStage === 'ringing' || callStage === 'in-call') {
       return;
     }
@@ -155,13 +185,15 @@ function GuestPageInner() {
     setLocalStream(stream);
     let call: CallCreated;
     try {
-      call = await createCall(token, visitorName.trim());
+      call = await createCall(token, VISITOR_DISPLAY_NAME, residentUserId);
     } catch (err) {
       cleanupCall();
       if (err instanceof ApiError && err.status === 404) {
         setCallError('Convite inválido ou expirado. Confira o código e tente de novo.');
       } else if (err instanceof ApiError && err.status === 409) {
         setCallError('Não há ponto de chamada configurado para esta unidade.');
+      } else if (err instanceof ApiError && err.status === 400) {
+        setCallError('Morador inválido para esta unidade. Escolha outro morador.');
       } else {
         setCallError('Não foi possível iniciar a chamada. Verifique a ligação e tente de novo.');
       }
@@ -253,12 +285,20 @@ function GuestPageInner() {
     setStage('loading');
     try {
       const view = await getInvitation(trimmed);
+      const unitResidents = await getUnitResidents(trimmed);
       setInvitation(view);
       setToken(trimmed);
-      setStage('form');
+      setResidents(unitResidents);
+      // Com um só morador, já fica selecionado: é só confirmar.
+      const onlyResident =
+        unitResidents.length === 1 ? unitResidents[0] : undefined;
+      setSelectedResidentId(onlyResident ? onlyResident.userId : null);
+      setStage('residents');
     } catch (err) {
       setInvitation(null);
       setToken(null);
+      setResidents([]);
+      setSelectedResidentId(null);
       if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
       } else if (err instanceof ApiError && err.status === 429) {
@@ -287,46 +327,49 @@ function GuestPageInner() {
     await validateToken(code);
   }
 
-  async function submitVisit(event: FormEvent) {
+  /**
+   * Confirmar o morador: regista o pedido de visita (nome genérico
+   * "Visitante", para o painel do síndico/porteiro) e começa logo a
+   * chamada dirigida a esse morador.
+   */
+  async function confirmResident(event: FormEvent) {
     event.preventDefault();
-    if (!token) {
-      setError('Convite inválido ou expirado.');
-      setStage('code');
-      return;
-    }
-    if (visitorName.trim().length < 2 || visitorName.trim().length > 80) {
-      setError('Informe o seu nome (2 a 80 caracteres).');
+    if (!token || !selectedResidentId) {
+      setError('Escolha o morador para ligar.');
       return;
     }
     setError(null);
     setLoading(true);
     try {
-      const result = await createVisitRequest(token, visitorName.trim());
-      setCreated(result);
-      setStage('sent');
+      await createVisitRequest(token, VISITOR_DISPLAY_NAME);
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
         setStage('code');
-      } else if (err instanceof ApiError && err.status === 400) {
-        setError('Informe o seu nome (2 a 80 caracteres).');
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
       } else {
-        setError('Não foi possível enviar o pedido. Verifique a ligação e tente de novo.');
+        setError('Não foi possível registar a visita. Verifique a ligação e tente de novo.');
       }
-    } finally {
       setLoading(false);
+      return;
     }
+    setLoading(false);
+    setStage('calling');
+    await startCall(selectedResidentId);
   }
+
+  const selectedResident =
+    residents.find((resident) => resident.userId === selectedResidentId) ??
+    null;
 
   return (
     <div className="container">
       <div className="card">
         <h1>Acesso de visitante</h1>
         <p className="subtitle">
-          Você foi convidado para um condomínio MoraVoz. Confirme o convite e
-          diga o seu nome para avisar o morador.
+          Você foi convidado para um condomínio MoraVoz. Confirme o convite,
+          escolha o morador e ligue.
         </p>
 
         {stage === 'loading' ? <p>Verificando o convite…</p> : null}
@@ -357,7 +400,7 @@ function GuestPageInner() {
           </form>
         ) : null}
 
-        {stage === 'form' && invitation ? (
+        {stage === 'residents' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
               Você foi convidado para o {invitation.organizationName},{' '}
@@ -377,45 +420,57 @@ function GuestPageInner() {
                 <span className="value">{formatDateTime(invitation.expiresAt)}</span>
               </li>
             </ul>
-            <form onSubmit={submitVisit}>
-              <div className="field">
-                <label htmlFor="nome-visitante">Seu nome</label>
-                <input
-                  id="nome-visitante"
-                  type="text"
-                  autoComplete="name"
-                  placeholder="Digite o seu nome completo"
-                  value={visitorName}
-                  onChange={(event) => setVisitorName(event.target.value)}
-                  disabled={loading}
-                />
+            {residents.length === 0 ? (
+              <div className="alert alert-error" role="alert">
+                Não há moradores disponíveis nesta unidade. Fale com o
+                síndico.
               </div>
-              <button type="submit" className="btn btn-primary" disabled={loading}>
-                Enviar pedido de visita
-              </button>
-            </form>
+            ) : (
+              <form onSubmit={confirmResident}>
+                <p>Para quem quer ligar?</p>
+                <ul className="tenant-list">
+                  {residents.map((resident) => (
+                    <li key={resident.userId}>
+                      <button
+                        type="button"
+                        className={
+                          resident.userId === selectedResidentId
+                            ? 'selected'
+                            : undefined
+                        }
+                        onClick={() =>
+                          setSelectedResidentId(resident.userId)
+                        }
+                      >
+                        <span className="tenant-role">{resident.fullName}</span>
+                        <span className="tenant-id">
+                          {roleLabel(resident.role)}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={loading || !selectedResidentId}
+                >
+                  {selectedResident
+                    ? `Ligar para ${selectedResident.fullName}`
+                    : 'Escolha o morador'}
+                </button>
+              </form>
+            )}
           </>
         ) : null}
 
-        {stage === 'sent' && created && invitation ? (
+        {stage === 'calling' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
-              Pedido enviado — aguardando o morador.
+              {selectedResident
+                ? `A ligar para ${selectedResident.fullName} — ${unitLabel(invitation)}.`
+                : `A ligar para ${unitLabel(invitation)}.`}
             </div>
-            <ul className="session-list">
-              <li>
-                <span className="label">Visitante</span>
-                <span className="value">{created.visitorName}</span>
-              </li>
-              <li>
-                <span className="label">Condomínio</span>
-                <span className="value">{created.organizationName}</span>
-              </li>
-              <li>
-                <span className="label">Unidade</span>
-                <span className="value">{unitLabel(invitation)}</span>
-              </li>
-            </ul>
 
             {callError ? (
               <div className="alert alert-error" role="alert">
@@ -434,9 +489,14 @@ function GuestPageInner() {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => void startCall()}
+                  onClick={() =>
+                    selectedResidentId
+                      ? void startCall(selectedResidentId)
+                      : undefined
+                  }
+                  disabled={!selectedResidentId}
                 >
-                  Chamar o morador
+                  Ligar de novo
                 </button>
               </>
             ) : null}

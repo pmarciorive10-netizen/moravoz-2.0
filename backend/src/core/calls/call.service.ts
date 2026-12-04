@@ -33,6 +33,8 @@ export interface CallCreated {
   readonly visitorName: string;
   readonly organizationName: string;
   readonly unitCode: string;
+  /** Morador escolhido pelo visitante (nulo = chamada para a unidade). */
+  readonly targetUserId: string | null;
   readonly status: 'ringing';
   readonly createdAt: string;
   readonly ringTimeoutSeconds: number;
@@ -158,8 +160,17 @@ export class CallService {
     private readonly guestService: GuestService,
   ) {}
 
-  /** Cria uma chamada em `ringing` a partir de um convite válido. */
-  async createCall(token: string, visitorName: unknown): Promise<CallCreated> {
+  /**
+   * Cria uma chamada em `ringing` a partir de um convite válido.
+   * Com `residentUserId`, a chamada é dirigida a esse morador da
+   * unidade (só ele atende — ver o trigger de `call_sessions`); sem
+   * ele, a chamada vai para a unidade, como antes.
+   */
+  async createCall(
+    token: string,
+    visitorName: unknown,
+    residentUserId?: unknown,
+  ): Promise<CallCreated> {
     if (!isValidVisitorName(visitorName)) {
       throw new BadRequestException(
         'Informe o seu nome (2 a 80 caracteres).',
@@ -169,6 +180,22 @@ export class CallService {
     const invitation = await this.guestService.lookupUsableInvitation(token);
     if (!invitation) {
       throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    const targetUserId =
+      residentUserId === undefined || residentUserId === null
+        ? null
+        : (residentUserId as string);
+    if (
+      targetUserId !== null &&
+      !(await this.guestService.isUnitResident(
+        invitation.tenantId,
+        invitation.unitId,
+        targetUserId,
+      ))
+    ) {
+      throw new BadRequestException(
+        'Morador inválido para esta unidade.',
+      );
     }
     const guestSessionToken = generateGuestSessionToken();
     const roomId = generateWebrtcRoomId();
@@ -188,14 +215,15 @@ export class CallService {
         }
         const result = await executor.query(
           `INSERT INTO moravoz_core.call_sessions
-             (tenant_id, qr_call_point_id, target_unit_id,
+             (tenant_id, qr_call_point_id, target_unit_id, target_user_id,
               guest_session_token_hash, webrtc_room_id, visitor_display_name)
-           VALUES ($1, $2, $3, $4, $5, $6)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id, ring_started_at`,
           [
             invitation.tenantId,
             point.id,
             invitation.unitId,
+            targetUserId,
             hashGuestSessionToken(guestSessionToken),
             roomId,
             name,
@@ -212,6 +240,7 @@ export class CallService {
       visitorName: name,
       organizationName: invitation.organizationName,
       unitCode: invitation.unitCode,
+      targetUserId,
       status: 'ringing',
       createdAt: toIsoString(created.ring_started_at),
       ringTimeoutSeconds: Math.round(RING_TIMEOUT_MS / 1000),

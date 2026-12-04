@@ -27,7 +27,7 @@ import {
   type MediaStream,
   type RTCPeerConnection,
 } from 'react-native-webrtc';
-import { ApiError, openGate, type GateOpenResult } from '../services/api';
+import { ApiError, getSession, openGate, type GateOpenResult } from '../services/api';
 import {
   clearSession,
   readToken,
@@ -117,6 +117,11 @@ export function App() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<IncomingCallEvent | null>(null);
   const tokenRef = useRef<string | null>(null);
+  // Id do morador logado (de GET /auth/me): a chamada dirigida só
+  // toca para o morador-alvo; enquanto a sessão ainda não chegou, o
+  // toque mostra-se como antes (o banco bloqueia na mesma um
+  // atendimento por outro morador).
+  const userIdRef = useRef<string | null>(null);
 
   const cleanupCallMedia = useCallback(() => {
     pcRef.current?.close();
@@ -151,6 +156,7 @@ export function App() {
     setActiveCall(null);
     setIncomingCall(null);
     tokenRef.current = null;
+    userIdRef.current = null;
     setToken(null);
     setScreen('login');
   }, [cleanupCallMedia]);
@@ -165,6 +171,14 @@ export function App() {
       socket.on('connect', () => setSignalingConnected(true));
       socket.on('disconnect', () => setSignalingConnected(false));
       socket.on('incoming-call', (event: IncomingCallEvent) => {
+        // Chamada dirigida a outro morador: não toca aqui.
+        if (
+          event.targetUserId &&
+          userIdRef.current &&
+          event.targetUserId !== userIdRef.current
+        ) {
+          return;
+        }
         setIncomingCall((current) => current ?? event);
         setScreen((current) =>
           current === 'home' || current === 'incoming' ? 'incoming' : current,
@@ -252,6 +266,14 @@ export function App() {
       if (saved && (!expiresAt || expiresAt > Date.now())) {
         tokenRef.current = saved;
         setToken(saved);
+        // Id do morador logado, para filtrar as chamadas dirigidas.
+        void getSession(saved)
+          .then((session) => {
+            userIdRef.current = session.userId;
+          })
+          .catch(() => {
+            // Sem sessão, o toque mostra-se como antes.
+          });
         connectCallSocket(saved);
         setScreen('home');
       } else {
@@ -291,6 +313,14 @@ export function App() {
   function onLoggedIn(jwt: string) {
     tokenRef.current = jwt;
     setToken(jwt);
+    // Id do morador logado, para filtrar as chamadas dirigidas.
+    void getSession(jwt)
+      .then((session) => {
+        userIdRef.current = session.userId;
+      })
+      .catch(() => {
+        // Sem sessão, o toque mostra-se como antes.
+      });
     connectCallSocket(jwt);
     setScreen('home');
   }

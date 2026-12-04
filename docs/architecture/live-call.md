@@ -93,13 +93,19 @@ Visitante (navegador, apps/guest)                Morador (celular, apps/mobile)
 
 ## Página do visitante (`apps/guest`)
 
-Depois de enviar o pedido de visita, o botão **"Chamar o morador"**
-pede câmara/microfone, cria a chamada (`POST /guest/calls`), entra na
-sala de sinalização e mostra "A chamar o morador…". Quando o morador
-atende (`call-answered`), cria a oferta SDP e estabelece a ligação
-WebRTC direta (P2P) com o navegador do morador; vídeo remoto + vídeo
-local (silenciado) e botão de desligar. Razões de fim traduzidas para
+Depois de validar o convite, o visitante escolhe o morador da unidade
+(`GET /guest/invitations/:token/residents`) e confirma: o pedido de
+visita é registado com o nome genérico "Visitante" e a chamada começa
+logo, dirigida a esse morador (`POST /guest/calls` com
+`residentUserId`). A chamada pede câmara/microfone, entra na sala de
+sinalização e mostra "A chamar o morador…". Quando o morador atende
+(`call-answered`), cria a oferta SDP e estabelece a ligação WebRTC
+direta (P2P) com o navegador do morador; vídeo remoto + vídeo local
+(silenciado) e botão de desligar. Razões de fim traduzidas para
 pt-BR. Nada é fingido: sem resposta, a tela diz que ninguém atendeu.
+A chamada é dirigida (migration 0006, `call_sessions.target_user_id`):
+o trigger só deixa o morador escolhido atender, e o app dos outros
+moradores nem mostra o toque.
 
 ## Aplicativo do morador (`apps/mobile`)
 
@@ -113,7 +119,10 @@ com RN ≥ 0.60) e `@react-native-async-storage/async-storage@2.2.0`.
 - **Principal** (`src/features/home/HomeScreen.tsx`): sessão, visitas
   pendentes, estado da ligação de chamadas e botão "Abrir portão".
 - **Chamada a tocar** (`src/features/calls/IncomingCallScreen.tsx`):
-  nome do visitante, unidade, Atender/Recusar.
+  nome do visitante, unidade, Atender/Recusar. Numa chamada dirigida
+  (`incoming-call` com `targetUserId`), só o morador-alvo vê o toque
+  — o app filtra pelo id da sessão (`GET /auth/me`); os outros
+  moradores da unidade nem são interrompidos.
 - **Chamada ao vivo** (`src/features/calls/CallScreen.tsx`): `RTCView`
   do visitante e do morador, "Abrir portão" (com `callSessionId`) e
   "Desligar".

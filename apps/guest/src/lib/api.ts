@@ -20,6 +20,13 @@ export interface InvitationView {
   readonly expiresAt: string;
 }
 
+/** Morador da unidade de um convite (GET /guest/invitations/:token/residents). */
+export interface UnitResident {
+  readonly userId: string;
+  readonly fullName: string;
+  readonly role: string;
+}
+
 /** Pedido de visita criado (POST /guest/visits). */
 export interface VisitRequestCreated {
   readonly visitRequestId: string;
@@ -76,15 +83,38 @@ export async function getInvitation(token: string): Promise<InvitationView> {
   return body as InvitationView;
 }
 
+/** GET /guest/invitations/:token/residents. Quem pode atender a chamada da unidade. */
+export async function getUnitResidents(
+  token: string,
+): Promise<readonly UnitResident[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/residents`,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Moradores indisponíveis (HTTP ${res.status}).`,
+    );
+  }
+  return (body as { residents: readonly UnitResident[] }).residents;
+}
+
 /** POST /guest/calls. Cria uma chamada em ringing a partir de um convite válido. */
 export async function createCall(
   token: string,
   visitorName: string,
+  residentUserId?: string,
 ): Promise<CallCreated> {
   const res = await fetch(`${API_BASE_URL}/guest/calls`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token, visitorName }),
+    body: JSON.stringify({
+      token,
+      visitorName,
+      residentUserId: residentUserId ?? undefined,
+    }),
   });
   const body = await readJsonSafe(res);
   if (!res.ok) {

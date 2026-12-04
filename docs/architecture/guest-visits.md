@@ -4,9 +4,13 @@
 
 A página do visitante (`apps/guest`) abre com o link do QR da portaria
 (`<url-do-site>/?convite=<token>`) ou com o código digitado à mão. O
-visitante vê o condomínio e a unidade do convite, digita o nome e envia
-um pedido de visita. O pedido fica `pending` e aparece na secção
-"Visitas pendentes" do painel web (`apps/web/src/app/painel`).
+visitante vê o condomínio e a unidade do convite, escolhe o morador
+para quem quer ligar e confirma: o pedido de visita é registado com o
+nome genérico "Visitante" (o visitante já não digita o nome) e a
+chamada começa logo, dirigida a esse morador (ver
+`docs/architecture/live-call.md`). O pedido fica `pending` e aparece
+na secção "Visitas pendentes" do painel web
+(`apps/web/src/app/painel`).
 
 A chamada de voz/vídeo ao morador e a abertura do portão **não**
 existem nesta etapa e não são simuladas: a confirmação ao visitante
@@ -33,10 +37,17 @@ diz com clareza que o pedido foi enviado e que o morador será avisado.
 - `GET /guest/invitations/:token` (público): devolve só condomínio
   (`organizationName`, `organizationSlug`), unidade (`unitCode`,
   `unitBlock`), `status: 'approved'` e `expiresAt`.
+- `GET /guest/invitations/:token/residents` (público): lista quem pode
+  atender uma chamada da unidade do convite — vínculos ativos com a
+  unidade, só `{userId, fullName, role}` (moradores primeiro, depois
+  gestão vinculada à unidade). Mesmo 404 genérico quando o convite
+  não serve; nunca devolve e-mail, telefone ou dados de outras
+  unidades.
 - `POST /guest/visits` (público): corpo `{token, visitorName}` (nome
   com 2 a 80 caracteres). Cria o pedido e devolve
   `{visitRequestId, status: 'pending', visitorName, organizationName,
-  unitCode, createdAt}` com HTTP 201.
+  unitCode, createdAt}` com HTTP 201. A página do visitante usa o
+  nome genérico "Visitante".
 - `GET /guest/visits` (autenticado, guard JWT): lista os pedidos
   `pending` do condomínio do utilizador autenticado, ordenados do mais
   recente para o mais antigo.

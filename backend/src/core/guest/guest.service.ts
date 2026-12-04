@@ -11,6 +11,7 @@ import {
   hashInvitationToken,
   isInvitationUsable,
   isValidInvitationTokenFormat,
+  isValidUuidFormat,
   isValidVisitorName,
 } from './guest-token';
 
@@ -60,6 +61,13 @@ export interface PendingVisitView {
   readonly createdAt: string;
 }
 
+/** Morador da unidade de um convite (o que o visitante escolhe). */
+export interface UnitResident {
+  readonly userId: string;
+  readonly fullName: string;
+  readonly role: string;
+}
+
 interface InvitationLookupRow {
   readonly invitation_id: string;
   readonly tenant_id: string;
@@ -87,6 +95,40 @@ const INVITATION_LOOKUP_SQL = `
     JOIN moravoz_core.units u ON u.tenant_id = i.tenant_id AND u.id = i.unit_id
    WHERE i.activation_token_hash = $1
 `;
+
+/**
+ * Quem pode atender uma chamada da unidade: vínculos ativos com a
+ * unidade, com o utilizador ativo. Moradores primeiro (proprietário,
+ * morador, dependente), depois gestão vinculada à unidade; dentro de
+ * cada papel, por nome. O visitante só vê nome e papel.
+ */
+const UNIT_RESIDENTS_SQL = `
+  SELECT m.user_id AS user_id,
+         u.full_name AS full_name,
+         m.role AS role
+    FROM moravoz_core.organization_memberships m
+    JOIN moravoz_core.users u ON u.id = m.user_id
+   WHERE m.tenant_id = $1
+     AND m.unit_id = $2
+     AND m.status = 'active'
+     AND u.status = 'active'
+   ORDER BY CASE m.role
+              WHEN 'resident_owner' THEN 0
+              WHEN 'resident' THEN 1
+              WHEN 'dependent' THEN 2
+              WHEN 'syndic' THEN 3
+              WHEN 'org_admin' THEN 4
+              WHEN 'doorman' THEN 5
+              ELSE 6
+            END,
+            u.full_name
+`;
+
+interface UnitResidentRow {
+  readonly user_id: string;
+  readonly full_name: string;
+  readonly role: string;
+}
 
 /**
  * Convites e pedidos de visita de convidados (fluxo guest).
@@ -141,6 +183,68 @@ export class GuestService {
       throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
     }
     return toInvitationPublicView(row);
+  }
+
+  /**
+   * Lista quem pode atender uma chamada da unidade do convite — os
+   * moradores vinculados à unidade (qualquer papel vinculado à
+   * unidade: morador, proprietário, dependente, síndico). Só o nome
+   * e o papel: nada de e-mail, telefone ou dados de outros vínculos.
+   * O visitante escolhe um deles e a chamada toca só para ele.
+   */
+  async listUnitResidents(
+    token: string,
+  ): Promise<{ residents: readonly UnitResident[] }> {
+    const row = await this.lookupInvitation(token);
+    if (
+      !row ||
+      !isInvitationUsable({ status: row.status, expiresAt: row.expires_at })
+    ) {
+      throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    const residents =
+      await this.databaseAccessService.withGuestPublicOperation(
+        async (executor: QueryExecutor) => {
+          const result = await executor.query(UNIT_RESIDENTS_SQL, [
+            row.tenant_id,
+            row.unit_id,
+          ]);
+          return (result.rows as unknown as readonly UnitResidentRow[]).map((resident) => ({
+            userId: resident.user_id,
+            fullName: resident.full_name,
+            role: resident.role,
+          }));
+        },
+      );
+    return { residents };
+  }
+
+  /**
+   * Confirma que um utilizador pode ser o alvo de uma chamada dirigida
+   * da unidade: vínculo ativo com a unidade, no mesmo condomínio.
+   */
+  async isUnitResident(
+    tenantId: string,
+    unitId: string,
+    userId: unknown,
+  ): Promise<boolean> {
+    if (!isValidUuidFormat(userId)) {
+      return false;
+    }
+    return this.databaseAccessService.withGuestPublicOperation(
+      async (executor: QueryExecutor) => {
+        const result = await executor.query(
+          `SELECT 1
+             FROM moravoz_core.organization_memberships m
+            WHERE m.tenant_id = $1
+              AND m.user_id = $2
+              AND m.unit_id = $3
+              AND m.status = 'active'`,
+          [tenantId, userId, unitId],
+        );
+        return result.rows.length > 0;
+      },
+    );
   }
 
   /** Regista um pedido de visita a partir de um convite válido. */

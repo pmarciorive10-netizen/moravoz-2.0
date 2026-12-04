@@ -17,6 +17,7 @@ import {
   GuestService,
   type InvitationPublicView,
   type PendingVisitView,
+  type UnitResident,
   type VisitRequestCreated,
 } from './guest.service';
 
@@ -48,6 +49,11 @@ function clientIp(request: GuestRequestLike): string {
  * responde sempre 404 com a mesma mensagem genérica — sem revelar o
  * motivo nem o hash do token.
  *
+ * `GET /guest/invitations/:token/residents` (público): lista quem pode
+ * atender uma chamada da unidade do convite (só nome e papel), para o
+ * visitante escolher o morador. Mesmo 404 genérico quando o convite
+ * não serve.
+ *
  * `POST /guest/visits` (público): regista um pedido de visita
  * (`{token, visitorName}`) a partir de um convite válido. O pedido
  * fica `pending`: a chamada de voz/vídeo ao morador e a abertura do
@@ -74,6 +80,15 @@ export class GuestController {
   ): Promise<InvitationPublicView> {
     this.guestRateLimiter.check(clientIp(request));
     return this.guestService.findInvitationByToken(token);
+  }
+
+  @Get('invitations/:token/residents')
+  async listUnitResidents(
+    @Req() request: GuestRequestLike,
+    @Param('token') token: string,
+  ): Promise<{ residents: readonly UnitResident[] }> {
+    this.guestRateLimiter.check(clientIp(request));
+    return this.guestService.listUnitResidents(token);
   }
 
   @Post('visits')

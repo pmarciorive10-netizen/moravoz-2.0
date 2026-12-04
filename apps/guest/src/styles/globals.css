@@ -298,6 +298,12 @@ main {
   background: #f0fdfa;
 }
 
+.tenant-list button.selected {
+  border-color: var(--aqua-500);
+  background: #f0fdfa;
+  box-shadow: 0 0 0 1px var(--aqua-500);
+}
+
 .tenant-list .tenant-role {
   display: block;
   font-weight: 700;

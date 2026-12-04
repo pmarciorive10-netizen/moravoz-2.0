@@ -177,10 +177,12 @@ test('CallService.createCall: cria a chamada em ringing e devolve o token uma s�
   assert.equal(created.ringTimeoutSeconds, 60);
   assert.equal(created.tenantId, TENANT);
   assert.equal(created.visitorName, 'Maria Silva');
-  // O INSERT guardou o hash do token devolvido — nunca o token puro.
+  // O INSERT guardou o hash do token devolvido — nunca o token puro —
+  // e nenhum morador-alvo (chamada para a unidade).
   assert.equal(seenInserts.length, 1);
+  assert.equal(seenInserts[0][3], null);
   assert.equal(
-    seenInserts[0][3],
+    seenInserts[0][4],
     hashGuestSessionToken(created.guestSessionToken),
   );
 });
@@ -221,6 +223,62 @@ test('CallService.createCall: sem ponto QR configurado responde 409', async () =
   await assert.rejects(
     () => service.createCall('convite-valido-123456', 'Maria Silva'),
     (error) => error instanceof ConflictException,
+  );
+});
+
+test('CallService.createCall: com morador válido, grava o alvo e devolve-o', async () => {
+  const seenInserts = [];
+  const residentId = '11111111-2222-3333-4444-555555555555';
+  const dbStub = {
+    withGuestPublicOperation: async (operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.qr_call_points')) {
+            return { rows: [{ id: 'qr-1', default_gate_device_id: null }] };
+          }
+          if (text.includes('INSERT INTO moravoz_core.call_sessions')) {
+            seenInserts.push(params);
+            return {
+              rows: [{ id: 'call-1', ring_started_at: new Date() }],
+            };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+      ),
+  };
+  const guestStub = {
+    lookupUsableInvitation: async () => INVITATION,
+    isUnitResident: async () => true,
+  };
+  const service = new CallService(dbStub, {}, guestStub);
+  const created = await service.createCall(
+    'convite-valido-123456',
+    'Visitante',
+    residentId,
+  );
+  assert.equal(created.targetUserId, residentId);
+  assert.equal(seenInserts.length, 1);
+  assert.equal(seenInserts[0][3], residentId);
+});
+
+test('CallService.createCall: morador de outra unidade responde 400', async () => {
+  const dbStub = {
+    withGuestPublicOperation: async (operation) =>
+      operation(fakeExecutor(async () => ({ rows: [] }))),
+  };
+  const guestStub = {
+    lookupUsableInvitation: async () => INVITATION,
+    isUnitResident: async () => false,
+  };
+  const service = new CallService(dbStub, {}, guestStub);
+  await assert.rejects(
+    () =>
+      service.createCall(
+        'convite-valido-123456',
+        'Visitante',
+        '99999999-8888-7777-6666-555555555555',
+      ),
+    (error) => error instanceof BadRequestException,
   );
 });
 

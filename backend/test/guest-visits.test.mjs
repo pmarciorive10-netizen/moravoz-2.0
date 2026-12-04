@@ -8,6 +8,7 @@ import {
   hashInvitationToken,
   isInvitationUsable,
   isValidInvitationTokenFormat,
+  isValidUuidFormat,
   isValidVisitorName,
 } from '../dist/core/guest/guest-token.js';
 import { GuestRateLimiter } from '../dist/core/guest/guest-rate-limiter.js';
@@ -43,6 +44,18 @@ test('isValidVisitorName: 2 a 80 caracteres depois de remover espaços', () => {
   assert.equal(isValidVisitorName(''), false);
   assert.equal(isValidVisitorName(null), false);
   assert.equal(isValidVisitorName(42), false);
+});
+
+test('isValidUuidFormat: aceita UUID com hífens, rejeita o resto', () => {
+  assert.equal(isValidUuidFormat('c996e1a7-1475-4eda-a8af-435059bacad9'), true);
+  assert.equal(isValidUuidFormat('C996E1A7-1475-4EDA-A8AF-435059BACAD9'), true);
+  assert.equal(isValidUuidFormat('c996e1a714754edaa8af435059bacad9'), false);
+  assert.equal(isValidUuidFormat('c996e1a7-1475-4eda-a8af'), false);
+  assert.equal(isValidUuidFormat('não-um-uuid'), false);
+  assert.equal(isValidUuidFormat(''), false);
+  assert.equal(isValidUuidFormat(null), false);
+  assert.equal(isValidUuidFormat(undefined), false);
+  assert.equal(isValidUuidFormat(123), false);
 });
 
 test('isInvitationUsable: só convite aprovado e dentro da validade', () => {
