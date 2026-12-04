@@ -157,4 +157,26 @@ export const styles = StyleSheet.create({
     borderColor: '#FFFFFF',
     backgroundColor: colors.navy[800],
   },
+  // Miniatura quando a câmara do morador está desligada: mesmo
+  // tamanho da miniatura de vídeo, com o aviso no lugar da imagem.
+  videoLocalOff: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    width: 120,
+    height: 160,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    backgroundColor: colors.navy[800],
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 8,
+  },
+  videoLocalOffText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
 });

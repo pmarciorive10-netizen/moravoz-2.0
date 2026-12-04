@@ -112,7 +112,26 @@ export async function captureLocalMedia(): Promise<MediaStream> {
     video: true,
     audio: true,
   })) as unknown as MediaStream;
+  // A câmara do morador começa DESLIGADA: o visitante só vê o
+  // morador quando ele escolher ligar a câmara. O track existe
+  // mas desativado, por isso ligar/desligar é só `enabled` e não
+  // precisa de renegociar a ligação.
+  setLocalCameraEnabled(stream, false);
   return stream;
+}
+
+/**
+ * Liga ou desliga o vídeo local (câmara do morador). Só muda
+ * `enabled` nos tracks de vídeo: não renegocia nem recria a
+ * ligação; do lado do visitante o track fica mudo e o vídeo pára.
+ */
+export function setLocalCameraEnabled(
+  stream: MediaStream,
+  enabled: boolean,
+): void {
+  for (const track of stream.getVideoTracks()) {
+    track.enabled = enabled;
+  }
 }
 
 /**

@@ -367,6 +367,22 @@ main {
   background: var(--navy-950);
 }
 
+/* Aviso no lugar do vídeo do morador enquanto a câmara dele
+   está desligada; fica por cima do vídeo remoto, sem tapar a
+   miniatura local (que vem depois no DOM). */
+.video-remote-off {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+  background: var(--navy-950);
+}
+
 .video-local {
   position: absolute;
   right: 12px;

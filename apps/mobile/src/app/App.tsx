@@ -39,6 +39,7 @@ import {
   connectResidentCallSocket,
   createPeerConnection,
   requestCallPermissions,
+  setLocalCameraEnabled,
   type CallAck,
   type CallEndedEvent,
   type CallSignalEvent,
@@ -104,6 +105,9 @@ export function App() {
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  // A câmara do morador começa desligada (ver services/calls.ts):
+  // o visitante só vê o morador quando ele a ligar.
+  const [localVideoEnabled, setLocalVideoEnabled] = useState(false);
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
@@ -121,6 +125,7 @@ export function App() {
     localStreamRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
+    setLocalVideoEnabled(false);
   }, []);
 
   const endCallLocally = useCallback(
@@ -321,6 +326,9 @@ export function App() {
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
+    // A câmara começa desligada (captureLocalMedia já desativa o
+    // track); o estado só espelha isso para a tela da chamada.
+    setLocalVideoEnabled(false);
     socket.emit(
       'call-accept',
       { callId: call.callId },
@@ -360,6 +368,19 @@ export function App() {
     }
     endCallLocally('Chamada encerrada.');
   }
+
+  // Liga/desliga a câmara do morador durante a chamada. Só muda
+  // `enabled` no track de vídeo: não renegocia a ligação e o
+  // visitante vê o vídeo aparecer/desaparecer.
+  const toggleLocalCamera = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) {
+      return;
+    }
+    const next = !localVideoEnabled;
+    setLocalCameraEnabled(stream, next);
+    setLocalVideoEnabled(next);
+  }, [localVideoEnabled]);
 
   async function openGateForCall() {
     const call = activeCallRef.current;
@@ -419,6 +440,8 @@ export function App() {
         unitCode={activeCall.unitCode}
         localStream={localStream}
         remoteStream={remoteStream}
+        localVideoEnabled={localVideoEnabled}
+        onToggleCamera={toggleLocalCamera}
         gateResult={gateResult}
         gateError={gateError}
         gateLoading={gateLoading}

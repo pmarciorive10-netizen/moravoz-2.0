@@ -78,6 +78,9 @@ function GuestPageInner() {
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  // A câmara do morador começa desligada: enquanto o track remoto
+  // de vídeo está mudo, a página mostra o aviso em vez do vídeo.
+  const [remoteVideoMuted, setRemoteVideoMuted] = useState(true);
   const socketRef = useRef<Socket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -93,9 +96,28 @@ function GuestPageInner() {
     localStreamRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
+    setRemoteVideoMuted(true);
   }, []);
 
   useEffect(() => cleanupCall, [cleanupCall]);
+
+  // Quando chega o stream remoto do morador, observa o track de
+  // vídeo: o track remoto começa mudo e dispara `unmute` quando
+  // chegam as primeiras imagens; quando o morador desliga a
+  // câmara, o track fica mudo e dispara `mute`. É assim que a
+  // página sabe se o morador está com a câmara ligada, sem
+  // sinalização extra nem renegociação.
+  const handleRemoteStream = useCallback((remote: MediaStream) => {
+    setRemoteStream(remote);
+    const videoTrack = remote.getVideoTracks()[0];
+    if (!videoTrack) {
+      setRemoteVideoMuted(true);
+      return;
+    }
+    setRemoteVideoMuted(videoTrack.muted);
+    videoTrack.onmute = () => setRemoteVideoMuted(true);
+    videoTrack.onunmute = () => setRemoteVideoMuted(false);
+  }, []);
 
   useEffect(() => {
     if (localVideoRef.current) {
@@ -152,7 +174,7 @@ function GuestPageInner() {
     socket.on('call-answered', async (_event: CallAnsweredEvent) => {
       const pc = createPeerConnection(
         stream,
-        (remote) => setRemoteStream(remote),
+        handleRemoteStream,
         (candidate) => {
           socket.emit('call-signal', {
             callId: call.callId,
@@ -433,6 +455,11 @@ function GuestPageInner() {
                     autoPlay
                     playsInline
                   />
+                  {remoteStream && remoteVideoMuted ? (
+                    <div className="video-remote-off" role="status">
+                      O morador está com a câmera desligada
+                    </div>
+                  ) : null}
                   <video
                     ref={localVideoRef}
                     className="video-local"
