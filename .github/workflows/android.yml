@@ -67,6 +67,13 @@ jobs:
       # O wrapper do Gradle (gradle-wrapper.jar) é binário e não vai
       # no push por snapshot (só UTF-8); o workflow usa o Gradle
       # instalado pela ação acima, na mesma versão do wrapper (8.12).
+      # O debug.keystore também é binário e não vai para o repo
+      # (*.keystore está no .gitignore); o build de debug espera-o em
+      # apps/mobile/android/app/debug.keystore, por isso é gerado aqui
+      # com as credenciais padrão de debug (não são segredo).
+      - name: Gerar debug.keystore
+        run: keytool -genkeypair -v -keystore apps/mobile/android/app/debug.keystore -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Gerar APK Debug
         run: gradle assembleDebug --no-daemon
         working-directory: apps/mobile/android
