@@ -7,9 +7,11 @@
 //
 // A chamada só toca com o app aberto (primeiro plano): quando o
 // morador está logado, o app liga-se ao gateway de sinalização
-// (`/calls`) com o JWT e aguarda o evento `incoming-call`. Não há
-// notificação push com o app em segundo plano nesta versão — ver
-// docs/architecture/live-call.md.
+// (`/calls`) com o JWT e aguarda o evento `incoming-call`. A tela
+// de chamada recebida toca o toque padrão do sistema em repetição
+// com vibração (ver services/ringtone.ts) até atender, recusar ou
+// a chamada expirar. Não há notificação push com o app em segundo
+// plano nesta versão — ver docs/architecture/live-call.md.
 //
 // A mídia é WebRTC direta (P2P) com o navegador do visitante. O
 // visitante é quem inicia a oferta SDP (depois de receber
@@ -47,6 +49,7 @@ import {
   startCallKeepAlive,
   stopCallKeepAlive,
 } from '../services/call-keep-alive';
+import { startRingtone, stopRingtone } from '../services/ringtone';
 import { LoginScreen } from '../features/auth/LoginScreen';
 import { HomeScreen } from '../features/home/HomeScreen';
 import { IncomingCallScreen } from '../features/calls/IncomingCallScreen';
@@ -253,6 +256,20 @@ export function App() {
     },
     [cleanupCallMedia],
   );
+
+  // A chamada recebida toca (toque do sistema + vibração) enquanto
+  // a tela de chamada está visível. A limpeza pára o toque ao
+  // atender (incomingCall fica nulo), recusar, resolver a chamada
+  // (incoming-call-resolved), terminar, sair ou desmontar — por
+  // isso o toque nunca continua depois de atender nem toca duas
+  // vezes (o nativo ignora um segundo arranque).
+  useEffect(() => {
+    if (incomingCall && screen === 'incoming') {
+      startRingtone();
+      return () => stopRingtone();
+    }
+    return undefined;
+  }, [incomingCall, screen]);
 
   function onLoggedIn(jwt: string) {
     tokenRef.current = jwt;
