@@ -50,6 +50,10 @@ import {
   stopCallKeepAlive,
 } from '../services/call-keep-alive';
 import { startRingtone, stopRingtone } from '../services/ringtone';
+import {
+  flushPendingCrashReport,
+  setCrashContext,
+} from '../services/crash-report';
 import { LoginScreen } from '../features/auth/LoginScreen';
 import { HomeScreen } from '../features/home/HomeScreen';
 import { IncomingCallScreen } from '../features/calls/IncomingCallScreen';
@@ -224,8 +228,16 @@ export function App() {
     [endCallLocally],
   );
 
+  // Contexto enviado com o próximo relatório de crash (se houver).
+  useEffect(() => {
+    setCrashContext({ screen, inCall: activeCall !== null });
+  }, [screen, activeCall]);
+
   useEffect(() => {
     let cancelled = false;
+    // Relatório de crash do arranque anterior (se o app fechou com
+    // uma exceção não tratada): envia sem precisar de sessão.
+    void flushPendingCrashReport();
     void (async () => {
       const saved = await readToken();
       const expiresAt = await readTokenExpiresAt();

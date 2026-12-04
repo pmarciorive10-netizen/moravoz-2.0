@@ -9,6 +9,7 @@ import { GlobalHttpExceptionFilter } from '../shared/filters/global-http-excepti
 import { SharedModule } from '../shared/shared.module';
 import { AuthModule } from './auth/auth.module';
 import { CallModule } from './calls/call.module';
+import { CrashReportModule } from './crash-reports/crash-report.module';
 import { DatabaseModule } from './database/database.module';
 import { GateModule } from './gate/gate.module';
 import { GuestModule } from './guest/guest.module';
@@ -26,6 +27,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     GuestModule,
     CallModule,
     GateModule,
+    CrashReportModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -43,6 +45,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     GuestModule,
     CallModule,
     GateModule,
+    CrashReportModule,
     HealthService,
   ],
 })

@@ -21,6 +21,7 @@ class MainApplication : Application(), ReactApplication {
               // Packages that cannot be autolinked yet can be added manually here, for example:
               // add(MyReactNativePackage())
               add(CallKeepAlivePackage())
+              add(CrashReportPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"
@@ -36,6 +37,9 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    // Guarda exceções não tratadas num ficheiro para envio no arranque
+    // seguinte (o processo morre no crash e não consegue enviar na hora).
+    CrashReportHandler.install(this)
     SoLoader.init(this, OpenSourceMergedSoMapping)
     if (BuildConfig.IS_NEW_ARCHITECTURE_ENABLED) {
       // If you opted-in for the New Architecture, we load the native entry point for this app.

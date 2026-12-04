@@ -277,6 +277,44 @@ export class DatabaseAccessService {
   }
 
   /**
+   * Executa uma operação anónima de sistema no pool administrativo
+   * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
+   * SEM token — o app pode estar sem sessão válida quando a usa.
+   *
+   * Mesmo padrão de `withGuestPublicOperation`: só o
+   * `CrashReportService` usa este método, apenas com um INSERT
+   * parametrizado em `moravoz_core.mobile_crash_reports` (tabela sem
+   * RLS nem tenant, por decisão deliberada — ver migration 0005).
+   * Sem o pool global configurado, os relatórios de crash ficam
+   * indisponíveis (fail-closed).
+   */
+  async withAnonymousSystemOperation<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Relatórios de crash indisponíveis: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação anónima de sistema iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
+  /**
    * Executa uma operação de sistema do ciclo de vida das chamadas no pool
    * administrativo global dedicado (`moravoz_global_admin`), SEM contexto
    * de tenant e SEM token — é o gateway de sinalização que a usa quando
