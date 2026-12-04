@@ -1,0 +1,52 @@
+# Render Blueprint — MoraVoz 2.0 (backend NestJS)
+# Como usar: no dashboard do Render, "New +" > "Blueprint" e escolhe o
+# repositório moravoz-2.0. Os valores com sync: false são preenchidos no
+# dashboard (nunca versionar segredos aqui).
+#
+# Plano: começa em "free" para validar o deploy. Antes do uso real,
+# subir para "starter" (US$ 7/mês): o plano free dorme após 15 min sem
+# tráfego e demora ~1 min a acordar — inaceitável para uma chamada na
+# portaria. O Starter fica sempre ligado.
+# Região: virginia — a mais próxima do Neon (Ohio, us-east-2).
+services:
+  - type: web
+    name: moravoz-backend
+    runtime: node
+    region: virginia
+    plan: free
+    buildCommand: pnpm install --frozen-lockfile && pnpm --filter @moravoz/backend build
+    startCommand: node backend/dist/main.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # O Render injeta PORT automaticamente; o backend lê PORT (ver
+      # backend/src/config/env.validation.ts).
+      - key: DATABASE_HOST
+        sync: false
+      - key: DATABASE_PORT
+        value: 5432
+      - key: DATABASE_NAME
+        value: neondb
+      - key: DATABASE_USER
+        value: moravoz_app
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: DATABASE_SSL_MODE
+        value: require
+      - key: GLOBAL_ADMIN_DATABASE_HOST
+        sync: false
+      - key: GLOBAL_ADMIN_DATABASE_USER
+        value: moravoz_global_admin
+      - key: GLOBAL_ADMIN_DATABASE_PASSWORD
+        sync: false
+      - key: AUTH_JWT_ISSUER
+        value: moravoz
+      - key: AUTH_JWT_AUDIENCE
+        value: moravoz
+      - key: AUTH_JWT_TTL_SECONDS
+        value: 900
+      - key: AUTH_JWT_PUBLIC_JWK
+        sync: false
+      - key: AUTH_JWT_PRIVATE_KEY_PEM
+        sync: false
