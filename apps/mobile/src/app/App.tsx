@@ -43,6 +43,10 @@ import {
   type IncomingCallEvent,
   type IncomingCallResolvedEvent,
 } from '../services/calls';
+import {
+  startCallKeepAlive,
+  stopCallKeepAlive,
+} from '../services/call-keep-alive';
 import { LoginScreen } from '../features/auth/LoginScreen';
 import { HomeScreen } from '../features/home/HomeScreen';
 import { IncomingCallScreen } from '../features/calls/IncomingCallScreen';
@@ -114,6 +118,7 @@ export function App() {
 
   const endCallLocally = useCallback(
     (message: string) => {
+      stopCallKeepAlive();
       setCallEndMessage(message);
       activeCallRef.current = null;
       setActiveCall(null);
@@ -125,6 +130,7 @@ export function App() {
   );
 
   const handleLogout = useCallback(() => {
+    stopCallKeepAlive();
     socketRef.current?.disconnect();
     socketRef.current = null;
     setSignalingConnected(false);
@@ -240,6 +246,7 @@ export function App() {
 
   useEffect(
     () => () => {
+      stopCallKeepAlive();
       socketRef.current?.disconnect();
       socketRef.current = null;
       cleanupCallMedia();
@@ -299,6 +306,9 @@ export function App() {
         setActiveCall(call);
         setIncomingCall(null);
         setScreen('call');
+        // A chamada foi aceite: manter o app vivo (ecrã aceso +
+        // serviço em primeiro plano) até a chamada terminar.
+        startCallKeepAlive();
       },
     );
   }

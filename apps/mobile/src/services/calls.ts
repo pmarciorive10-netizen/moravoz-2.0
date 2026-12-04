@@ -85,10 +85,19 @@ export async function requestCallPermissions(): Promise<boolean> {
   if (Platform.OS !== 'android') {
     return true;
   }
-  const results = await PermissionsAndroid.requestMultiple([
+  const permissions = [
     PermissionsAndroid.PERMISSIONS.CAMERA,
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-  ]);
+  ];
+  // Android 13+: a notificação da chamada em curso (serviço em
+  // primeiro plano) precisa de POST_NOTIFICATIONS. Se for negada, a
+  // chamada continua na mesma — só a notificação não aparece e o
+  // serviço para-se a si próprio; por isso o resultado desta
+  // permissão não entra na decisão.
+  if (Number(Platform.Version) >= 33) {
+    permissions.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+  }
+  const results = await PermissionsAndroid.requestMultiple(permissions);
   return (
     results[PermissionsAndroid.PERMISSIONS.CAMERA] ===
       PermissionsAndroid.RESULTS.GRANTED &&
