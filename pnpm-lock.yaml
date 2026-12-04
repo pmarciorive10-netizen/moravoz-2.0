@@ -95,6 +95,9 @@ importers:
       '@react-native/babel-preset':
         specifier: 0.78.2
         version: 0.78.2(@babel/core@7.29.16)(@babel/preset-env@7.29.14(@babel/core@7.29.16))
+      '@react-native/codegen':
+        specifier: 0.78.2
+        version: 0.78.2(@babel/preset-env@7.29.14(@babel/core@7.29.16))
       '@react-native/gradle-plugin':
         specifier: 0.78.2
         version: 0.78.2
@@ -5806,7 +5809,9 @@ snapshots:
     transitivePeerDependencies:
       - '@babel/core'
       - '@babel/preset-env'
+      - bufferutil
       - supports-color
+      - utf-8-validate
 
   '@react-native/normalize-colors@0.78.2': {}
 
