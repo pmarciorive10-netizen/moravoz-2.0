@@ -1,0 +1,745 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { generateKeyPairSync } from 'node:crypto';
+import {
+  ConflictException,
+  HttpException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+
+import {
+  EnvironmentValidationError,
+  validateBackendEnv,
+} from '../dist/config/env.validation.js';
+import { AppConfigService } from '../dist/config/config.service.js';
+import { TenantContextService } from '../dist/core/tenancy/tenant-context.service.js';
+import { DatabaseAccessService } from '../dist/core/database/database-access.service.js';
+import { SanitizedLoggerService } from '../dist/shared/logging/sanitized-logger.service.js';
+import { GlobalHttpExceptionFilter } from '../dist/shared/filters/global-http-exception.filter.js';
+import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
+import { AuthLoginService, validateLoginInput } from '../dist/core/auth/auth-login.service.js';
+import { LoginRateLimiter } from '../dist/core/auth/login-rate-limiter.js';
+import {
+  hashPassword,
+  isSupportedPasswordHashFormat,
+  verifyPassword,
+} from '../dist/core/auth/password-hash.js';
+import { createBackendApp } from '../dist/app.bootstrap.js';
+import { seedTestUser } from '../scripts/seed-test-user.mjs';
+
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const UNIT_A = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const EMAIL_A = 'teste@moravoz.local';
+const EMAIL_B = 'outra@moravoz.local';
+const PASSWORD = 'Senha-Forte-123!';
+
+function makeTestKeyPair(kid = 'test-kid-1') {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const publicJwk = { ...publicKey.export({ format: 'jwk' }), kid };
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  return { publicKey, privateKey, publicJwk, privatePem };
+}
+
+function createBaseTestEnv(keyPair, overrides = {}) {
+  return {
+    NODE_ENV: 'test',
+    PORT: '3001',
+    CORS_ALLOWED_ORIGINS: 'https://admin.moravoz.local',
+    DATABASE_HOST: '127.0.0.1',
+    DATABASE_PORT: '1',
+    DATABASE_NAME: 'moravoz_test_db',
+    DATABASE_USER: 'moravoz_app',
+    DATABASE_PASSWORD: 'test-only-ephemeral-value',
+    DATABASE_SSL_MODE: 'disable',
+    DATABASE_POOL_MAX: '5',
+    AUTH_JWT_ISSUER: 'moravoz',
+    AUTH_JWT_AUDIENCE: 'moravoz',
+    AUTH_JWT_TTL_SECONDS: '900',
+    AUTH_JWT_PUBLIC_JWK: JSON.stringify(keyPair.publicJwk),
+    AUTH_JWT_PRIVATE_KEY_PEM: keyPair.privatePem,
+    ...overrides,
+  };
+}
+
+/**
+ * Utilizadores em memória para o login (com hash scrypt REAL gerado na
+ * hora — os testes de login usam a mesma função de produção).
+ */
+async function makeUsers() {
+  const hashA = await hashPassword(PASSWORD);
+  const hashB = await hashPassword(PASSWORD);
+  return [
+    {
+      id: USER_A,
+      email: EMAIL_A,
+      password_hash: hashA,
+      status: 'active',
+      last_login_at: null,
+      memberships: [
+        {
+          tenant_id: TENANT_A,
+          role: 'syndic',
+          unit_id: null,
+          membership_status: 'active',
+          organization_status: 'active',
+        },
+      ],
+    },
+    {
+      id: USER_B,
+      email: EMAIL_B,
+      password_hash: hashB,
+      status: 'active',
+      last_login_at: null,
+      memberships: [
+        {
+          tenant_id: TENANT_A,
+          role: 'resident',
+          unit_id: UNIT_A,
+          membership_status: 'active',
+          organization_status: 'active',
+        },
+        {
+          tenant_id: TENANT_B,
+          role: 'syndic',
+          unit_id: null,
+          membership_status: 'active',
+          organization_status: 'active',
+        },
+      ],
+    },
+  ];
+}
+
+/**
+ * Pool em memória que simula o pool DEDICADO `moravoz_global_admin`:
+ * - só vê `users`/`memberships` com `app.current_access_scope =
+ *   'global_admin'` (simulação do RLS: sem esse escopo, nada é visível
+ *   e o UPDATE é recusado);
+ * - `SELECT ... WHERE email = $1` devolve o usuário; a consulta de
+ *   vínculos devolve só os vínculos ativos (membership + organização).
+ */
+function createFakeGlobalAdminPool(users) {
+  let connectCount = 0;
+  let releaseCount = 0;
+
+  function makeClient() {
+    const state = { scope: '' };
+    let txSnapshot = null;
+
+    return {
+      isBroken: () => false,
+      async query(text, params = []) {
+        if (text === 'BEGIN') {
+          txSnapshot = { scope: state.scope };
+          return { rows: [], rowCount: 0 };
+        }
+        if (text === 'COMMIT' || text === 'ROLLBACK') {
+          if (text === 'ROLLBACK' && txSnapshot) {
+            Object.assign(state, txSnapshot);
+          }
+          txSnapshot = null;
+          return { rows: [], rowCount: 0 };
+        }
+        if (text === 'DISCARD ALL') {
+          state.scope = '';
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.startsWith('SELECT set_config($1, $2, true)')) {
+          const [k1, v1, k2, v2] = params;
+          if (k1 === 'app.current_access_scope') state.scope = v1;
+          if (k2 === 'app.current_access_scope') state.scope = v2;
+          return { rows: [{ set_config: v1 }], rowCount: 1 };
+        }
+        if (state.scope !== 'global_admin') {
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('FROM moravoz_core.users WHERE email')) {
+          const [email] = params;
+          const user = users.find((u) => u.email === email);
+          if (!user) {
+            return { rows: [], rowCount: 0 };
+          }
+          return {
+            rows: [
+              {
+                id: user.id,
+                email: user.email,
+                password_hash: user.password_hash,
+                status: user.status,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (text.includes('FROM moravoz_core.organization_memberships')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          if (!user) {
+            return { rows: [], rowCount: 0 };
+          }
+          const rows = user.memberships
+            .filter(
+              (m) =>
+                m.membership_status === 'active' &&
+                m.organization_status === 'active',
+            )
+            .map((m) => ({
+              tenant_id: m.tenant_id,
+              role: m.role,
+              unit_id: m.unit_id,
+            }));
+          return { rows, rowCount: rows.length };
+        }
+        if (text.startsWith('UPDATE moravoz_core.users SET last_login_at')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          if (!user) {
+            return { rows: [], rowCount: 0 };
+          }
+          user.last_login_at = new Date().toISOString();
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release() {
+        releaseCount += 1;
+      },
+    };
+  }
+
+  return {
+    getStats: () => ({ connectCount, releaseCount }),
+    isConfigured: () => true,
+    async checkHealth() {
+      return { status: 'up', latencyMs: 1 };
+    },
+    async connect() {
+      connectCount += 1;
+      return makeClient();
+    },
+  };
+}
+
+/** Pool comum que NUNCA deve ser tocado pelo login (falha se for usado). */
+function createForbiddenAppPool() {
+  return {
+    isConfigured: () => true,
+    async checkHealth() {
+      return { status: 'up', latencyMs: 1 };
+    },
+    async connect() {
+      throw new Error('o login nunca deve usar o pool comum moravoz_app');
+    },
+  };
+}
+
+async function makeLoginStack(users, envOverrides = {}, limiterOverrides = {}) {
+  const keyPair = makeTestKeyPair();
+  const config = validateBackendEnv(createBaseTestEnv(keyPair, envOverrides));
+  const configService = new AppConfigService(config);
+  const tokenService = new AuthTokenService(configService);
+  const tenantContext = new TenantContextService();
+  const logger = new SanitizedLoggerService(tenantContext);
+  const appPool = createForbiddenAppPool();
+  const globalAdminPool = createFakeGlobalAdminPool(users);
+  const dbAccess = new DatabaseAccessService(
+    appPool,
+    tenantContext,
+    logger,
+    globalAdminPool,
+  );
+  const limiter = LoginRateLimiter.withLimits(
+    limiterOverrides.maxAttempts ?? 5,
+    limiterOverrides.windowMs ?? 15 * 60 * 1000,
+    limiterOverrides.delayMs ?? 0,
+  );
+  const loginService = new AuthLoginService(
+    dbAccess,
+    tokenService,
+    limiter,
+    configService,
+    logger,
+  );
+  return {
+    keyPair,
+    config,
+    configService,
+    tokenService,
+    tenantContext,
+    dbAccess,
+    limiter,
+    loginService,
+    globalAdminPool,
+  };
+}
+
+test('1. Hash de senha scrypt: formato, round-trip e rejeição de adulteração', async () => {
+  const hash = await hashPassword(PASSWORD);
+  assert.ok(hash.startsWith('scrypt$v=1$N=16384$r=8$p=1$'));
+  assert.ok(hash.length >= 20, 'o hash tem de respeitar o CHECK da tabela users');
+  assert.ok(isSupportedPasswordHashFormat(hash));
+  assert.equal(await verifyPassword(PASSWORD, hash), true);
+  assert.equal(await verifyPassword('Senha-Errada-123!', hash), false);
+  assert.equal(await verifyPassword(PASSWORD, null), false);
+  assert.equal(await verifyPassword(PASSWORD, 'bcrypt$2b$10$qualquer-coisa'), false);
+  assert.equal(await verifyPassword(PASSWORD, ''), false);
+  // Salt aleatório: dois hashes da mesma senha são diferentes e ambos verificam
+  const hash2 = await hashPassword(PASSWORD);
+  assert.notEqual(hash, hash2);
+  assert.equal(await verifyPassword(PASSWORD, hash2), true);
+  // Hash adulterado (um caractere do hash trocado) é rejeitado
+  const tampered = `${hash.slice(0, -1)}${hash.endsWith('A') ? 'B' : 'A'}`;
+  assert.equal(await verifyPassword(PASSWORD, tampered), false);
+});
+
+test('2. Login: caminho feliz emite token válido e atualiza last_login_at', async () => {
+  const users = await makeUsers();
+  const { loginService, tokenService } = await makeLoginStack(users);
+
+  const result = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    '1.2.3.4',
+  );
+  assert.ok(!('requiresTenantSelection' in result));
+  assert.equal(result.userId, USER_A);
+  assert.equal(result.tenantId, TENANT_A);
+  assert.equal(result.role, 'syndic');
+  assert.equal(result.unitId, null);
+  assert.equal(result.expiresInSeconds, 900);
+
+  // O token emitido verifica-se localmente e corresponde à sessão
+  const session = tokenService.verifyAuthToken(result.token);
+  assert.equal(session.userId, USER_A);
+  assert.equal(session.tenantId, TENANT_A);
+  assert.equal(session.role, 'syndic');
+
+  // last_login_at foi atualizado no sucesso
+  assert.ok(users[0].last_login_at !== null);
+});
+
+test('3. Login: e-mail normalizado e tenantId explícito; morador com unidade', async () => {
+  const users = await makeUsers();
+  const { loginService, tokenService } = await makeLoginStack(users);
+
+  // E-mail com maiúsculas/espaços normaliza para o guardado
+  const result = await loginService.login(
+    { email: '  TESTE@Moravoz.Local ', password: PASSWORD, tenantId: null },
+    '1.2.3.4',
+  );
+  assert.ok(!('requiresTenantSelection' in result));
+  assert.equal(result.userId, USER_A);
+
+  // Utilizador com 2 vínculos: tenantId explícito escolhe o vínculo
+  const resident = await loginService.login(
+    { email: EMAIL_B, password: PASSWORD, tenantId: TENANT_A },
+    '5.6.7.8',
+  );
+  assert.ok(!('requiresTenantSelection' in resident));
+  assert.equal(resident.tenantId, TENANT_A);
+  assert.equal(resident.role, 'resident');
+  assert.equal(resident.unitId, UNIT_A);
+  const session = tokenService.verifyAuthToken(resident.token);
+  assert.equal(session.unitId, UNIT_A);
+});
+
+test('4. Login: senha errada, e-mail inexistente, conta suspensa e sem vínculo dão o MESMO 401', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+
+  const cases = [
+    {
+      name: 'senha errada',
+      input: { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+    },
+    {
+      name: 'e-mail inexistente',
+      input: { email: 'nao-existe@moravoz.local', password: PASSWORD, tenantId: null },
+    },
+    {
+      name: 'conta suspensa',
+      input: { email: EMAIL_A, password: PASSWORD, tenantId: null },
+      mutate: () => {
+        users[0].status = 'suspended';
+      },
+      restore: () => {
+        users[0].status = 'active';
+      },
+    },
+    {
+      name: 'utilizador sem vínculo ativo',
+      input: { email: EMAIL_A, password: PASSWORD, tenantId: null },
+      mutate: () => {
+        users[0].memberships[0].membership_status = 'suspended';
+      },
+      restore: () => {
+        users[0].memberships[0].membership_status = 'active';
+      },
+    },
+    {
+      name: 'tenantId pedido não é vínculo ativo',
+      input: { email: EMAIL_A, password: PASSWORD, tenantId: TENANT_B },
+    },
+  ];
+
+  for (const testCase of cases) {
+    testCase.mutate?.();
+    try {
+      await assert.rejects(
+        () => loginService.login(testCase.input, `9.9.9.${cases.indexOf(testCase)}`),
+        (error) => {
+          assert.ok(error instanceof UnauthorizedException, testCase.name);
+          assert.equal(error.message, 'Credenciais inválidas.', testCase.name);
+          return true;
+        },
+        testCase.name,
+      );
+    } finally {
+      testCase.restore?.();
+    }
+  }
+
+  // Nenhum destes casos atualizou last_login_at
+  assert.equal(users[0].last_login_at, null);
+});
+
+test('5. Login: vários vínculos sem tenantId devolvem 409 (lista, sem token)', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+
+  const result = await loginService.login(
+    { email: EMAIL_B, password: PASSWORD, tenantId: null },
+    '1.2.3.4',
+  );
+  assert.ok('requiresTenantSelection' in result);
+  assert.equal(result.requiresTenantSelection, true);
+  assert.deepEqual(result.memberships, [
+    { tenantId: TENANT_A, role: 'resident', unitId: UNIT_A },
+    { tenantId: TENANT_B, role: 'syndic', unitId: null },
+  ]);
+  assert.ok(!('token' in result));
+});
+
+test('6. Login: validação do corpo devolve 400 (sem tocar na base)', () => {
+  assert.throws(() => validateLoginInput(null), /Corpo da requisição inválido/);
+  assert.throws(() => validateLoginInput({}), /E-mail é obrigatório/);
+  assert.throws(
+    () => validateLoginInput({ email: 'sem-arroba', password: PASSWORD }),
+    /E-mail inválido/,
+  );
+  assert.throws(
+    () => validateLoginInput({ email: EMAIL_A, password: '' }),
+    /Senha é obrigatória/,
+  );
+  assert.throws(
+    () =>
+      validateLoginInput({
+        email: EMAIL_A,
+        password: PASSWORD,
+        tenantId: 'nao-uuid',
+      }),
+    /tenantId/,
+  );
+  assert.deepEqual(
+    validateLoginInput({ email: '  Teste@Moravoz.Local ', password: PASSWORD }),
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+  );
+});
+
+test('7. Login: rate-limit por e-mail+IP bloqueia após 5 falhas (429) e limpa no sucesso', async () => {
+  const users = await makeUsers();
+  const { loginService, limiter } = await makeLoginStack(users);
+
+  const key = '1.2.3.4';
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+          key,
+        ),
+      UnauthorizedException,
+      `tentativa ${attempt} deve ser 401`,
+    );
+  }
+  // 6.ª tentativa (mesmo e-mail + mesmo IP) -> 429
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+        key,
+      ),
+    (error) => {
+      assert.ok(error instanceof HttpException);
+      assert.equal(error.getStatus(), 429);
+      return true;
+    },
+  );
+  // Outro IP não está bloqueado (mesmo e-mail): continua 401, não 429
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+        '9.9.9.9',
+      ),
+    UnauthorizedException,
+  );
+  // Sucesso limpa o contador: simula-se a expiração da janela e o login
+  // com a senha certa volta a funcionar; uma falha nova volta a ser 401.
+  limiter.resetAll();
+  const ok = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    key,
+  );
+  assert.ok(!('requiresTenantSelection' in ok));
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+        key,
+      ),
+    UnauthorizedException,
+  );
+});
+
+test('8. Login: sem pool global dedicado, o login é 503 (não 401)', async () => {
+  const keyPair = makeTestKeyPair();
+  const config = validateBackendEnv(createBaseTestEnv(keyPair));
+  const configService = new AppConfigService(config);
+  const tokenService = new AuthTokenService(configService);
+  const tenantContext = new TenantContextService();
+  const logger = new SanitizedLoggerService(tenantContext);
+  const appPool = createForbiddenAppPool();
+  // Sem 4.º argumento: pool global ausente -> withCredentialLookup recusa
+  const dbAccess = new DatabaseAccessService(appPool, tenantContext, logger);
+  const loginService = new AuthLoginService(
+    dbAccess,
+    tokenService,
+    LoginRateLimiter.withLimits(5, 15 * 60 * 1000, 0),
+    configService,
+    logger,
+  );
+
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null },
+        '1.2.3.4',
+      ),
+    ServiceUnavailableException,
+  );
+  assert.equal(appPool.isConfigured(), true);
+});
+
+test('9. Login: sem chave privada configurada, a emissão falha com 503', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users, {
+    AUTH_JWT_PRIVATE_KEY_PEM: '',
+  });
+
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null },
+        '1.2.3.4',
+      ),
+    ServiceUnavailableException,
+  );
+  // A credencial foi verificada mas não houve token: last_login_at fica por atualizar
+  assert.equal(users[0].last_login_at, null);
+});
+
+test('10. Filtro global: 409 do login preserva a lista de empresas no corpo', () => {
+  const keyPair = makeTestKeyPair();
+  const config = validateBackendEnv(createBaseTestEnv(keyPair));
+  const configService = new AppConfigService(config);
+  const tenantContext = new TenantContextService();
+  const logger = new SanitizedLoggerService(tenantContext);
+  const filter = new GlobalHttpExceptionFilter(configService, tenantContext, logger);
+
+  let captured = null;
+  const response = {
+    status(code) {
+      captured = { statusCode: code };
+      return {
+        json(body) {
+          captured = { ...captured, body };
+        },
+      };
+    },
+  };
+  const host = {
+    switchToHttp: () => ({
+      getResponse: () => response,
+      getRequest: () => ({ method: 'POST', url: '/auth/login' }),
+    }),
+  };
+
+  filter.catch(
+    new ConflictException({
+      message: 'Escolha a empresa para entrar.',
+      memberships: [{ tenantId: TENANT_A, role: 'syndic', unitId: null }],
+    }),
+    host,
+  );
+
+  assert.equal(captured.statusCode, 409);
+  assert.equal(captured.body.code, 'HTTP_409');
+  assert.equal(captured.body.message, 'Escolha a empresa para entrar.');
+  assert.deepEqual(captured.body.memberships, [
+    { tenantId: TENANT_A, role: 'syndic', unitId: null },
+  ]);
+});
+
+test('11. HTTP: POST /auth/login com corpo inválido é 400; sem pool global é 503', async () => {
+  const keyPair = makeTestKeyPair();
+  const previousEnv = { ...process.env };
+  Object.assign(process.env, createBaseTestEnv(keyPair));
+
+  let app;
+  try {
+    app = await createBackendApp({ silentNestLogger: true });
+    await app.listen(0, '127.0.0.1');
+    const url = await app.getUrl();
+
+    const badBody = await fetch(`${url}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'nao-e-email' }),
+    });
+    assert.equal(badBody.status, 400);
+
+    const noPool = await fetch(`${url}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: EMAIL_A,
+        password: PASSWORD,
+        tenantId: TENANT_A,
+      }),
+    });
+    // Pool global não configurado neste env de teste -> 503
+    assert.equal(noPool.status, 503);
+  } finally {
+    if (app) {
+      await app.close();
+    }
+    for (const key of Object.keys(process.env)) {
+      if (!(key in previousEnv)) {
+        delete process.env[key];
+      }
+    }
+    Object.assign(process.env, previousEnv);
+  }
+});
+
+test('12. Seed de teste: cria organização, utilizador e vínculo (idempotente)', async () => {
+  // Fake pool mínimo que simula as tabelas para o seed (sem RLS real):
+  // regista as escritas e devolve ids; o ON CONFLICT é simulado por
+  // "já existe -> devolve o id existente sem criar de novo".
+  const store = { orgs: [], users: [], memberships: [] };
+  let idCounter = 0;
+  const nextId = () => {
+    idCounter += 1;
+    return `00000000-0000-4000-8000-${String(idCounter).padStart(12, '0')}`;
+  };
+
+  const pool = {
+    async connect() {
+      return {
+        async query(text, params = []) {
+          if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+            return { rows: [], rowCount: 0 };
+          }
+          if (text.startsWith('SELECT current_user')) {
+            return { rows: [{ role: 'moravoz_global_admin' }], rowCount: 1 };
+          }
+          if (text.startsWith('SELECT set_config')) {
+            return { rows: [{ set_config: '' }], rowCount: 1 };
+          }
+          if (text.includes('INSERT INTO moravoz_core.organizations')) {
+            const [, slug] = params;
+            const existing = store.orgs.find((o) => o.slug === slug);
+            if (existing) {
+              return { rows: [], rowCount: 0 };
+            }
+            const id = nextId();
+            store.orgs.push({ id, slug });
+            return { rows: [{ id }], rowCount: 1 };
+          }
+          if (text.includes('SELECT id FROM moravoz_core.organizations')) {
+            const [slug] = params;
+            const found = store.orgs.find((o) => o.slug === slug);
+            return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
+          }
+          if (text.includes('INSERT INTO moravoz_core.users')) {
+            const [, email, passwordHash] = params;
+            const existing = store.users.find((u) => u.email === email);
+            if (existing) {
+              existing.password_hash = passwordHash;
+              return { rows: [{ id: existing.id }], rowCount: 1 };
+            }
+            const id = nextId();
+            store.users.push({ id, email, password_hash: passwordHash });
+            return { rows: [{ id }], rowCount: 1 };
+          }
+          if (text.includes('INSERT INTO moravoz_core.organization_memberships')) {
+            const [tenantId, userId, role] = params;
+            const existing = store.memberships.find(
+              (m) => m.tenant_id === tenantId && m.user_id === userId && m.role === role,
+            );
+            if (existing) {
+              return { rows: [], rowCount: 0 };
+            }
+            const id = nextId();
+            store.memberships.push({ id, tenant_id: tenantId, user_id: userId, role, status: 'active' });
+            return { rows: [{ id }], rowCount: 1 };
+          }
+          if (text.includes('FROM moravoz_core.organization_memberships m')) {
+            const [tenantId, userId, role] = params;
+            const rows = store.memberships.filter(
+              (m) => m.tenant_id === tenantId && m.user_id === userId && m.role === role,
+            );
+            return { rows, rowCount: rows.length };
+          }
+          return { rows: [], rowCount: 0 };
+        },
+        release() {},
+      };
+    },
+    async end() {},
+  };
+
+  const first = await seedTestUser(pool, { password: 'Senha-Seed-123!' });
+  assert.equal(first.email, 'teste@moravoz.local');
+  assert.equal(first.role, 'syndic');
+  assert.equal(first.password, 'Senha-Seed-123!');
+  assert.equal(first.orgCreated, true);
+  assert.equal(first.membershipCreated, true);
+  assert.equal(store.orgs.length, 1);
+  assert.equal(store.users.length, 1);
+  assert.equal(store.memberships.length, 1);
+  // O hash guardado verifica-se com a senha do seed
+  assert.equal(
+    await verifyPassword('Senha-Seed-123!', store.users[0].password_hash),
+    true,
+  );
+
+  // Segunda corrida: reutiliza tudo (idempotente), sem duplicar
+  const second = await seedTestUser(pool, { password: 'Senha-Seed-123!' });
+  assert.equal(second.tenantId, first.tenantId);
+  assert.equal(second.userId, first.userId);
+  assert.equal(second.orgCreated, false);
+  assert.equal(second.membershipCreated, false);
+  assert.equal(store.orgs.length, 1);
+  assert.equal(store.users.length, 1);
+  assert.equal(store.memberships.length, 1);
+
+  // O formato do hash do seed é o formato scrypt documentado
+  assert.ok(isSupportedPasswordHashFormat(store.users[0].password_hash));
+});

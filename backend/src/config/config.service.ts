@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type {
   AppConfig,
+  AuthJwtConfig,
   CorsConfig,
   DatabaseConfig,
   NodeEnvironment,
@@ -44,6 +45,10 @@ export class AppConfigService {
     return this.config.cors;
   }
 
+  get authJwt(): AuthJwtConfig {
+    return this.config.authJwt;
+  }
+
   /**
    * Resumo técnico seguro para logs de inicialização, omitindo credenciais.
    */
@@ -61,6 +66,14 @@ export class AppConfigService {
       },
       globalAdminDatabaseConfigured: this.config.globalAdminDatabase !== null,
       corsAllowedOriginsCount: this.config.cors.allowedOrigins.length,
+      authJwt: {
+        issuer: this.config.authJwt.issuer,
+        audience: this.config.authJwt.audience,
+        ttlSeconds: this.config.authJwt.ttlSeconds,
+        publicJwkConfigured: this.config.authJwt.publicJwk !== null,
+        signingEnabled: this.config.authJwt.signingEnabled,
+        verificationEnabled: this.config.authJwt.verificationEnabled,
+      },
     };
   }
 }

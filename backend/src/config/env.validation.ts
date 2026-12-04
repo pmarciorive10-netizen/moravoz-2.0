@@ -1,5 +1,8 @@
+import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { importEd25519PublicKeyFromJwk } from '../shared/crypto/ed25519-jwk';
 import type {
   AppConfig,
+  AuthJwtConfig,
   DatabaseConfig,
   DatabaseSslMode,
   NodeEnvironment,
@@ -98,6 +101,112 @@ function parseCorsAllowedOrigins(
   }
 
   return validated;
+}
+
+/**
+ * Valida a configuração JWT Ed25519 (pg_session_jwt).
+ *
+ * Regras fail-fast (sem expor valores sensíveis nas mensagens):
+ * - `AUTH_JWT_PUBLIC_JWK`, quando presente, deve ser JSON compacto de uma JWK
+ *   pública Ed25519 (`kty: 'OKP'`, `crv: 'Ed25519'`, `x` e `kid` presentes) e
+ *   NUNCA pode conter o campo privado `d`.
+ * - `AUTH_JWT_PRIVATE_KEY_PEM`, quando presente, deve ser uma chave privada
+ *   Ed25519 PKCS#8 válida; se a JWK pública também estiver presente, a parte
+ *   pública derivada da chave privada deve coincidir com o `x` da JWK
+ *   (evita assinar com uma chave que o banco não consegue verificar).
+ * - A chave privada é opcional: sem ela o backend verifica tokens, mas não
+ *   assina (a emissão fica para o fluxo de login da Etapa 4.3).
+ */
+function parseAuthJwtConfig(env: NodeJS.ProcessEnv, issues: string[]): AuthJwtConfig {
+  const issuer = (env['AUTH_JWT_ISSUER']?.trim() || 'moravoz').slice(0, 128);
+  const audience = (env['AUTH_JWT_AUDIENCE']?.trim() || 'moravoz').slice(0, 128);
+  const ttlSeconds = readPositiveInt(env, 'AUTH_JWT_TTL_SECONDS', 900, 60, 86400, issues);
+
+  let publicJwk: Readonly<Record<string, unknown>> | null = null;
+  let publicJwkCompact: string | null = null;
+
+  const rawJwk = env['AUTH_JWT_PUBLIC_JWK']?.trim() || '';
+  if (rawJwk) {
+    const issuesBeforeJwk = issues.length;
+    try {
+      const parsed: unknown = JSON.parse(rawJwk);
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        issues.push('AUTH_JWT_PUBLIC_JWK deve ser um objeto JSON (JWK pública Ed25519)');
+      } else {
+        const jwk = parsed as Record<string, unknown>;
+        if ('d' in jwk) {
+          issues.push(
+            'AUTH_JWT_PUBLIC_JWK não pode conter o campo privado "d" (utilize apenas a JWK pública)',
+          );
+        }
+        if (jwk['kty'] !== 'OKP' || jwk['crv'] !== 'Ed25519') {
+          issues.push('AUTH_JWT_PUBLIC_JWK deve ser Ed25519 (kty "OKP", crv "Ed25519")');
+        }
+        if (typeof jwk['x'] !== 'string' || !jwk['x']) {
+          issues.push('AUTH_JWT_PUBLIC_JWK deve conter o campo público "x"');
+        }
+        if (typeof jwk['kid'] !== 'string' || !jwk['kid']) {
+          issues.push('AUTH_JWT_PUBLIC_JWK deve conter o campo "kid"');
+        }
+        if (issues.length === issuesBeforeJwk) {
+          // Valida que a JWK é importável como chave pública Ed25519
+          try {
+            const publicKey = importEd25519PublicKeyFromJwk(jwk);
+            if (publicKey.asymmetricKeyType !== 'ed25519') {
+              issues.push('AUTH_JWT_PUBLIC_JWK não é uma chave pública Ed25519 válida');
+            }
+          } catch {
+            issues.push('AUTH_JWT_PUBLIC_JWK não é uma JWK pública Ed25519 válida');
+          }
+          publicJwk = Object.freeze({ ...jwk });
+          // Forma compacta (sem espaços): a mesma string vai para o startup
+          // da conexão PostgreSQL (`-c pg_session_jwt.jwk=...`), que divide
+          // o parâmetro por espaços.
+          publicJwkCompact = JSON.stringify(jwk);
+        }
+      }
+    } catch {
+      issues.push('AUTH_JWT_PUBLIC_JWK não é um JSON válido');
+    }
+  }
+
+  let privateKeyPem: string | null = null;
+  const rawPrivateKey = env['AUTH_JWT_PRIVATE_KEY_PEM']?.trim() || '';
+  if (rawPrivateKey) {
+    // Em ficheiros .env a PEM costuma vir numa só linha com `\n` literais.
+    const normalizedPem = rawPrivateKey.replace(/\\n/g, '\n');
+    try {
+      const privateKey = createPrivateKey({ key: normalizedPem, format: 'pem' });
+      if (privateKey.asymmetricKeyType !== 'ed25519') {
+        issues.push('AUTH_JWT_PRIVATE_KEY_PEM deve ser uma chave privada Ed25519 (PKCS#8)');
+      } else {
+        privateKeyPem = normalizedPem;
+        if (publicJwk) {
+          const derivedPublicJwk = createPublicKey(privateKey).export({
+            format: 'jwk',
+          }) as unknown as Record<string, unknown>;
+          if (derivedPublicJwk.x !== publicJwk['x']) {
+            issues.push(
+              'AUTH_JWT_PRIVATE_KEY_PEM não corresponde a AUTH_JWT_PUBLIC_JWK (a parte pública derivada diverge do campo "x")',
+            );
+          }
+        }
+      }
+    } catch {
+      issues.push('AUTH_JWT_PRIVATE_KEY_PEM não é uma chave privada PEM válida');
+    }
+  }
+
+  return Object.freeze({
+    issuer,
+    audience,
+    ttlSeconds,
+    publicJwk,
+    publicJwkCompact,
+    privateKeyPem,
+    signingEnabled: privateKeyPem !== null,
+    verificationEnabled: publicJwk !== null,
+  });
 }
 
 /**
@@ -217,6 +326,8 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
 
   const allowedOrigins = parseCorsAllowedOrigins(env['CORS_ALLOWED_ORIGINS'], issues);
 
+  const authJwt = parseAuthJwtConfig(env, issues);
+
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
   }
@@ -241,5 +352,6 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
     cors: Object.freeze({
       allowedOrigins: Object.freeze([...allowedOrigins]),
     }),
+    authJwt,
   });
 }

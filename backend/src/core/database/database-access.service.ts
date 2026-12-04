@@ -1,6 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import type { TenantId } from '@moravoz/shared-types';
 import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.service';
+import {
+  AuthConfigurationError,
+  AuthExtensionError,
+  ExpiredAuthTokenError,
+  InvalidAuthTokenError,
+} from '../auth/auth.errors';
+import type {
+  AuthTokenVerifier,
+  VerifiedAuthSession,
+} from '../auth/auth.types';
 import { TENANCY_CONSTANTS } from '../tenancy/tenancy.constants';
 import {
   CrossTenantAccessViolationError,
@@ -134,6 +145,92 @@ export class DatabaseAccessService {
     );
   }
 
+  /**
+   * Executa uma transação autenticada por JWT Ed25519 (pg_session_jwt).
+   *
+   * Defesa em profundidade, por ordem (qualquer falha faz ROLLBACK e a
+   * conexão é limpa com DISCARD ALL antes de voltar ao pool):
+   * 1. Verificação local do token (assinatura + claims) pelo `verifier`
+   *    — sem ele, a transação é recusada (fail-closed);
+   * 2. `SELECT auth.init()` e `SELECT auth.jwt_session_init($1)` no banco:
+   *    o PostgreSQL volta a verificar assinatura e expiração com a JWK
+   *    pública entregue no startup da conexão;
+   * 3. Comparação de `auth.session()` com as claims verificadas localmente
+   *    (`sub`, `tenant_id`, `role`, `iss`, `aud`, `jti` têm de coincidir);
+   * 4. Confirmação do vínculo ATIVO em `moravoz_core.organization_memberships`
+   *    (membership `active` + organização `active` + usuário `active` +
+   *    `unit_id` coerente com o vínculo), já sob RLS do tenant;
+   * 5. Só então `set_config` transacional de `app.current_tenant_id` /
+   *    `app.current_access_scope` e execução da operação dentro do
+   *    contexto de tenant verificado.
+   *
+   * A assinatura válida, sozinha, NÃO autoriza nada: um token de um
+   * usuário sem vínculo, com vínculo suspenso ou de outra empresa é
+   * rejeitado no passo 4 (e o RLS continuaria a bloquear mesmo que
+   * chegasse ao passo 5).
+   */
+  async withAuthenticatedTenantTransaction<T>(
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      context: TenantScopedContext,
+      authSession: VerifiedAuthSession,
+    ) => Promise<T>,
+    verifier?: AuthTokenVerifier,
+  ): Promise<T> {
+    if (!verifier) {
+      throw new AuthConfigurationError(
+        'Transação autenticada indisponível: verificador de token não configurado.',
+      );
+    }
+    const verified = verifier.verifyAuthToken(rawToken);
+    return this.executeAuthenticatedTransaction(this.poolConnector, verified, rawToken, operation);
+  }
+
+  /**
+   * Executa uma consulta de credencial de login no pool administrativo
+   * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
+   * SEM token — o login acontece antes de haver qualquer um dos dois.
+   *
+   * Por que não usar o pool comum (`moravoz_app`):
+   * - a política RLS de `moravoz_core.users` só deixa `moravoz_app` ver
+   *   usuários com vínculo no tenant ativo; sem tenant definido, a
+   *   consulta por e-mail devolveria sempre 0 linhas;
+   * - `UPDATE users.last_login_at` também é restrito a `global_admin`
+   *   no acesso direto à tabela.
+   * Por isso a credencial é verificada aqui, com o pool dedicado, e só
+   * com consultas parametrizadas por e-mail: o chamador (`AuthLoginService`)
+   * lê o usuário e os seus vínculos, verifica a senha em Node (nunca em
+   * SQL) e só depois emite o token. A operação nunca devolve dados de
+   * outros tenants — apenas o usuário do e-mail pedido e os SEUS vínculos.
+   * Sem o pool global configurado, o login fica indisponível (fail-closed).
+   */
+  async withCredentialLookup<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Login indisponível: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Consulta de credencial de login iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
   async checkHealth(): Promise<DatabaseHealthStatus> {
     return this.poolConnector.checkHealth();
   }
@@ -187,6 +284,127 @@ export class DatabaseAccessService {
     }
   }
 
+  private async executeAuthenticatedTransaction<T>(
+    connector: DatabasePoolConnector,
+    verified: VerifiedAuthSession,
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      context: TenantScopedContext,
+      authSession: VerifiedAuthSession,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const client = await connector.connect();
+    let releaseWithError = false;
+
+    try {
+      await client.query('BEGIN');
+
+      // 2. Verificação no banco (pg_session_jwt) com a JWK do startup.
+      try {
+        await client.query('SELECT auth.init()');
+        await client.query('SELECT auth.jwt_session_init($1)', [rawToken]);
+      } catch (error) {
+        throw mapPgSessionJwtError(error);
+      }
+
+      // 3. A sessão que o banco derivou do token tem de coincidir
+      // exatamente com as claims verificadas localmente.
+      const sessionResult = await client.query(
+        'SELECT auth.user_id() AS user_id, auth.session() AS session',
+      );
+      const dbSessionRow = sessionResult.rows[0] as
+        | { user_id?: unknown; session?: unknown }
+        | undefined;
+      const dbSession = parseDbSession(dbSessionRow?.session);
+      const dbUserId =
+        typeof dbSessionRow?.user_id === 'string' ? dbSessionRow.user_id : null;
+      if (
+        !dbSession ||
+        dbUserId !== verified.userId ||
+        dbSession['sub'] !== verified.userId ||
+        dbSession['tenant_id'] !== verified.tenantId ||
+        dbSession['role'] !== verified.role ||
+        dbSession['iss'] !== verified.issuer ||
+        dbSession['aud'] !== verified.audience ||
+        dbSession['jti'] !== verified.jti
+      ) {
+        throw new InvalidAuthTokenError(
+          'Sessão do banco divergente das claims do token.',
+        );
+      }
+
+      // GUCs transacionais (SET LOCAL) — a partir daqui o RLS do tenant
+      // passa a aplicar-se às consultas desta transação.
+      await client.query(
+        'SELECT set_config($1, $2, true), set_config($3, $4, true)',
+        [
+          TENANCY_CONSTANTS.postgresAccessScopeSetting,
+          'tenant',
+          TENANCY_CONSTANTS.postgresTenantSetting,
+          verified.tenantId,
+        ],
+      );
+
+      const safeExecutor: QueryExecutor = {
+        query: (text, params) => {
+          assertSafeScopedQueryText(text);
+          return client.query(text, params);
+        },
+      };
+
+      // 4. Vínculo ativo: membership + organização + usuário têm de estar
+      // `active`, e o `unit_id` do token tem de ser o do vínculo
+      // (papéis de gestão/operação usam vínculo sem unidade).
+      const membership = await safeExecutor.query(
+        `SELECT m.role AS role, m.unit_id AS unit_id
+           FROM moravoz_core.organization_memberships m
+           JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+           JOIN moravoz_core.users u ON u.id = m.user_id
+          WHERE m.tenant_id = $1
+            AND m.user_id = $2
+            AND m.role = $3
+            AND m.status = 'active'
+            AND o.status = 'active'
+            AND u.status = 'active'
+            AND (m.unit_id = $4 OR ($4::uuid IS NULL AND m.unit_id IS NULL))`,
+        [verified.tenantId, verified.userId, verified.role, verified.unitId],
+      );
+      if (membership.rowCount !== 1) {
+        throw new CrossTenantAccessViolationError(
+          'Vínculo ativo com a empresa não encontrado para este token.',
+        );
+      }
+
+      // 5. Operação dentro do contexto de tenant verificado.
+      const context: TenantScopedContext = Object.freeze({
+        scope: 'tenant',
+        tenantId: verified.tenantId,
+        correlationId: this.tenantContextService.getCorrelationId() ?? randomUUID(),
+        verifiedByServer: true,
+      });
+      const result = await this.tenantContextService.runWithVerifiedTenant(
+        verified.tenantId,
+        () => operation(safeExecutor, context, verified),
+      );
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      if (client.isBroken?.()) {
+        releaseWithError = true;
+      } else {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          releaseWithError = true;
+        }
+      }
+      throw error;
+    } finally {
+      await this.resetAndReleaseClient(client, releaseWithError);
+    }
+  }
+
   private async resetAndReleaseClient(
     client: PooledDatabaseClient,
     alreadyBroken: boolean,
@@ -208,4 +426,59 @@ export class DatabaseAccessService {
       client.release(true);
     }
   }
+}
+
+/**
+ * Traduz erros do `pg_session_jwt`/`auth.*` para erros da camada de
+ * autenticação, sem vazar detalhes internos do PostgreSQL ao cliente.
+ * O código SQL e a mensagem original ficam apenas nos logs (o chamador
+ * regista o `errorCode` quando adequado).
+ */
+function mapPgSessionJwtError(error: unknown): Error {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : '';
+  const message = error instanceof Error ? error.message : '';
+
+  // 42883 = undefined_function: extensão não instalada no banco.
+  if (code === '42883' || /does not exist/i.test(message)) {
+    return new AuthExtensionError();
+  }
+  if (/Missing runtime parameter:\s*pg_session_jwt\.jwk/i.test(message)) {
+    return new AuthConfigurationError(
+      'JWK pública não entregue no startup da conexão PostgreSQL (verifique o pool: conexão direta, sem pooling).',
+    );
+  }
+  if (/expired/i.test(message)) {
+    return new ExpiredAuthTokenError();
+  }
+  if (/invalid (JWT )?signature/i.test(message)) {
+    return new InvalidAuthTokenError('Assinatura do token inválida.');
+  }
+  if (/jti/i.test(message)) {
+    return new InvalidAuthTokenError('Identificador (jti) do token inválido.');
+  }
+  return new InvalidAuthTokenError();
+}
+
+/**
+ * `auth.session()` devolve `jsonb`: o driver `pg` já o entrega como
+ * objeto, mas aceita-se também string (outros drivers/mocks).
+ */
+function parseDbSession(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
 }

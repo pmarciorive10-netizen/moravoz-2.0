@@ -16,6 +16,19 @@ const noopClientErrorHandler = (): void => {
 export interface PgPoolBuildOptions {
   readonly applicationName?: string;
   readonly disableSslAfterPreferFallback?: boolean;
+  /**
+   * JWK pública Ed25519 compacta (JSON sem espaços) a entregar ao
+   * PostgreSQL no startup de cada conexão:
+   * `options: '-c pg_session_jwt.jwk=<JWK>'`.
+   *
+   * ATENÇÃO — Neon: o parâmetro de startup só é aceite na conexão
+   * DIRETA (host sem `-pooler`). O endpoint com pooling (PgBouncer)
+   * rejeita o parâmetro e a extensão fica sem chave (`Missing runtime
+   * parameter: pg_session_jwt.jwk`). Sem JWK, a extensão não verifica
+   * tokens e `withAuthenticatedTenantTransaction` falha (fail-closed).
+   * A JWK é pública (sem o campo `d`); nunca colocar aqui segredos.
+   */
+  readonly authJwtPublicJwkCompact?: string;
 }
 
 /**
@@ -47,7 +60,7 @@ export function buildPgPoolConfig(
     ssl = options.disableSslAfterPreferFallback ? false : { rejectUnauthorized: false };
   }
 
-  return {
+  const poolConfig: PoolConfig = {
     host: dbConfig.host,
     port: dbConfig.port,
     database: dbConfig.database,
@@ -59,6 +72,12 @@ export function buildPgPoolConfig(
     connectionTimeoutMillis: dbConfig.connectionTimeoutMs,
     application_name: options.applicationName ?? 'moravoz-2.0-backend-app',
   };
+
+  if (options.authJwtPublicJwkCompact) {
+    poolConfig.options = `-c pg_session_jwt.jwk=${options.authJwtPublicJwkCompact}`;
+  }
+
+  return poolConfig;
 }
 
 function extractSafeErrorCode(error: unknown): string {
@@ -96,6 +115,7 @@ class ManagedPgPool implements DatabasePoolConnector {
     private readonly logger: SanitizedLoggerService,
     private readonly logContext: string,
     private readonly applicationName: string,
+    private readonly authJwtPublicJwkCompact?: string | null,
   ) {
     this.pool = this.createPool(false);
   }
@@ -109,6 +129,7 @@ class ManagedPgPool implements DatabasePoolConnector {
       buildPgPoolConfig(this.dbConfig, {
         applicationName: this.applicationName,
         disableSslAfterPreferFallback,
+        authJwtPublicJwkCompact: this.authJwtPublicJwkCompact ?? undefined,
       }),
     );
 
@@ -277,11 +298,15 @@ export class PostgresPoolService implements DatabasePoolConnector, OnModuleDestr
     configService: AppConfigService,
     logger: SanitizedLoggerService,
   ) {
+    // A JWK pública Ed25519 vai no startup de cada conexão do pool comum,
+    // para que `auth.jwt_session_init()` consiga verificar tokens.
+    // O pool administrativo global NÃO a recebe (escopo global não usa JWT).
     this.managedPool = new ManagedPgPool(
       configService.database,
       logger,
       'PostgresPoolService',
       'moravoz-2.0-backend-app',
+      configService.authJwt.publicJwkCompact,
     );
   }
 

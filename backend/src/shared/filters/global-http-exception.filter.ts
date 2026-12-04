@@ -7,6 +7,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { AppConfigService } from '../../config/config.service';
+import { AuthError } from '../../core/auth/auth.errors';
 import {
   CrossTenantAccessViolationError,
   InvalidTenantIdError,
@@ -27,6 +28,13 @@ interface ErrorResponseBody {
   readonly message: string;
   readonly correlationId: string | null;
   readonly timestamp: string;
+  /**
+   * Carga estruturada opcional de um erro HTTP — hoje só usada pelo
+   * 409 de `POST /auth/login` (lista de vínculos para o cliente
+   * escolher a empresa). O filtro nunca inventa este campo: só o
+   * copia quando a exceção já o traz.
+   */
+  readonly memberships?: readonly unknown[];
 }
 
 @Catch()
@@ -47,8 +55,15 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let code = 'INTERNAL_SERVER_ERROR';
     let message = 'Erro interno no servidor.';
+    const bodyExtra: { memberships?: readonly unknown[] } = {};
 
-    if (exception instanceof InvalidTenantIdError) {
+    if (exception instanceof AuthError) {
+      // Erros de autenticação: 401 com mensagem genérica (nunca revelar
+      // se falhou assinatura, expiração ou claim).
+      statusCode = HttpStatus.UNAUTHORIZED;
+      code = exception.code;
+      message = 'Token de autenticação inválido ou expirado.';
+    } else if (exception instanceof InvalidTenantIdError) {
       statusCode = HttpStatus.BAD_REQUEST;
       code = exception.code;
       message = exception.message;
@@ -79,6 +94,12 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
         message = Array.isArray(extracted)
           ? extracted.map(String).join('; ')
           : String(extracted);
+        // Preserva carga estruturada da exceção (ex.: `memberships` do
+        // 409 de seleção de empresa no login); nada mais é copiado.
+        const extra = rawResponse as { memberships?: unknown };
+        if (Array.isArray(extra.memberships)) {
+          bodyExtra.memberships = extra.memberships;
+        }
       } else {
         message = exception.message;
       }
@@ -106,6 +127,7 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
       message,
       correlationId,
       timestamp: new Date().toISOString(),
+      ...bodyExtra,
     };
 
     response.status(statusCode).json(body);

@@ -26,6 +26,31 @@ export interface CorsConfig {
   readonly allowedOrigins: readonly string[];
 }
 
+/**
+ * Autenticação JWT Ed25519 (pg_session_jwt) — Etapa 4.3 (parcial).
+ *
+ * - `publicJwk` é a JWK **pública** (kty OKP / crv Ed25519, com `x` e `kid`,
+ *   SEM o campo privado `d`). É a mesma JWK entregue ao PostgreSQL no startup
+ *   de cada conexão (`options: '-c pg_session_jwt.jwk=...'`) para que o banco
+ *   verifique a assinatura do token.
+ * - `privateKeyPem` é a chave privada Ed25519 (PKCS#8 PEM) usada APENAS pelo
+ *   servidor para assinar tokens, após verificação de credencial no fluxo de
+ *   login futuro. Nunca sai do servidor, nunca vai para log nem para o banco.
+ * - Sem JWK pública configurada, a verificação de tokens fica indisponível
+ *   (fail-closed): o guard rejeita tudo e `withAuthenticatedTenantTransaction`
+ *   recusa abrir transação autenticada.
+ */
+export interface AuthJwtConfig {
+  readonly issuer: string;
+  readonly audience: string;
+  readonly ttlSeconds: number;
+  readonly publicJwk: Readonly<Record<string, unknown>> | null;
+  readonly publicJwkCompact: string | null;
+  readonly privateKeyPem: string | null;
+  readonly signingEnabled: boolean;
+  readonly verificationEnabled: boolean;
+}
+
 export interface AppConfig {
   readonly nodeEnv: NodeEnvironment;
   readonly isProduction: boolean;
@@ -34,6 +59,7 @@ export interface AppConfig {
   readonly database: DatabaseConfig;
   readonly globalAdminDatabase: DatabaseConfig | null;
   readonly cors: CorsConfig;
+  readonly authJwt: AuthJwtConfig;
 }
 
 export interface SafeAppConfigSummary {
@@ -49,4 +75,12 @@ export interface SafeAppConfigSummary {
   };
   readonly globalAdminDatabaseConfigured: boolean;
   readonly corsAllowedOriginsCount: number;
+  readonly authJwt: {
+    readonly issuer: string;
+    readonly audience: string;
+    readonly ttlSeconds: number;
+    readonly publicJwkConfigured: boolean;
+    readonly signingEnabled: boolean;
+    readonly verificationEnabled: boolean;
+  };
 }

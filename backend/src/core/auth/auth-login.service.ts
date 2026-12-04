@@ -1,0 +1,345 @@
+import {
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { TenantId } from '@moravoz/shared-types';
+import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.service';
+import { DatabaseAccessService } from '../database/database-access.service';
+import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
+import { AppConfigService } from '../../config/config.service';
+import { AuthConfigurationError } from './auth.errors';
+import { AuthTokenService } from './auth-token.service';
+import { LoginRateLimiter } from './login-rate-limiter';
+import { verifyPassword } from './password-hash';
+import {
+  isMembershipRole,
+  type MembershipRole,
+} from './auth.types';
+
+/** Entrada validada de `POST /auth/login` (ver `validateLoginInput`). */
+export interface LoginInput {
+  readonly email: string;
+  readonly password: string;
+  readonly tenantId: TenantId | null;
+}
+
+export interface LoginMembershipChoice {
+  readonly tenantId: TenantId;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+}
+
+export interface LoginSuccess {
+  readonly token: string;
+  readonly userId: string;
+  readonly tenantId: TenantId;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+  readonly expiresInSeconds: number;
+}
+
+export interface LoginTenantSelection {
+  readonly requiresTenantSelection: true;
+  readonly memberships: readonly LoginMembershipChoice[];
+}
+
+export type LoginResult = LoginSuccess | LoginTenantSelection;
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_PASSWORD_LENGTH = 256;
+
+const GENERIC_LOGIN_FAILURE_MESSAGE = 'Credenciais inválidas.';
+
+/**
+ * Valida o corpo de `POST /auth/login`. Erros de formato são 400 (não
+ * revelam se o usuário existe); falhas de credencial/vínculo são sempre
+ * 401 com a mesma mensagem genérica (ver `AuthLoginService`).
+ */
+export function validateLoginInput(body: unknown): LoginInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('Corpo da requisição inválido.');
+  }
+  const { email, password, tenantId } = body as Record<string, unknown>;
+
+  if (typeof email !== 'string') {
+    throw new BadRequestException('E-mail é obrigatório.');
+  }
+  const normalizedEmail = email.trim().toLowerCase();
+  if (
+    normalizedEmail.length < 5 ||
+    normalizedEmail.length > 254 ||
+    !EMAIL_REGEX.test(normalizedEmail)
+  ) {
+    throw new BadRequestException('E-mail inválido.');
+  }
+
+  if (typeof password !== 'string' || password.length === 0) {
+    throw new BadRequestException('Senha é obrigatória.');
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new BadRequestException('Senha inválida.');
+  }
+
+  let normalizedTenantId: TenantId | null = null;
+  if (tenantId !== undefined && tenantId !== null) {
+    if (typeof tenantId !== 'string' || !STANDARD_UUID_REGEX.test(tenantId.trim())) {
+      throw new BadRequestException('Identificador de empresa (tenantId) inválido.');
+    }
+    normalizedTenantId = tenantId.trim().toLowerCase();
+  }
+
+  return { email: normalizedEmail, password, tenantId: normalizedTenantId };
+}
+
+interface CredentialLookup {
+  readonly userId: string;
+  readonly memberships: readonly LoginMembershipChoice[];
+}
+
+interface UserRow {
+  readonly id: unknown;
+  readonly password_hash: unknown;
+  readonly status: unknown;
+}
+
+interface MembershipRow {
+  readonly tenant_id: unknown;
+  readonly role: unknown;
+  readonly unit_id: unknown;
+}
+
+/**
+ * Login por e-mail e senha (Etapa 4.3).
+ *
+ * Ordem das operações (qualquer falha de credencial/vínculo responde
+ * 401 com a MESMA mensagem genérica — sem revelar se o e-mail existe,
+ * se a senha estava errada ou se o vínculo está inativo):
+ *
+ * 1. Rate-limit por e-mail+IP (`LoginRateLimiter`); esgotado -> 429.
+ * 2. Consulta de credencial em `DatabaseAccessService.withCredentialLookup`
+ *    (pool dedicado `moravoz_global_admin` — ver o comentário nesse
+ *    método: o pool comum não consegue ler `users` sem tenant ativo por
+ *    causa do RLS). A consulta é parametrizada por e-mail; a senha é
+ *    verificada em Node (`verifyPassword`, scrypt), nunca em SQL.
+ * 3. O usuário tem de estar `active` e ter pelo menos um vínculo ativo
+ *    (membership `active` + organização `active`).
+ * 4. Seleção do tenant: `tenantId` no corpo tem de ser um vínculo ativo
+ *    do usuário; sem ele, 1 vínculo -> usado; vários vínculos -> 409
+ *    com a lista de `{tenantId, role, unitId}` (sem token) para o cliente
+ *    escolher; 0 vínculos -> 401 genérico.
+ * 5. Só depois da verificação, o token é assinado (`AuthTokenService`,
+ *    TTL 900 s) e `users.last_login_at` é atualizado numa operação
+ *    separada (o token não depende dessa escrita: se ela falhar, o
+ *    login já emitido continua válido e a validação no primeiro uso
+ *    volta a confirmar o vínculo no banco).
+ *
+ * O token emitido aqui é depois validado no banco em cada uso
+ * (`withAuthenticatedTenantTransaction`): um vínculo revogado entre o
+ * login e o primeiro uso continua a ser bloqueado.
+ */
+@Injectable()
+export class AuthLoginService {
+  constructor(
+    private readonly databaseAccessService: DatabaseAccessService,
+    private readonly authTokenService: AuthTokenService,
+    private readonly rateLimiter: LoginRateLimiter,
+    private readonly configService: AppConfigService,
+    private readonly logger: SanitizedLoggerService,
+  ) {}
+
+  async login(input: LoginInput, clientKey = 'unknown'): Promise<LoginResult> {
+    // Normaliza aqui também (defesa em profundidade): o serviço nunca
+    // confia que o chamador já normalizou o e-mail.
+    const normalizedInput: LoginInput = {
+      ...input,
+      email: input.email.trim().toLowerCase(),
+    };
+    const rateLimitKey = `${normalizedInput.email}|${clientKey}`;
+    this.rateLimiter.checkAllowed(rateLimitKey);
+
+    try {
+      const lookup = await this.verifyCredentials(normalizedInput);
+      if (!lookup) {
+        await this.registerFailure(rateLimitKey);
+        throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
+      }
+
+      const chosen = this.selectMembership(lookup, input.tenantId);
+      if (chosen === 'NOT_FOUND') {
+        // tenantId pedido não é um vínculo ativo do usuário.
+        await this.registerFailure(rateLimitKey);
+        throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
+      }
+      if (!chosen) {
+        // Vários vínculos ativos e nenhum tenantId pedido: o cliente
+        // escolhe (a senha já foi verificada — isto não é falha).
+        this.rateLimiter.registerSuccess(rateLimitKey);
+        return {
+          requiresTenantSelection: true,
+          memberships: lookup.memberships,
+        };
+      }
+
+      let token: string;
+      try {
+        token = this.authTokenService.signAuthToken({
+          userId: lookup.userId,
+          tenantId: chosen.tenantId,
+          role: chosen.role,
+          unitId: chosen.unitId,
+        });
+      } catch (error) {
+        if (error instanceof AuthConfigurationError) {
+          throw new ServiceUnavailableException(
+            'Login temporariamente indisponível. Tente novamente mais tarde.',
+          );
+        }
+        throw error;
+      }
+
+      // last_login_at: escrita separada, após a emissão (ver doc acima).
+      // Uma falha aqui não invalida o login: regista-se e segue-se.
+      try {
+        await this.databaseAccessService.withCredentialLookup(
+          async (executor) => {
+            await executor.query(
+              'UPDATE moravoz_core.users SET last_login_at = now() WHERE id = $1',
+              [lookup.userId],
+            );
+          },
+        );
+      } catch {
+        this.logger.warn(
+          'AuthLoginService',
+          'Falha ao atualizar last_login_at após login com sucesso',
+        );
+      }
+
+      this.rateLimiter.registerSuccess(rateLimitKey);
+      return {
+        token,
+        userId: lookup.userId,
+        tenantId: chosen.tenantId,
+        role: chosen.role,
+        unitId: chosen.unitId,
+        expiresInSeconds: this.configService.authJwt.ttlSeconds,
+      };
+    } catch (error) {
+      if (
+        error instanceof UnauthorizedException ||
+        error instanceof ServiceUnavailableException
+      ) {
+        throw error;
+      }
+      if (error instanceof AuthConfigurationError) {
+        // Login indisponível por configuração (ex.: sem pool global
+        // dedicado): 503, não 401 — as credenciais nem foram avaliadas.
+        throw new ServiceUnavailableException(
+          'Login temporariamente indisponível. Tente novamente mais tarde.',
+        );
+      }
+      // Qualquer outro erro aqui é de infraestrutura (ex.: base de dados
+      // inacessível): 503, sem contar para o rate-limit e sem revelar
+      // detalhes ao cliente.
+      this.logger.warn('AuthLoginService', 'Falha inesperada na verificação de login');
+      throw new ServiceUnavailableException(
+        'Login temporariamente indisponível. Tente novamente mais tarde.',
+      );
+    }
+  }
+
+  /**
+   * Verifica e-mail/senha/vínculos. Devolve `null` em QUALQUER falha
+   * (usuário inexistente, senha errada, conta suspensa, sem vínculo
+   * ativo) — o chamador responde sempre com o mesmo 401 genérico.
+   */
+  private async verifyCredentials(input: LoginInput): Promise<CredentialLookup | null> {
+    return this.databaseAccessService.withCredentialLookup(async (executor) => {
+      const userResult = await executor.query<UserRow>(
+        'SELECT id, email, password_hash, status FROM moravoz_core.users WHERE email = $1',
+        [input.email],
+      );
+      const userRow = userResult.rows[0];
+      if (!userRow || typeof userRow.id !== 'string') {
+        // Conta inexistente: gasta o mesmo custo de verificação para não
+        // revelar por tempo se o e-mail existe.
+        await verifyPassword(input.password, null);
+        return null;
+      }
+
+      const passwordOk = await verifyPassword(
+        input.password,
+        typeof userRow.password_hash === 'string' ? userRow.password_hash : null,
+      );
+      if (!passwordOk || userRow.status !== 'active') {
+        return null;
+      }
+
+      const membershipResult = await executor.query<MembershipRow>(
+        `SELECT m.tenant_id AS tenant_id, m.role AS role, m.unit_id AS unit_id
+           FROM moravoz_core.organization_memberships m
+           JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+          WHERE m.user_id = $1
+            AND m.status = 'active'
+            AND o.status = 'active'
+          ORDER BY m.created_at ASC`,
+        [userRow.id],
+      );
+
+      const memberships: LoginMembershipChoice[] = [];
+      for (const row of membershipResult.rows) {
+        if (
+          typeof row.tenant_id === 'string' &&
+          STANDARD_UUID_REGEX.test(row.tenant_id) &&
+          isMembershipRole(row.role) &&
+          (row.unit_id === null ||
+            (typeof row.unit_id === 'string' && STANDARD_UUID_REGEX.test(row.unit_id)))
+        ) {
+          memberships.push({
+            tenantId: row.tenant_id.toLowerCase(),
+            role: row.role,
+            unitId: typeof row.unit_id === 'string' ? row.unit_id.toLowerCase() : null,
+          });
+        }
+      }
+      if (memberships.length === 0) {
+        return null;
+      }
+
+      return { userId: userRow.id, memberships };
+    });
+  }
+
+  /**
+   * Escolhe o vínculo: `tenantId` pedido tem de estar na lista ativa
+   * ('NOT_FOUND' quando não está); sem pedido, só há escolha automática
+   * com exatamente 1 vínculo (`null` = escolha cabe ao cliente, 409).
+   */
+  private selectMembership(
+    lookup: CredentialLookup,
+    requestedTenantId: TenantId | null,
+  ): LoginMembershipChoice | null | 'NOT_FOUND' {
+    if (requestedTenantId) {
+      const found = lookup.memberships.find(
+        (m) => m.tenantId === requestedTenantId,
+      );
+      return found ?? 'NOT_FOUND';
+    }
+    if (lookup.memberships.length === 1) {
+      return lookup.memberships[0] as LoginMembershipChoice;
+    }
+    return null;
+  }
+
+  private async registerFailure(rateLimitKey: string): Promise<void> {
+    try {
+      await this.rateLimiter.registerFailure(rateLimitKey);
+    } catch {
+      // O atraso do limitador nunca pode transformar uma falha de login
+      // noutro erro: o 401 genérico é o que sai.
+    }
+    this.logger.warn('AuthLoginService', 'Tentativa de login falhou');
+  }
+}
