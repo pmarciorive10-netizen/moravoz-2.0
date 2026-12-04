@@ -119,6 +119,46 @@ export interface PendingVisit {
   readonly createdAt: string;
 }
 
+/** Resultado de POST /gate/open. */
+export interface GateOpenResult {
+  readonly commandId: string;
+  readonly gateDeviceId: string;
+  readonly deviceCode: string;
+  readonly status: 'device_offline' | 'dispatched';
+  readonly result: 'device_offline' | 'dispatched';
+  readonly resultCode: 'device_offline_no_mqtt' | null;
+  readonly callSessionId: string | null;
+  readonly message: string;
+}
+
+/**
+ * POST /gate/open. Regista o comando de abertura do portão na
+ * auditoria. Sem dispositivo ligado, o resultado é `device_offline`
+ * — o comando fica registado, mas o portão não abre.
+ */
+export async function openGate(
+  token: string,
+  body: { callSessionId?: string; gateDeviceId?: string },
+): Promise<GateOpenResult> {
+  const res = await fetch(`${API_BASE_URL}/gate/open`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const responseBody = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      responseBody,
+      `Abertura do portão falhou (HTTP ${res.status}).`,
+    );
+  }
+  return responseBody as GateOpenResult;
+}
+
 /** GET /guest/visits. Lista os pedidos pendentes do condomínio. */
 export async function listPendingVisits(
   token: string,

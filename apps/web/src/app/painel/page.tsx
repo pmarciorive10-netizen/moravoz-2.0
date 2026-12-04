@@ -2,10 +2,19 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, getSession, listPendingVisits, type PendingVisit, type SessionView } from '@/lib/api';
+import { ApiError, getSession, listPendingVisits, openGate, type GateOpenResult, type PendingVisit, type SessionView } from '@/lib/api';
 import { clearSession, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 
+/**
+ * Painel do síndico/porteiro (web).
+ *
+ * Mostra a sessão validada, as visitas pendentes e um botão "Abrir
+ * portão" para testar no desktop. A chamada de voz/vídeo com o
+ * visitante NÃO chega a este painel: o morador recebe a chamada no
+ * aplicativo móvel (apps/mobile). O botão do portão aqui usa a origem
+ * `web_admin`, sem chamada associada.
+ */
 function formatDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
@@ -26,6 +35,8 @@ function unitLabel(visit: PendingVisit): string {
     : `Unidade ${visit.unitCode}`;
 }
 
+const GATE_ALLOWED_ROLES = ['resident_owner', 'resident', 'syndic', 'doorman'];
+
 export default function PainelPage() {
   const router = useRouter();
   const [session, setSession] = useState<SessionView | null>(null);
@@ -34,6 +45,9 @@ export default function PainelPage() {
   const [visitsError, setVisitsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
+  const [gateError, setGateError] = useState<string | null>(null);
+  const [gateLoading, setGateLoading] = useState(false);
 
   useEffect(() => {
     const token = readToken();
@@ -75,6 +89,31 @@ export default function PainelPage() {
     router.push('/login');
   }
 
+  async function openGateNow() {
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    setGateError(null);
+    setGateResult(null);
+    setGateLoading(true);
+    try {
+      const result = await openGate(token, {});
+      setGateResult(result);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        setGateError('O seu papel não permite abrir o portão.');
+      } else if (err instanceof ApiError && err.status === 409) {
+        setGateError('Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.');
+      } else {
+        setGateError('Não foi possível enviar o comando de abertura do portão.');
+      }
+    } finally {
+      setGateLoading(false);
+    }
+  }
+
   const expiresText =
     expiresAt !== null
       ? new Date(expiresAt).toLocaleTimeString('pt-BR', {
@@ -82,6 +121,8 @@ export default function PainelPage() {
           minute: '2-digit',
         })
       : null;
+
+  const canOpenGate = session !== null && GATE_ALLOWED_ROLES.includes(session.role);
 
   return (
     <div className="container">
@@ -135,6 +176,42 @@ export default function PainelPage() {
               </button>
             </div>
 
+            <h2>Portão</h2>
+            {canOpenGate ? (
+              <>
+                <p>
+                  A chamada de voz e vídeo com o visitante chega no
+                  aplicativo do morador. Este botão serve para testar a
+                  abertura do portão no desktop.
+                </p>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void openGateNow()}
+                    disabled={gateLoading}
+                  >
+                    Abrir portão
+                  </button>
+                </div>
+                {gateResult ? (
+                  <div className="alert alert-info" role="status">
+                    {gateResult.message}
+                  </div>
+                ) : null}
+                {gateError ? (
+                  <div className="alert alert-error" role="alert">
+                    {gateError}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <p>
+                O seu papel não permite abrir o portão. A chamada de voz
+                e vídeo com o visitante chega no aplicativo do morador.
+              </p>
+            )}
+
             <h2>Visitas pendentes</h2>
             {visitsError ? (
               <div className="alert alert-error" role="alert">
@@ -156,8 +233,8 @@ export default function PainelPage() {
             )}
             <p className="subtitle">
               Os pedidos chegam aqui quando um visitante envia o nome na
-              página de convidados. A chamada de voz e vídeo e a abertura do
-              portão são o próximo passo.
+              página de convidados. O morador atende a chamada no
+              aplicativo do celular.
             </p>
           </>
         ) : null}

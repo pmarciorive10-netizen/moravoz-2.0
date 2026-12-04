@@ -15,7 +15,8 @@
     "@moravoz/shared-types": "workspace:*",
     "next": "15.5.29",
     "react": "19.0.9",
-    "react-dom": "19.0.9"
+    "react-dom": "19.0.9",
+    "socket.io-client": "4.8.1"
   },
   "devDependencies": {
     "@moravoz/config": "workspace:*",

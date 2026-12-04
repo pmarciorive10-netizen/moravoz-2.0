@@ -349,3 +349,30 @@ main {
   gap: 12px;
   flex-wrap: wrap;
 }
+
+/* Chamada de voz/vídeo */
+.video-area {
+  position: relative;
+  background: var(--navy-950);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 16px;
+  min-height: 240px;
+}
+
+.video-remote {
+  display: block;
+  width: 100%;
+  min-height: 240px;
+  background: var(--navy-950);
+}
+
+.video-local {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 120px;
+  border-radius: 8px;
+  border: 2px solid #fff;
+  background: var(--navy-800);
+}

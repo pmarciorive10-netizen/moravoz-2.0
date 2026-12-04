@@ -1,0 +1,160 @@
+// Estilos partilhados das telas do app (tokens de @moravoz/brand).
+import { StyleSheet } from 'react-native';
+import { MORAVOZ_BRAND } from '@moravoz/brand';
+
+const { colors } = MORAVOZ_BRAND;
+
+export const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: colors.neutral[50],
+    padding: 20,
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    padding: 20,
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: '800',
+    color: colors.navy[900],
+    marginBottom: 8,
+  },
+  subtitle: {
+    fontSize: 15,
+    color: colors.neutral[700],
+    marginBottom: 20,
+  },
+  label: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.navy[800],
+    marginBottom: 6,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    fontSize: 16,
+    marginBottom: 16,
+    color: colors.neutral[900],
+    backgroundColor: '#FFFFFF',
+  },
+  buttonPrimary: {
+    backgroundColor: colors.aqua[500],
+    borderRadius: 8,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  buttonPrimaryText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  buttonSecondary: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    borderRadius: 8,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  buttonSecondaryText: {
+    color: colors.navy[900],
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  buttonDanger: {
+    backgroundColor: '#B91C1C',
+    borderRadius: 8,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  buttonDangerText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  errorBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 16,
+  },
+  errorText: {
+    color: '#991B1B',
+    fontSize: 14,
+  },
+  infoBox: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 16,
+  },
+  infoText: {
+    color: '#1E40AF',
+    fontSize: 14,
+  },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.neutral[200],
+  },
+  rowLabel: {
+    fontWeight: '700',
+    color: colors.navy[800],
+  },
+  rowValue: {
+    color: colors.neutral[700],
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.navy[900],
+    marginTop: 24,
+    marginBottom: 8,
+  },
+  bodyText: {
+    fontSize: 15,
+    color: colors.neutral[700],
+    marginBottom: 12,
+  },
+  videoArea: {
+    flex: 1,
+    backgroundColor: colors.navy[950],
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginBottom: 16,
+  },
+  videoRemote: {
+    flex: 1,
+    backgroundColor: colors.navy[950],
+  },
+  videoLocal: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    width: 120,
+    height: 160,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
+    backgroundColor: colors.navy[800],
+  },
+});

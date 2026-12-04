@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { AppConfigService } from './config/config.service';
+import { MoravozSocketIoAdapter } from './core/calls/calls-ws.adapter';
 import type { HttpAdapterInstanceLike } from './shared/http/http-types';
 import { SanitizedLoggerService } from './shared/logging/sanitized-logger.service';
 
@@ -30,6 +31,12 @@ export async function createBackendApp(
     .getHttpAdapter()
     .getInstance() as HttpAdapterInstanceLike;
   httpInstance.disable?.('x-powered-by');
+
+  // A sinalização WebRTC (`/calls`) corre no mesmo servidor HTTP, com
+  // o mesmo CORS explícito do HTTP (o adaptador impõe as origens).
+  app.useWebSocketAdapter(
+    new MoravozSocketIoAdapter(app, configService.cors.allowedOrigins),
+  );
 
   const allowedOrigins = new Set(configService.cors.allowedOrigins);
   app.enableCors({

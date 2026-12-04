@@ -37,6 +37,19 @@ export interface VisitRequestCreated {
   readonly createdAt: string;
 }
 
+/**
+ * Convite utilizável, já validado (o que o fluxo de chamada precisa para
+ * criar uma `call_sessions` a partir do mesmo convite do pedido de
+ * visita). O token puro nunca sai daqui: só o hash é usado na consulta.
+ */
+export interface UsableInvitation {
+  readonly invitationId: string;
+  readonly tenantId: string;
+  readonly unitId: string;
+  readonly organizationName: string;
+  readonly unitCode: string;
+}
+
 /** Pedido de visita pendente (o que `GET /guest/visits` devolve). */
 export interface PendingVisitView {
   readonly id: string;
@@ -50,6 +63,7 @@ export interface PendingVisitView {
 interface InvitationLookupRow {
   readonly invitation_id: string;
   readonly tenant_id: string;
+  readonly unit_id: string;
   readonly status: string;
   readonly expires_at: Date | string;
   readonly organization_name: string;
@@ -61,6 +75,7 @@ interface InvitationLookupRow {
 const INVITATION_LOOKUP_SQL = `
   SELECT i.id AS invitation_id,
          i.tenant_id AS tenant_id,
+         i.unit_id AS unit_id,
          i.status AS status,
          i.expires_at AS expires_at,
          o.name AS organization_name,
@@ -91,6 +106,30 @@ export class GuestService {
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
   ) {}
+
+  /**
+   * Devolve o convite utilizável pelo token, ou `null` quando o convite
+   * não existe, não está aprovado ou expirou. É a mesma decisão de
+   * `findInvitationByToken`, sem a visão pública: o fluxo de chamada
+   * precisa do `tenant_id`, da unidade e do `invitation_id` para criar
+   * a `call_sessions` no tenant certo.
+   */
+  async lookupUsableInvitation(token: string): Promise<UsableInvitation | null> {
+    const row = await this.lookupInvitation(token);
+    if (
+      !row ||
+      !isInvitationUsable({ status: row.status, expiresAt: row.expires_at })
+    ) {
+      return null;
+    }
+    return {
+      invitationId: row.invitation_id,
+      tenantId: row.tenant_id,
+      unitId: row.unit_id,
+      organizationName: row.organization_name,
+      unitCode: row.unit_code,
+    };
+  }
 
   /** Valida um convite pelo token e devolve a visão pública. */
   async findInvitationByToken(token: string): Promise<InvitationPublicView> {

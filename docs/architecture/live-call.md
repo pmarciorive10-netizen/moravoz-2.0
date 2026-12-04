@@ -1,0 +1,199 @@
+# Chamada ao vivo e abertura do portão — MoraVoz 2.0 (teste)
+
+> **Estado:** primeira versão de teste. O visitante chama a partir da
+> página guest (navegador) e o **morador recebe a chamada no aplicativo
+> móvel** (React Native, `apps/mobile`), não no painel web. O painel web
+> continua a mostrar a sessão e as visitas pendentes, com um botão
+> "Abrir portão" para o síndico/porteiro testar no desktop.
+
+## Visão geral
+
+```
+Visitante (navegador, apps/guest)                Morador (celular, apps/mobile)
+  convite válido                                     login (email + senha, JWT)
+  "Chamar o morador" ──┐
+                       ▼
+        Backend (NestJS, Socket.IO, namespace /calls)
+          - cria call_sessions (ringing)
+          - anuncia incoming-call na sala do condomínio
+          - retransmite oferta/resposta SDP e ICE
+          - regista transições (answered/ended, end_reason)
+                       │
+                       ▼
+        WebRTC direto (P2P) visitante ↔ morador
+          STUN público do Google (stun:stun.l.google.com:19302)
+                       │
+        Morador toca em "Abrir portão"
+                       ▼
+        POST /gate/open → gate_access_logs (command_dispatch)
+          Sem dispositivo ligado: resultado device_offline
+          (o comando fica registado; o portão NÃO abre)
+```
+
+## Sinalização (backend)
+
+- **Gateway:** `backend/src/core/calls/calls.gateway.ts`, namespace
+  `/calls` do Socket.IO, no mesmo serviço/porta do backend HTTP.
+  CORS do WebSocket vem de `CORS_ALLOWED_ORIGINS`
+  (`core/calls/calls-ws.adapter.ts`).
+- **Autenticação:**
+  - Morador: handshake com `{ token }` (JWT existente); verificação
+    local Ed25519 + sessão validada na base
+    (`AuthSessionService.withNeonValidatedSession`); entra na sala
+    `tenant:<tenantId>`. Para esta versão de teste, **qualquer membro
+    logado do condomínio** recebe o toque.
+  - Visitante: handshake com `{ guestSessionToken, callId }`; o token
+    efémero é comparado pelo hash SHA-256 guardado em
+    `call_sessions.guest_session_token_hash`; entra na sala
+    `call:<webrtc_room_id>`.
+- **Eventos do cliente:** `call-accept`, `call-decline`, `call-hangup`,
+  `call-signal` (`offer` | `answer` | `ice-candidate`, máx. 16 000
+  caracteres de JSON). **Eventos do servidor:** `incoming-call`,
+  `incoming-call-resolved`, `call-answered`, `call-signal`,
+  `call-ended`.
+- **Ciclo de vida** (`moravoz_core.call_sessions`): `ringing` →
+  `answered` → `ended` (com `end_reason`: `caller_hangup`,
+  `callee_hangup`, `rejected`, `timeout`, `network_error`,
+  `system_canceled`), ou `ringing` → `canceled`/`missed`. Toque com
+  **timeout de 60 segundos** (`RING_TIMEOUT_MS`): sem resposta, a
+  chamada passa a `missed`/`timeout`.
+- **Criação:** `POST /guest/calls` (público, com rate limit) — parte de
+  um convite válido (`GuestService.lookupUsableInvitation`) e de um
+  `qr_call_points` ativo (preferência por `unit_direct` da unidade do
+  convite; em alternativa, `condominium_entrance`). Devolve o token
+  efémero **uma única vez** na resposta. Sem ponto QR ativo: 409.
+- **Persistência:** `core/calls/call.service.ts` + helpers puros em
+  `core/calls/call-token.ts`. Transições de sistema (timeout,
+  desligamento por desconexão) usam o pool global-admin
+  (`withCallSystemOperation`).
+
+## Abertura do portão (backend)
+
+- **Endpoint:** `POST /gate/open`, autenticado (JWT), papéis
+  `resident_owner`, `resident`, `syndic`, `doorman` (outros: 403).
+  Corpo: `{ callSessionId?, gateDeviceId? }`.
+- **Regras:** com `callSessionId`, a chamada tem de existir no
+  condomínio, estar `answered`/`ended` e ter sido atendida por quem
+  pede (senão: 409); o dispositivo é o `default_gate_device_id` do
+  ponto QR da chamada, ou o primeiro dispositivo do condomínio. Sem
+  chamada, a origem é `web_admin`.
+- **Auditoria:** regista `command_dispatch` em
+  `moravoz_core.gate_access_logs` com `command_id`, ligação à
+  `call_session` quando existe, e resultado **`device_offline`**
+  (`result_code: device_offline_no_mqtt`) enquanto não houver broker
+  MQTT nem dispositivo ligado. O comando fica registado; o portão não
+  abre — nunca se finge o contrário.
+- **MQTT (futuro):** `core/gate/gate-command-publisher.ts` define a
+  interface `GateCommandPublisher` e a implementação atual
+  `DisabledGateCommandPublisher` (`{ published: false, reason:
+  'mqtt_not_configured' }`). O ponto de publicação futuro é
+  `moravoz/<tenantId>/commands/<deviceCode>`, QoS 1, com
+  `{ commandId, relayChannel, pulseDurationMs, issuedAt }`. **Não há
+  broker MQTT no ambiente de testes** e nenhum ESP32 está ligado.
+
+## Página do visitante (`apps/guest`)
+
+Depois de enviar o pedido de visita, o botão **"Chamar o morador"**
+pede câmara/microfone, cria a chamada (`POST /guest/calls`), entra na
+sala de sinalização e mostra "A chamar o morador…". Quando o morador
+atende (`call-answered`), cria a oferta SDP e estabelece a ligação
+WebRTC direta (P2P) com o navegador do morador; vídeo remoto + vídeo
+local (silenciado) e botão de desligar. Razões de fim traduzidas para
+pt-BR. Nada é fingido: sem resposta, a tela diz que ninguém atendeu.
+
+## Aplicativo do morador (`apps/mobile`)
+
+React Native 0.78.2, TypeScript, dependências novas:
+`socket.io-client@4.8.1`, `react-native-webrtc@124.0.8` (compatível
+com RN ≥ 0.60) e `@react-native-async-storage/async-storage@2.2.0`.
+
+- **Login** (`src/features/auth/LoginScreen.tsx`): email + senha;
+  409 com vários vínculos → escolha do condomínio. Token guardado no
+  aparelho (AsyncStorage) até expirar (TTL do backend: 15 min).
+- **Principal** (`src/features/home/HomeScreen.tsx`): sessão, visitas
+  pendentes, estado da ligação de chamadas e botão "Abrir portão".
+- **Chamada a tocar** (`src/features/calls/IncomingCallScreen.tsx`):
+  nome do visitante, unidade, Atender/Recusar.
+- **Chamada ao vivo** (`src/features/calls/CallScreen.tsx`): `RTCView`
+  do visitante e do morador, "Abrir portão" (com `callSessionId`) e
+  "Desligar".
+- **App** (`src/app/App.tsx`): navegação por estado
+  (login → principal → toque → chamada) e ligação ao gateway `/calls`
+  com o JWT quando o morador está logado.
+- **Projetos nativos:** `android/` e `ios/` gerados do template RN
+  0.78.2 (pacote `com.moravoz`, app `MoraVozMobile`), com permissões
+  de câmara e microfone declaradas. O workflow
+  `.github/workflows/android.yml` gera o **APK Debug** instalável em
+  cada push para a main que toque no app (artefacto
+  `moravoz-debug-apk`). Não há APK de release assinado nem publicação
+  nas lojas nesta versão.
+
+### Limitação conhecida: sem notificação push
+
+A chamada **só toca com o app aberto (primeiro plano)**. Não há
+FCM (Android) nem APNs (iOS) nesta versão: com o app fechado ou em
+segundo plano, o morador não recebe o toque e a chamada expira ao fim
+de 60 segundos (`missed`). O próximo passo é a notificação push com
+`data` da chamada + `CallKeep`/serviço em primeiro plano, o que exige
+projeto Firebase e certificados APNs.
+
+## Painel web (`apps/web`)
+
+O painel **não recebe chamadas**. Mantém a sessão, as visitas
+pendentes e um botão **"Abrir portão"** (origem `web_admin`, sem
+chamada) para o síndico/porteiro testar no desktop. Os papéis sem
+permissão veem a mensagem correspondente em vez do botão.
+
+## Dados de teste (branch `moravoz-auth-ed25519-test`)
+
+- `gate_device` `portao-principal-teste`
+  (`8b271429-8431-4ada-85ff-f489861ce0ae`): ESP32/relé, estado
+  `provisioning`, sem hardware — serve apenas para as chaves
+  estrangeiras e para o registo de auditoria.
+- `qr_call_point` `7f7ab102-29bc-488c-9471-e502ba58b34a`:
+  `unit_direct`, unidade 101, `default_gate_device_id` = dispositivo
+  de teste acima, estado `active`. O `public_token` está na base de
+  dados (é o token público do QR; a versão atual da chamada parte do
+  convite, não do QR).
+- Conta de teste: `teste@moravoz.local`, papel `syndic`, condomínio
+  `condominio-teste`, unidade 101.
+
+## Limitações conhecidas (versão de teste)
+
+1. **STUN público, sem TURN:** a mídia P2P usa só o STUN do Google.
+   Em redes móveis ou NATs restritivos a ligação pode não estabelecer
+   (vídeo preto). O próximo passo é um servidor TURN (ex.: coturn).
+2. **Sem hardware de portão e sem broker MQTT:** `POST /gate/open`
+   regista o comando com `device_offline`; nada abre fisicamente.
+3. **Sem notificação push:** a chamada só toca com o app aberto (ver
+   acima).
+4. **Um só servidor:** o gateway guarda as salas em memória; com
+   várias instâncias do backend seria preciso um adaptador (ex.: Redis).
+5. **Sessão curta:** o JWT expira ao fim de 15 minutos; o app volta
+   ao login (sem renovação automática nesta versão).
+6. **APK Debug apenas:** o workflow gera APK Debug; release assinada
+   e iOS (TestFlight) ficam para depois. O primeiro build do workflow
+   ainda não foi validado de ponta a ponta (não há Android SDK neste
+   ambiente) — ver o relatório da tarefa.
+7. **Vídeo/áudio reais não testados por agente:** a sinalização e o
+   portão foram testados por scripts contra as URLs públicas; a mídia
+   real (câmara/microfone) só se testa com dois aparelhos — ver
+   "Teste real" abaixo.
+
+## Teste real da chamada (dois aparelhos, para o utilizador)
+
+1. No **celular Android**: instale o APK Debug (`moravoz-debug-apk`
+   do workflow) e abra o app; entre com a conta de teste e deixe o
+   app aberto na tela principal ("Aguardando chamadas").
+2. No **computador ou noutro celular**: abra a página guest com um
+   convite válido, escreva o nome do visitante e envie o pedido;
+   toque em **"Chamar o morador"** e autorize câmara/microfone.
+3. No **app do morador**: a tela "Chamada a tocar" aparece com o
+   nome do visitante e a unidade; toque em **Atender** e autorize
+   câmara/microfone.
+4. Verifique o **vídeo e o áudio nos dois lados** (fale e veja se o
+   outro lado ouve/vê).
+5. No app, toque em **"Abrir portão"**: a resposta deve dizer que
+   não há dispositivo ligado (é o comportamento correto em teste).
+6. Toque em **Desligar** nos dois lados e confirme que a chamada
+   termina.

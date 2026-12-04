@@ -1,0 +1,385 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import 'reflect-metadata';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
+
+import {
+  endTransitionFor,
+  generateGuestSessionToken,
+  generateWebrtcRoomId,
+  hashGuestSessionToken,
+  isValidGuestSessionTokenFormat,
+  isValidSignalPayload,
+  isValidWebrtcRoomId,
+  RING_TIMEOUT_MS,
+} from '../dist/core/calls/call-token.js';
+import { CallService } from '../dist/core/calls/call.service.js';
+import {
+  canOpenGate,
+  GateService,
+} from '../dist/core/gate/gate.service.js';
+import { DisabledGateCommandPublisher } from '../dist/core/gate/gate-command-publisher.js';
+
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const UNIT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const USER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+test('generateGuestSessionToken: 43 caracteres base64url, único em cada chamada', () => {
+  const first = generateGuestSessionToken();
+  const second = generateGuestSessionToken();
+  assert.match(first, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(first, second);
+  assert.equal(isValidGuestSessionTokenFormat(first), true);
+});
+
+test('hashGuestSessionToken: SHA-256 em hexadecimal (64 caracteres), determinístico', () => {
+  const token = generateGuestSessionToken();
+  const hash = hashGuestSessionToken(token);
+  assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(hash, createHash('sha256').update(token, 'utf8').digest('hex'));
+  assert.equal(hashGuestSessionToken(token), hash);
+  assert.equal(isValidGuestSessionTokenFormat('curto'), false);
+  assert.equal(isValidGuestSessionTokenFormat(''), false);
+  assert.equal(isValidGuestSessionTokenFormat(null), false);
+});
+
+test('generateWebrtcRoomId: prefixo call- dentro do formato da tabela', () => {
+  const roomId = generateWebrtcRoomId();
+  assert.match(roomId, /^call-[0-9a-f]{24}$/);
+  assert.equal(isValidWebrtcRoomId(roomId), true);
+  assert.equal(isValidWebrtcRoomId('call-'), false);
+  assert.equal(isValidWebrtcRoomId('sala com espaços'), false);
+  assert.equal(isValidWebrtcRoomId(null), false);
+});
+
+test('RING_TIMEOUT_MS: o toque expira ao fim de 60 segundos', () => {
+  assert.equal(RING_TIMEOUT_MS, 60_000);
+});
+
+test('isValidSignalPayload: aceita oferta/resposta/ICE e recusa o resto', () => {
+  assert.equal(
+    isValidSignalPayload({ type: 'offer', data: { type: 'offer', sdp: 'v=0' } }),
+    true,
+  );
+  assert.equal(
+    isValidSignalPayload({ type: 'ice-candidate', data: { candidate: 'a' } }),
+    true,
+  );
+  assert.equal(isValidSignalPayload({ type: 'video', data: {} }), false);
+  assert.equal(isValidSignalPayload({ type: 'offer' }), false);
+  assert.equal(isValidSignalPayload({ data: {} }), false);
+  assert.equal(isValidSignalPayload(null), false);
+  assert.equal(isValidSignalPayload('offer'), false);
+  assert.equal(
+    isValidSignalPayload({ type: 'offer', data: { sdp: 'x'.repeat(20_000) } }),
+    false,
+  );
+});
+
+test('endTransitionFor: matriz de encerramento (ringing/answered x visitante/morador)', () => {
+  assert.deepEqual(endTransitionFor('ringing', 'guest'), {
+    status: 'canceled',
+    endReason: 'caller_hangup',
+  });
+  assert.deepEqual(endTransitionFor('ringing', 'resident'), {
+    status: 'canceled',
+    endReason: 'rejected',
+  });
+  assert.deepEqual(endTransitionFor('answered', 'guest'), {
+    status: 'ended',
+    endReason: 'caller_hangup',
+  });
+  assert.deepEqual(endTransitionFor('answered', 'resident'), {
+    status: 'ended',
+    endReason: 'callee_hangup',
+  });
+  assert.equal(endTransitionFor('ended', 'guest'), null);
+  assert.equal(endTransitionFor('canceled', 'resident'), null);
+  assert.equal(endTransitionFor('missed', 'guest'), null);
+});
+
+test('canOpenGate: só resident_owner, resident, syndic e doorman', () => {
+  for (const role of ['resident_owner', 'resident', 'syndic', 'doorman']) {
+    assert.equal(canOpenGate(role), true);
+  }
+  for (const role of ['org_admin', 'technician', 'dependent']) {
+    assert.equal(canOpenGate(role), false);
+  }
+});
+
+test('DisabledGateCommandPublisher: nunca publica e explica o motivo', async () => {
+  const loggerStub = {
+    warn: () => undefined,
+    info: () => undefined,
+    error: () => undefined,
+  };
+  const publisher = new DisabledGateCommandPublisher(loggerStub);
+  const result = await publisher.publishGateCommand({
+    commandId: 'cmd-1',
+    tenantId: TENANT,
+    deviceCode: 'portao-principal-teste',
+    relayChannel: 1,
+    pulseDurationMs: 1000,
+  });
+  assert.deepEqual(result, {
+    published: false,
+    reason: 'mqtt_not_configured',
+  });
+});
+
+function fakeExecutor(handler) {
+  return {
+    query: async (text, params) => handler(text, params),
+  };
+}
+
+const INVITATION = {
+  invitationId: 'inv-1',
+  tenantId: TENANT,
+  unitId: UNIT,
+  organizationName: 'Condomínio Teste',
+  unitCode: '101',
+};
+
+test('CallService.createCall: cria a chamada em ringing e devolve o token uma só vez', async () => {
+  const seenInserts = [];
+  const dbStub = {
+    withGuestPublicOperation: async (operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.qr_call_points')) {
+            return { rows: [{ id: 'qr-1', default_gate_device_id: null }] };
+          }
+          if (text.includes('INSERT INTO moravoz_core.call_sessions')) {
+            seenInserts.push(params);
+            return {
+              rows: [{ id: 'call-1', ring_started_at: new Date() }],
+            };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+      ),
+  };
+  const guestStub = {
+    lookupUsableInvitation: async () => INVITATION,
+  };
+  const service = new CallService(dbStub, {}, guestStub);
+  const created = await service.createCall('convite-valido-123456', 'Maria Silva');
+  assert.equal(created.callId, 'call-1');
+  assert.match(created.roomId, /^call-[0-9a-f]{24}$/);
+  assert.equal(created.status, 'ringing');
+  assert.equal(created.ringTimeoutSeconds, 60);
+  assert.equal(created.tenantId, TENANT);
+  assert.equal(created.visitorName, 'Maria Silva');
+  // O INSERT guardou o hash do token devolvido — nunca o token puro.
+  assert.equal(seenInserts.length, 1);
+  assert.equal(
+    seenInserts[0][3],
+    hashGuestSessionToken(created.guestSessionToken),
+  );
+});
+
+test('CallService.createCall: nome inválido responde 400 e convite inválido responde 404', async () => {
+  const dbStub = {
+    withGuestPublicOperation: async (operation) =>
+      operation(fakeExecutor(async () => ({ rows: [] }))),
+  };
+  const noInvitation = { lookupUsableInvitation: async () => null };
+  const service = new CallService(dbStub, {}, noInvitation);
+  await assert.rejects(
+    () => service.createCall('convite-valido-123456', 'A'),
+    (error) => error instanceof BadRequestException,
+  );
+  await assert.rejects(
+    () => service.createCall('convite-invalido', 'Maria Silva'),
+    (error) => error instanceof NotFoundException,
+  );
+});
+
+test('CallService.createCall: sem ponto QR configurado responde 409', async () => {
+  const dbStub = {
+    withGuestPublicOperation: async (operation) =>
+      operation(
+        fakeExecutor(async (text) => {
+          if (text.includes('FROM moravoz_core.qr_call_points')) {
+            return { rows: [] };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+      ),
+  };
+  const guestStub = {
+    lookupUsableInvitation: async () => INVITATION,
+  };
+  const service = new CallService(dbStub, {}, guestStub);
+  await assert.rejects(
+    () => service.createCall('convite-valido-123456', 'Maria Silva'),
+    (error) => error instanceof ConflictException,
+  );
+});
+
+test('CallService.answerCall: segundo atendimento recebe 409 (atendimento único)', async () => {
+  const session = {
+    tenantId: TENANT,
+    userId: USER,
+    role: 'syndic',
+    unitId: null,
+  };
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(
+        fakeExecutor(async (text) => {
+          if (text.includes('FROM moravoz_core.organization_memberships')) {
+            return { rows: [{ id: 'mem-1' }] };
+          }
+          if (text.includes("SET status = 'answered'")) {
+            return { rows: [] };
+          }
+          if (text.includes('FROM moravoz_core.call_sessions')) {
+            return {
+              rows: [
+                {
+                  id: 'call-1',
+                  tenant_id: TENANT,
+                  qr_call_point_id: 'qr-1',
+                  target_unit_id: UNIT,
+                  status: 'answered',
+                  visitor_display_name: 'Maria Silva',
+                  webrtc_room_id: 'call-abcdefabcdefabcdefabcdef',
+                  unit_code: '101',
+                  unit_block: 'A',
+                },
+              ],
+            };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+        session,
+      ),
+  };
+  const service = new CallService({}, authStub, {});
+  await assert.rejects(
+    () => service.answerCall('jwt-de-teste', 'call-1'),
+    (error) =>
+      error instanceof ConflictException &&
+      /já foi atendida/.test(error.message),
+  );
+});
+
+test('CallService.markMissed: marca ringing como missed e devolve null quando já mudou', async () => {
+  let calls = 0;
+  const dbStub = {
+    withCallSystemOperation: async (operation) =>
+      operation(
+        fakeExecutor(async () => {
+          calls += 1;
+          return calls === 1
+            ? {
+                rows: [
+                  {
+                    id: 'call-1',
+                    tenant_id: TENANT,
+                    webrtc_room_id: 'call-abcdefabcdefabcdefabcdef',
+                  },
+                ],
+              }
+            : { rows: [] };
+        }),
+      ),
+  };
+  const service = new CallService(dbStub, {}, {});
+  const missed = await service.markMissed('call-1');
+  assert.deepEqual(missed, {
+    callId: 'call-1',
+    roomId: 'call-abcdefabcdefabcdefabcdef',
+    tenantId: TENANT,
+    status: 'missed',
+    endReason: 'timeout',
+  });
+  assert.equal(await service.markMissed('call-1'), null);
+});
+
+test('GateService.openGate: papel sem permissão recebe 403', async () => {
+  const session = {
+    tenantId: TENANT,
+    userId: USER,
+    role: 'dependent',
+    unitId: UNIT,
+  };
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(fakeExecutor(async () => ({ rows: [] })), session),
+  };
+  const service = new GateService({}, authStub, {});
+  await assert.rejects(
+    () => service.openGate('jwt-de-teste', {}),
+    (error) => error instanceof ForbiddenException,
+  );
+});
+
+test('GateService.openGate: regista device_offline e devolve o comando auditado', async () => {
+  const session = {
+    tenantId: TENANT,
+    userId: USER,
+    role: 'syndic',
+    unitId: null,
+  };
+  const inserts = [];
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.organization_memberships')) {
+            return { rows: [{ id: 'mem-1' }] };
+          }
+          if (text.includes('FROM moravoz_core.gate_devices')) {
+            return {
+              rows: [
+                {
+                  id: 'dev-1',
+                  device_code: 'portao-principal-teste',
+                  relay_channel: 1,
+                  pulse_duration_ms: 1000,
+                  status: 'provisioning',
+                },
+              ],
+            };
+          }
+          if (text.includes('INSERT INTO moravoz_core.gate_access_logs')) {
+            inserts.push(params);
+            return { rows: [] };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+        session,
+      ),
+  };
+  const publisherStub = {
+    publishGateCommand: async () => ({
+      published: false,
+      reason: 'mqtt_not_configured',
+    }),
+  };
+  const service = new GateService({}, authStub, publisherStub);
+  const result = await service.openGate('jwt-de-teste', {});
+  assert.equal(result.status, 'device_offline');
+  assert.equal(result.result, 'device_offline');
+  assert.equal(result.resultCode, 'device_offline_no_mqtt');
+  assert.equal(result.gateDeviceId, 'dev-1');
+  assert.equal(result.deviceCode, 'portao-principal-teste');
+  assert.match(
+    result.commandId,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+  );
+  assert.match(result.message, /não abriu/);
+  assert.equal(inserts.length, 1);
+  // O registo de auditoria guarda o mesmo commandId e o resultado honesto.
+  assert.equal(inserts[0][1], result.commandId);
+  assert.equal(inserts[0][10], 'device_offline');
+});

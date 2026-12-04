@@ -276,6 +276,45 @@ export class DatabaseAccessService {
     );
   }
 
+  /**
+   * Executa uma operação de sistema do ciclo de vida das chamadas no pool
+   * administrativo global dedicado (`moravoz_global_admin`), SEM contexto
+   * de tenant e SEM token — é o gateway de sinalização que a usa quando
+   * o toque expira (`ringing` -> `missed`) ou quando um participante
+   * desliga sem passar por um pedido HTTP autenticado.
+   *
+   * Mesmo padrão de `withGuestPublicOperation`: só o `CallService` usa
+   * este método, apenas com consultas parametrizadas pelo `id` da chamada
+   * e transições de estado validadas pelos triggers de `call_sessions`.
+   * Sem o pool global configurado, estas transições ficam indisponíveis
+   * (fail-closed).
+   */
+  async withCallSystemOperation<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Ciclo de vida das chamadas indisponível: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação de sistema do ciclo de vida das chamadas iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
   async checkHealth(): Promise<DatabaseHealthStatus> {
     return this.poolConnector.checkHealth();
   }

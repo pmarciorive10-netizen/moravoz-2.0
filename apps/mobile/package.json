@@ -12,14 +12,23 @@
   "dependencies": {
     "@moravoz/brand": "workspace:*",
     "@moravoz/shared-types": "workspace:*",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "react": "19.0.9",
-    "react-native": "0.78.2"
+    "react-native": "0.78.2",
+    "react-native-webrtc": "124.0.8",
+    "socket.io-client": "4.8.1"
   },
   "devDependencies": {
+    "@babel/runtime": "^7.25.0",
     "@moravoz/config": "workspace:*",
+    "@react-native-community/cli": "15.0.1",
+    "@react-native-community/cli-platform-android": "15.0.1",
+    "@react-native-community/cli-platform-ios": "15.0.1",
     "@react-native/babel-preset": "0.78.2",
+    "@react-native/gradle-plugin": "0.78.2",
     "@react-native/metro-config": "0.78.2",
     "@types/react": "19.0.10",
     "typescript": "5.7.3"
-  }
+  },
+  "main": "index.js"
 }

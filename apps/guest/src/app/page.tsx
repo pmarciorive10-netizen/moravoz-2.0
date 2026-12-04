@@ -1,17 +1,44 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
+import type { Socket } from 'socket.io-client';
 import {
   ApiError,
+  createCall,
   createVisitRequest,
   getInvitation,
+  type CallCreated,
   type InvitationView,
   type VisitRequestCreated,
 } from '@/lib/api';
+import {
+  connectGuestCallSocket,
+  createPeerConnection,
+  type CallAnsweredEvent,
+  type CallEndedEvent,
+  type CallSignalEvent,
+} from '@/lib/calls';
 
 type Stage = 'code' | 'loading' | 'form' | 'sent';
+
+type CallStage = 'idle' | 'ringing' | 'in-call' | 'ended';
+
+function endReasonMessage(endReason: string): string {
+  switch (endReason) {
+    case 'rejected':
+      return 'O morador recusou a chamada.';
+    case 'timeout':
+      return 'O morador não atendeu. Tente de novo mais tarde.';
+    case 'callee_hangup':
+      return 'O morador desligou a chamada.';
+    case 'caller_hangup':
+      return 'Chamada encerrada.';
+    default:
+      return 'Chamada encerrada.';
+  }
+}
 
 function formatDateTime(iso: string): string {
   const date = new Date(iso);
@@ -43,6 +70,155 @@ function GuestPageInner() {
   const [created, setCreated] = useState<VisitRequestCreated | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Chamada ao vivo com o morador (WebRTC direto, sinalização via backend).
+  const [callStage, setCallStage] = useState<CallStage>('idle');
+  const [callInfo, setCallInfo] = useState<CallCreated | null>(null);
+  const [callError, setCallError] = useState<string | null>(null);
+  const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const cleanupCall = useCallback(() => {
+    pcRef.current?.close();
+    pcRef.current = null;
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localStreamRef.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+  }, []);
+
+  useEffect(() => cleanupCall, [cleanupCall]);
+
+  useEffect(() => {
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStream;
+    }
+  }, [localStream]);
+
+  useEffect(() => {
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = remoteStream;
+    }
+  }, [remoteStream]);
+
+  async function startCall() {
+    if (!token || callStage === 'ringing' || callStage === 'in-call') {
+      return;
+    }
+    setCallError(null);
+    setCallEndMessage(null);
+    setCallStage('ringing');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true,
+      });
+    } catch {
+      setCallError(
+        'Não foi possível usar a câmara e o microfone. Verifique a permissão do navegador e tente de novo.',
+      );
+      setCallStage('idle');
+      return;
+    }
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    let call: CallCreated;
+    try {
+      call = await createCall(token, visitorName.trim());
+    } catch (err) {
+      cleanupCall();
+      if (err instanceof ApiError && err.status === 404) {
+        setCallError('Convite inválido ou expirado. Confira o código e tente de novo.');
+      } else if (err instanceof ApiError && err.status === 409) {
+        setCallError('Não há ponto de chamada configurado para esta unidade.');
+      } else {
+        setCallError('Não foi possível iniciar a chamada. Verifique a ligação e tente de novo.');
+      }
+      setCallStage('idle');
+      return;
+    }
+    setCallInfo(call);
+    const socket = connectGuestCallSocket(call.guestSessionToken, call.callId);
+    socketRef.current = socket;
+    socket.on('call-answered', async (_event: CallAnsweredEvent) => {
+      const pc = createPeerConnection(
+        stream,
+        (remote) => setRemoteStream(remote),
+        (candidate) => {
+          socket.emit('call-signal', {
+            callId: call.callId,
+            type: 'ice-candidate',
+            data: candidate.toJSON(),
+          });
+        },
+      );
+      pcRef.current = pc;
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        socket.emit('call-signal', {
+          callId: call.callId,
+          type: 'offer',
+          data: offer,
+        });
+        setCallStage('in-call');
+      } catch {
+        setCallError('Não foi possível estabelecer a ligação de vídeo.');
+        setCallStage('ended');
+        cleanupCall();
+      }
+    });
+    socket.on('call-signal', async (event: CallSignalEvent) => {
+      const pc = pcRef.current;
+      if (!pc || event.callId !== call.callId) {
+        return;
+      }
+      try {
+        if (event.type === 'answer') {
+          await pc.setRemoteDescription(event.data as RTCSessionDescriptionInit);
+        } else if (event.type === 'ice-candidate') {
+          const candidate = event.data as RTCIceCandidateInit | null;
+          if (candidate) {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          }
+        }
+      } catch {
+        // Candidato tardio ou descrição fora de ordem: ignorado.
+      }
+    });
+    socket.on('call-ended', (event: CallEndedEvent) => {
+      if (event.callId !== call.callId) {
+        return;
+      }
+      setCallEndMessage(endReasonMessage(event.endReason));
+      setCallStage('ended');
+      cleanupCall();
+    });
+    socket.on('connect_error', () => {
+      setCallError('Não foi possível ligar ao servidor de chamadas. Tente de novo.');
+      setCallStage('idle');
+      cleanupCall();
+    });
+  }
+
+  function hangupCall() {
+    const call = callInfo;
+    if (call && socketRef.current) {
+      socketRef.current.emit('call-hangup', { callId: call.callId });
+    }
+    setCallEndMessage('Chamada encerrada.');
+    setCallStage('ended');
+    cleanupCall();
+  }
 
   const validateToken = useCallback(async (value: string) => {
     const trimmed = value.trim();
@@ -218,11 +394,64 @@ function GuestPageInner() {
                 <span className="value">{unitLabel(invitation)}</span>
               </li>
             </ul>
-            <p>
-              O morador vai ser avisado do seu pedido. A chamada de voz e
-              vídeo e a abertura do portão são o próximo passo — esta página
-              não abre o portão.
-            </p>
+
+            {callError ? (
+              <div className="alert alert-error" role="alert">
+                {callError}
+              </div>
+            ) : null}
+
+            {callStage === 'idle' || callStage === 'ended' ? (
+              <>
+                {callEndMessage ? <p>{callEndMessage}</p> : null}
+                <p>
+                  Pode chamar o morador por voz e vídeo. O morador atende
+                  no painel e depois abre o portão — esta página não abre
+                  o portão.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void startCall()}
+                >
+                  Chamar o morador
+                </button>
+              </>
+            ) : null}
+
+            {callStage === 'ringing' || callStage === 'in-call' ? (
+              <>
+                <p role="status">
+                  {callStage === 'ringing'
+                    ? 'A chamar o morador…'
+                    : 'Ligação estabelecida.'}
+                </p>
+                <div className="video-area">
+                  <video
+                    ref={remoteVideoRef}
+                    className="video-remote"
+                    autoPlay
+                    playsInline
+                  />
+                  <video
+                    ref={localVideoRef}
+                    className="video-local"
+                    autoPlay
+                    playsInline
+                    muted
+                  />
+                </div>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={hangupCall}
+                  >
+                    Desligar
+                  </button>
+                </div>
+              </>
+            ) : null}
           </>
         ) : null}
       </div>

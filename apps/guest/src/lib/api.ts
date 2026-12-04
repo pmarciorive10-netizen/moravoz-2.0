@@ -30,6 +30,21 @@ export interface VisitRequestCreated {
   readonly createdAt: string;
 }
 
+/** Chamada criada (POST /guest/calls). */
+export interface CallCreated {
+  readonly callId: string;
+  readonly roomId: string;
+  /** Token efémero de sessão — devolvido UMA só vez; nunca o guardes. */
+  readonly guestSessionToken: string;
+  readonly tenantId: string;
+  readonly visitorName: string;
+  readonly organizationName: string;
+  readonly unitCode: string;
+  readonly status: 'ringing';
+  readonly createdAt: string;
+  readonly ringTimeoutSeconds: number;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: unknown;
@@ -59,6 +74,27 @@ export async function getInvitation(token: string): Promise<InvitationView> {
     throw new ApiError(res.status, body, `Convite inválido (HTTP ${res.status}).`);
   }
   return body as InvitationView;
+}
+
+/** POST /guest/calls. Cria uma chamada em ringing a partir de um convite válido. */
+export async function createCall(
+  token: string,
+  visitorName: string,
+): Promise<CallCreated> {
+  const res = await fetch(`${API_BASE_URL}/guest/calls`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, visitorName }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Criação da chamada falhou (HTTP ${res.status}).`,
+    );
+  }
+  return body as CallCreated;
 }
 
 /** POST /guest/visits. Regista o pedido de visita do convidado. */

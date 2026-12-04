@@ -11,10 +11,15 @@ import { GuestService } from './guest.service';
  * a validação de sessão (`AuthSessionService`). Não há ciclo: o módulo
  * de autenticação não importa este módulo. O `DatabaseModule` é
  * `@Global` e já disponibiliza o `DatabaseAccessService`.
+ *
+ * Exporta `GuestService` e `GuestRateLimiter` para o módulo de chamadas
+ * (`CallModule`), que reutiliza a validação de convites e o rate-limit
+ * dos endpoints públicos de convidados.
  */
 @Module({
   imports: [AuthModule],
   controllers: [GuestController],
   providers: [GuestService, GuestRateLimiter],
+  exports: [GuestService, GuestRateLimiter],
 })
 export class GuestModule {}
