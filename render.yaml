@@ -14,7 +14,9 @@ services:
     runtime: node
     region: virginia
     plan: free
-    buildCommand: pnpm install --frozen-lockfile && pnpm --filter @moravoz/backend build
+    # --prod=false é obrigatório: com NODE_ENV=production o pnpm salta as
+    # devDependencies e o `nest build` falha com "nest: not found".
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @moravoz/backend build
     startCommand: node backend/dist/main.js
     healthCheckPath: /health
     envVars:
