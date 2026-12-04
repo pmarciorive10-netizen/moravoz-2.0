@@ -1,0 +1,179 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  ApiError,
+  login,
+  type LoginMembershipChoice,
+  type TenantSelectionBody,
+} from '@/lib/api';
+import { clearSession, readToken, saveSession } from '@/lib/auth';
+import { roleLabel } from '@/lib/roles';
+
+function isTenantSelection(
+  result: unknown,
+): result is TenantSelectionBody {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    'memberships' in result &&
+    Array.isArray((result as TenantSelectionBody).memberships)
+  );
+}
+
+export default function LoginPage() {
+  const router = useRouter();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [choices, setChoices] = useState<readonly LoginMembershipChoice[]>(
+    [],
+  );
+
+  useEffect(() => {
+    if (readToken()) {
+      router.replace('/painel');
+    }
+  }, [router]);
+
+  async function submit(selectedTenantId?: string) {
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await login(email, password, selectedTenantId);
+      if (isTenantSelection(result)) {
+        setChoices(result.memberships);
+        setError(null);
+        return;
+      }
+      saveSession(result.token, result.expiresInSeconds);
+      setChoices([]);
+      router.push('/painel');
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 401) {
+          setError('Email ou senha inválidos.');
+        } else if (err.status === 429) {
+          setError(
+            'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
+          );
+        } else if (err.status === 400) {
+          setError('Verifique o email e a senha informados.');
+        } else {
+          setError('Não foi possível entrar. Tente novamente.');
+        }
+      } else {
+        setError('Não foi possível falar com o servidor. Tente novamente.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setChoices([]);
+    void submit();
+  }
+
+  function onChooseTenant(choice: LoginMembershipChoice) {
+    void submit(choice.tenantId);
+  }
+
+  function onBackToLogin() {
+    setChoices([]);
+    setError(null);
+    clearSession();
+  }
+
+  return (
+    <div className="container">
+      <div className="card">
+        <h1>Entrar</h1>
+        <p className="subtitle">
+          Acesse com o email e a senha da sua conta MoraVoz.
+        </p>
+
+        {error ? (
+          <div className="alert alert-error" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        {choices.length > 0 ? (
+          <>
+            <div className="alert alert-info" role="status">
+              Sua conta pertence a mais de um condomínio. Escolha em qual
+              deles você quer entrar.
+            </div>
+            <ul className="tenant-list">
+              {choices.map((choice) => (
+                <li key={choice.tenantId}>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => onChooseTenant(choice)}
+                  >
+                    <span className="tenant-role">
+                      {roleLabel(choice.role)}
+                    </span>
+                    <span className="tenant-id">
+                      Condomínio: {choice.tenantId}
+                      {choice.unitId
+                        ? ` · Unidade: ${choice.unitId}`
+                        : ''}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={onBackToLogin}
+            >
+              Voltar
+            </button>
+          </>
+        ) : (
+          <form onSubmit={onSubmit}>
+            <div className="field">
+              <label htmlFor="email">Email</label>
+              <input
+                id="email"
+                type="email"
+                autoComplete="email"
+                required
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                disabled={loading}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="password">Senha</label>
+              <input
+                id="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                disabled={loading}
+              />
+            </div>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={loading}
+            >
+              {loading ? 'Entrando…' : 'Entrar'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}

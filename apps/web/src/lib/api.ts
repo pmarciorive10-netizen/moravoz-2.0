@@ -1,0 +1,110 @@
+// ============================================================================
+// MoraVoz 2.0 — Cliente HTTP do backend (apps/web)
+// ============================================================================
+// Base da API em NEXT_PUBLIC_API_URL (injetada no build no Render).
+// Em desenvolvimento local, o backend corre em http://localhost:3001.
+// Nenhum segredo vive aqui: só a URL pública do backend.
+// ============================================================================
+
+export const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
+).replace(/\/$/, '');
+
+export type MembershipRole =
+  | 'org_admin'
+  | 'syndic'
+  | 'doorman'
+  | 'technician'
+  | 'resident_owner'
+  | 'resident'
+  | 'dependent';
+
+export interface LoginUser {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+}
+
+export interface LoginSuccessBody {
+  readonly token: string;
+  readonly tokenType: string;
+  readonly expiresInSeconds: number;
+  readonly user: LoginUser;
+}
+
+export interface LoginMembershipChoice {
+  readonly tenantId: string;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+}
+
+export interface TenantSelectionBody {
+  readonly message: string;
+  readonly memberships: readonly LoginMembershipChoice[];
+}
+
+export interface SessionView {
+  readonly userId: string;
+  readonly tenantId: string;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+
+  constructor(status: number, body: unknown, message: string) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+async function readJsonSafe(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function isTenantSelectionBody(body: unknown): body is TenantSelectionBody {
+  if (typeof body !== 'object' || body === null) return false;
+  const memberships = (body as { memberships?: unknown }).memberships;
+  return Array.isArray(memberships);
+}
+
+/** POST /auth/login. Sem tenantId quando o utilizador tem um só vínculo. */
+export async function login(
+  email: string,
+  password: string,
+  tenantId?: string,
+): Promise<LoginSuccessBody | TenantSelectionBody> {
+  const res = await fetch(`${API_BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, tenantId: tenantId ?? undefined }),
+  });
+  const body = await readJsonSafe(res);
+  if (res.status === 409 && isTenantSelectionBody(body)) {
+    return body;
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Login falhou (HTTP ${res.status}).`);
+  }
+  return body as LoginSuccessBody;
+}
+
+/** GET /auth/me. Devolve os dados da sessão validada no banco. */
+export async function getSession(token: string): Promise<SessionView> {
+  const res = await fetch(`${API_BASE_URL}/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Sessão inválida (HTTP ${res.status}).`);
+  }
+  return body as SessionView;
+}

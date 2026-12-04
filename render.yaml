@@ -52,3 +52,27 @@ services:
         sync: false
       - key: AUTH_JWT_PRIVATE_KEY_PEM
         sync: false
+      # Origens autorizadas a chamar a API a partir do navegador
+      # (site moravoz-web + desenvolvimento local).
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://moravoz-web.onrender.com,http://localhost:3000
+
+  - type: web
+    name: moravoz-web
+    runtime: node
+    region: virginia
+    plan: free
+    # --prod=false é obrigatório: com NODE_ENV=production o pnpm salta as
+    # devDependencies e o build Next falha.
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @moravoz/web build
+    # O script `start` do package.json usa a porta 3000 fixa; o Render
+    # injeta PORT, por isso o arranque passa a porta explicitamente.
+    startCommand: pnpm --filter @moravoz/web exec next start -p $PORT
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: NEXT_PUBLIC_API_URL
+        value: https://moravoz-backend.onrender.com
