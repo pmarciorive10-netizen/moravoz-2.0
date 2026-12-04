@@ -245,28 +245,48 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return { ok: false, error: 'Chamada inválida.' };
     }
     try {
-      const ended = await this.callService.endCallAsResident(
-        data.rawToken,
-        callId,
-      );
+      const ended = await this.declineCallAsResident(data.rawToken, callId);
       if (!ended) {
         return { ok: false, error: 'A chamada já terminou.' };
       }
-      this.clearRingTimer(callId);
-      this.server.to(callRoom(ended.roomId)).emit('call-ended', {
-        callId: ended.callId,
-        endReason: ended.endReason,
-      });
-      this.server
-        .to(tenantRoom(ended.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: ended.callId,
-          status: ended.status,
-        });
       return { ok: true, call: ended };
     } catch (error) {
       return { ok: false, error: toClientMessage(error) };
     }
+  }
+
+  /**
+   * Recusa uma chamada pelo morador (`ringing` -> `canceled`,
+   * `end_reason: 'rejected'`; se já estiver atendida, desliga-a).
+   * Partilhado pelo socket (`call-decline`) e pelo REST
+   * (`POST /mobile/calls/:callId/decline`, usado pelo botão Recusar
+   * da notificação com o app fechado): encerra no banco, limpa o
+   * temporizador de toque e avisa o visitante (`call-ended`) e os
+   * moradores do condomínio (`incoming-call-resolved`). Devolve a
+   * chamada encerrada, ou `null` quando já estava num estado
+   * terminal. Lança `NotFoundException` quando a chamada não existe
+   * no condomínio do morador.
+   */
+  async declineCallAsResident(
+    rawToken: string,
+    callId: string,
+  ): Promise<EndedCall | null> {
+    const ended = await this.callService.endCallAsResident(rawToken, callId);
+    if (!ended) {
+      return null;
+    }
+    this.clearRingTimer(callId);
+    this.server.to(callRoom(ended.roomId)).emit('call-ended', {
+      callId: ended.callId,
+      endReason: ended.endReason,
+    });
+    this.server
+      .to(tenantRoom(ended.tenantId))
+      .emit('incoming-call-resolved', {
+        callId: ended.callId,
+        status: ended.status,
+      });
+    return ended;
   }
 
   @SubscribeMessage('call-hangup')

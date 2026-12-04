@@ -15,9 +15,14 @@
 //      Socket.IO, que continua a ser o caminho com o app aberto).
 //   3. App em segundo plano/fechado: `setBackgroundMessageHandler`
 //      (registado em `index.js`, ver push-background.ts) mostra a
-//      notificação de chamada com o Notifee — alta prioridade, som em
-//      repetição, vibração e full-screen intent — e tocar nela abre o
-//      app na tela de chamada recebida.
+//      notificação de chamada com o Notifee — estilo WhatsApp: grande,
+//      com o nome do condomínio, a unidade e os botões Recusar e
+//      Atender diretamente na notificação. Tocar no corpo (ou o
+//      full-screen intent) abre o app na tela de chamada recebida;
+//      "Atender" abre o app e atende assim que o socket ligar
+//      (auto-accept); "Recusar" recusa sem abrir o app, por
+//      `POST /mobile/calls/:callId/decline` (ver
+//      declineCallFromNotification).
 //   4. App aberto: `onMessage` entrega a mensagem ao App (que a
 //      ignora se o socket já mostrou o mesmo toque — dedupe por
 //      `callId`), e o socket continua a mandar como antes.
@@ -33,11 +38,13 @@ import messaging, {
 } from '@react-native-firebase/messaging';
 import notifee, {
   AndroidImportance,
+  AndroidStyle,
   AndroidVisibility,
   EventType,
   type Notification,
 } from '@notifee/react-native';
-import { registerPushToken, unregisterPushToken } from './api';
+import { declineCall, registerPushToken, unregisterPushToken } from './api';
+import { readToken, readTokenExpiresAt } from './auth-storage';
 import type { IncomingCallEvent } from './calls';
 
 /** Canal Android da notificação de chamada recebida. */
@@ -46,8 +53,29 @@ export const PUSH_CALL_CHANNEL_ID = 'moravoz-incoming-calls';
 /** Tipo da mensagem FCM de chamada recebida (ver o backend). */
 export const INCOMING_CALL_MESSAGE_TYPE = 'incoming-call';
 
+/**
+ * Ações da notificação de chamada (estilo WhatsApp): "Atender" abre
+ * o app e atende assim que o socket ligar; "Recusar" recusa sem
+ * abrir o app. Os ids viajam no `pressAction` dos eventos do
+ * Notifee e no `getInitialNotification`.
+ */
+export const NOTIFICATION_ACTION_ANSWER = 'answer-call';
+export const NOTIFICATION_ACTION_DECLINE = 'decline-call';
+
+/** Chamada recebida entregue ao App a partir do push. */
+export interface PushCallDelivery {
+  readonly call: IncomingCallEvent;
+  /**
+   * O morador tocou em "Atender" na notificação: o App mostra a
+   * tela de chamada recebida e atende sozinho assim que o socket de
+   * sinalização ligar (auto-accept). Sem isto, a tela espera pelo
+   * toque manual em Atender.
+   */
+  readonly autoAccept: boolean;
+}
+
 /** Ouvinte de chamadas recebidas vindas do push. */
-export type PushIncomingCallListener = (call: IncomingCallEvent) => void;
+export type PushIncomingCallListener = (delivery: PushCallDelivery) => void;
 
 let tokenRefreshUnsubscribe: (() => void) | null = null;
 let foregroundUnsubscribe: (() => void) | null = null;
@@ -143,12 +171,23 @@ export async function ensurePushCallChannel(): Promise<void> {
 }
 
 /**
- * Mostra a notificação de chamada recebida (Notifee): alta
+ * Mostra a notificação de chamada recebida (Notifee), estilo
+ * WhatsApp: grande, com o nome do condomínio em destaque, a unidade
+ * e os botões Recusar e Atender diretamente na notificação — alta
  * prioridade, som do sistema em repetição + vibração, visível no
- * ecrã bloqueado e com full-screen intent — tocar nela (ou o
- * full-screen) abre o app na tela de chamada recebida. O id da
- * notificação é o `callId`, por isso um segundo push da mesma chamada
- * substitui o primeiro em vez de duplicar. Nunca lança.
+ * ecrã bloqueado e com full-screen intent.
+ *
+ * - Tocar no corpo (ou o full-screen) abre o app na tela de chamada
+ *   recebida (o morador atende com o botão Atender da tela).
+ * - "Atender" abre o app e atende assim que o socket ligar
+ *   (auto-accept — ver `PushCallDelivery`).
+ * - "Recusar" recusa sem abrir o app (ver
+ *   `declineCallFromNotification`).
+ *
+ * O id da notificação é o `callId`, por isso um segundo push da
+ * mesma chamada substitui o primeiro em vez de duplicar. Nunca
+ * lança: se o ícone grande falhar num aparelho, tenta de novo sem
+ * ele — a notificação tem de aparecer sempre.
  */
 export async function displayIncomingCallNotification(
   call: IncomingCallEvent,
@@ -156,31 +195,58 @@ export async function displayIncomingCallNotification(
   if (Platform.OS !== 'android') {
     return;
   }
+  const body = `Chamada do portão — Visitante quer entrar na unidade ${call.unitCode}.`;
+  const bigText =
+    `${call.visitorName} quer entrar na unidade ${call.unitCode} ` +
+    `(${call.organizationName}). Atenda para falar com o visitante e abrir o portão.`;
+  const data = {
+    type: INCOMING_CALL_MESSAGE_TYPE,
+    callId: call.callId,
+    roomId: call.roomId,
+    visitorName: call.visitorName,
+    unitCode: call.unitCode,
+    organizationName: call.organizationName,
+    targetUserId: call.targetUserId ?? '',
+    createdAt: call.createdAt,
+  };
   try {
     await ensurePushCallChannel();
-    await notifee.displayNotification({
+    const notification: Notification = {
       id: call.callId,
-      title: 'Chamada do portão',
-      body: `${call.visitorName} quer entrar na unidade ${call.unitCode} (${call.organizationName}).`,
-      data: {
-        type: INCOMING_CALL_MESSAGE_TYPE,
-        callId: call.callId,
-        roomId: call.roomId,
-        visitorName: call.visitorName,
-        unitCode: call.unitCode,
-        organizationName: call.organizationName,
-        targetUserId: call.targetUserId ?? '',
-        createdAt: call.createdAt,
-      },
+      // Nome do condomínio em destaque, como o nome do contacto no
+      // WhatsApp; a unidade vai no corpo.
+      title: call.organizationName,
+      body,
+      data,
       android: {
         channelId: PUSH_CALL_CHANNEL_ID,
         importance: AndroidImportance.HIGH,
         visibility: AndroidVisibility.PUBLIC,
+        // Ícone grande do MoraVoz à esquerda (como a foto do
+        // contacto no WhatsApp); texto expandido ao abrir.
+        largeIcon: 'ic_launcher',
+        style: { type: AndroidStyle.BIGTEXT, text: bigText },
         // Tocar na notificação abre o app (atividade por omissão).
         pressAction: { id: 'default' },
         // Ecrã inteiro com o aparelho bloqueado (precisa da permissão
         // USE_FULL_SCREEN_INTENT, declarada no AndroidManifest).
         fullScreenAction: { id: 'open-call' },
+        // Botões na notificação: "Recusar" não abre o app (o
+        // evento chega ao handler em segundo plano);
+        // "Atender" abre o app (atividade por omissão).
+        actions: [
+          {
+            title: 'Recusar',
+            pressAction: { id: NOTIFICATION_ACTION_DECLINE },
+          },
+          {
+            title: 'Atender',
+            pressAction: {
+              id: NOTIFICATION_ACTION_ANSWER,
+              launchActivity: 'default',
+            },
+          },
+        ],
         ongoing: true,
         autoCancel: false,
         sound: 'default',
@@ -189,10 +255,54 @@ export async function displayIncomingCallNotification(
         timestamp: Date.parse(call.createdAt),
         showTimestamp: true,
       },
-    });
+    };
+    try {
+      await notifee.displayNotification(notification);
+    } catch {
+      // O ícone grande pode falhar nalguns aparelhos (o vetor do
+      // ícone): tenta de novo sem ele, para a notificação aparecer
+      // sempre.
+      const androidWithoutIcon = { ...(notification.android ?? {}) };
+      delete androidWithoutIcon.largeIcon;
+      const fallback: Notification = {
+        ...notification,
+        android: androidWithoutIcon,
+      };
+      await notifee.displayNotification(fallback);
+    }
   } catch {
     // A notificação nunca deve derrubar o app (nem o handler em
     // segundo plano).
+  }
+}
+
+/**
+ * Recusa uma chamada a partir da ação "Recusar" da notificação, sem
+ * abrir o app: lê o JWT guardado e recusa por
+ * `POST /mobile/calls/:callId/decline`. Corre no handler em segundo
+ * plano do Notifee (app fechado) e no evento de primeiro plano (app
+ * aberto em segundo plano). Apaga sempre a notificação local, mesmo
+ * quando a recusa falha — por exemplo, com o JWT expirado (15 min),
+ * a chamada expira sozinha ao fim dos 60 s de toque (`missed`) e o
+ * visitante vê "O morador não atendeu". Nunca lança.
+ */
+export async function declineCallFromNotification(
+  call: IncomingCallEvent,
+): Promise<void> {
+  try {
+    const jwt = await readToken();
+    const expiresAt = await readTokenExpiresAt();
+    if (jwt && (!expiresAt || expiresAt > Date.now())) {
+      try {
+        await declineCall(jwt, call.callId);
+      } catch {
+        // A recusa falhou (rede, sessão): a chamada expira sozinha.
+      }
+    }
+  } catch {
+    // Ler a sessão nunca pode falhar a recusa local.
+  } finally {
+    await cancelIncomingCallNotification(call.callId);
   }
 }
 
@@ -297,9 +407,9 @@ export async function unregisterCurrentPushToken(
 
 const pushCallListeners = new Set<PushIncomingCallListener>();
 
-function emitPushCall(call: IncomingCallEvent): void {
+function emitPushCall(delivery: PushCallDelivery): void {
   for (const listener of pushCallListeners) {
-    listener(call);
+    listener(delivery);
   }
 }
 
@@ -310,7 +420,14 @@ function emitPushCall(call: IncomingCallEvent): void {
  * - `onMessage`: mensagem FCM com o app em primeiro plano (o socket
  *   também entrega o toque — o App faz dedupe por `callId`);
  * - toque na notificação com o app em segundo plano: o evento PRESS
- *   do Notifee entrega a chamada que lançou o app.
+ *   do Notifee entrega a chamada que lançou o app;
+ * - ação "Atender" da notificação: o evento ACTION_PRESS entrega a
+ *   chamada com `autoAccept: true` (o App atende sozinho quando o
+ *   socket ligar);
+ * - ação "Recusar" da notificação: recusa por REST sem abrir o app
+ *   (o evento chega aqui quando o app já está aberto; com o app
+ *   fechado chega ao handler em segundo plano — ver
+ *   push-background.ts).
  * As subscrições nativas são registadas uma só vez; cada chamada
  * devolve o cancelamento do seu próprio ouvinte.
  */
@@ -322,7 +439,7 @@ export function subscribeToPushCalls(
     const unsubscribeMessage = messaging().onMessage((remoteMessage) => {
       const call = parseIncomingCallMessage(remoteMessage.data);
       if (call) {
-        emitPushCall(call);
+        emitPushCall({ call, autoAccept: false });
       }
     });
     const unsubscribeNotifee = notifee.onForegroundEvent(
@@ -331,7 +448,19 @@ export function subscribeToPushCalls(
           const call = parseNotifeeCallData(detail.notification?.data);
           if (call) {
             void cancelIncomingCallNotification(call.callId);
-            emitPushCall(call);
+            emitPushCall({ call, autoAccept: false });
+          }
+        } else if (type === EventType.ACTION_PRESS) {
+          const call = parseNotifeeCallData(detail.notification?.data);
+          if (!call) {
+            return;
+          }
+          const actionId = detail.pressAction?.id;
+          if (actionId === NOTIFICATION_ACTION_ANSWER) {
+            void cancelIncomingCallNotification(call.callId);
+            emitPushCall({ call, autoAccept: true });
+          } else if (actionId === NOTIFICATION_ACTION_DECLINE) {
+            void declineCallFromNotification(call);
           }
         }
       },
@@ -352,22 +481,28 @@ export function subscribeToPushCalls(
  * mensagem FCM inicial. Devolve `null` quando o app não foi lançado
  * por uma chamada. O App guarda-a como pendente e mostra-a quando o
  * socket de sinalização ligar (o toque por socket já passou quando o
- * app estava fechado).
+ * app estava fechado). Quando o lançamento veio do botão "Atender"
+ * da notificação, `autoAccept` vem `true` (o App atende sozinho).
  */
-export async function getInitialPushCall(): Promise<IncomingCallEvent | null> {
+export async function getInitialPushCall(): Promise<PushCallDelivery | null> {
   try {
     const initial = await notifee.getInitialNotification();
     const fromNotifee = parseNotifeeCallData(initial?.notification?.data);
     if (fromNotifee) {
       await cancelIncomingCallNotification(fromNotifee.callId);
-      return fromNotifee;
+      return {
+        call: fromNotifee,
+        autoAccept:
+          initial?.pressAction?.id === NOTIFICATION_ACTION_ANSWER,
+      };
     }
   } catch {
     // Continua para a mensagem FCM inicial.
   }
   try {
     const initialMessage = await messaging().getInitialNotification();
-    return parseIncomingCallMessage(initialMessage?.data);
+    const call = parseIncomingCallMessage(initialMessage?.data);
+    return call ? { call, autoAccept: false } : null;
   } catch {
     return null;
   }

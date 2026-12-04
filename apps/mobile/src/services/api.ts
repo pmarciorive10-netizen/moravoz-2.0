@@ -207,6 +207,34 @@ export async function unregisterPushToken(
 }
 
 /**
+ * POST /mobile/calls/:callId/decline. Recusa uma chamada a tocar a
+ * partir do botão "Recusar" da notificação, sem precisar de abrir o
+ * app nem de ligar o socket. Devolve se a chamada foi recusada
+ * (`declined: false` quando já tinha terminado).
+ */
+export async function declineCall(
+  token: string,
+  callId: string,
+): Promise<{ declined: boolean }> {
+  const res = await fetch(
+    `${API_BASE_URL}/mobile/calls/${encodeURIComponent(callId)}/decline`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Recusa da chamada falhou (HTTP ${res.status}).`,
+    );
+  }
+  return body as { declined: boolean };
+}
+
+/**
  * POST /gate/open. Regista o comando de abertura do portão na
  * auditoria. Sem dispositivo ligado, o resultado é `device_offline`
  * — o comando fica registado, mas o portão não abre.

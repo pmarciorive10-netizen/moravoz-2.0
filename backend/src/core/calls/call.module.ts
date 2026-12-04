@@ -4,6 +4,7 @@ import { GuestModule } from '../guest/guest.module';
 import { CallService } from './call.service';
 import { CallsController } from './calls.controller';
 import { CallsGateway } from './calls.gateway';
+import { MobileCallsController } from './mobile-calls.controller';
 import { PushModule } from '../push/push.module';
 
 /**
@@ -25,7 +26,7 @@ import { PushModule } from '../push/push.module';
  */
 @Module({
   imports: [AuthModule, GuestModule, PushModule],
-  controllers: [CallsController],
+  controllers: [CallsController, MobileCallsController],
   providers: [CallService, CallsGateway],
   exports: [CallService, CallsGateway],
 })

@@ -356,6 +356,75 @@ main {
   flex-wrap: wrap;
 }
 
+.btn-danger {
+  background: #dc2626;
+  color: #fff;
+}
+
+.btn-danger:hover {
+  background: #b91c1c;
+}
+
+/* Tela de espera da chamada (visitante): avatar com as iniciais do
+   morador, nome em grande, condomínio/unidade, estado e temporizador. */
+.waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 32px 0 8px;
+}
+
+.waiting-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: var(--aqua-500);
+  color: #fff;
+  font-size: 2rem;
+  font-weight: 800;
+  margin-bottom: 16px;
+  animation: waiting-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes waiting-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 166, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 14px rgba(20, 184, 166, 0);
+  }
+}
+
+.waiting-name {
+  font-size: 1.35rem;
+  font-weight: 800;
+  color: var(--navy-900);
+  margin: 0 0 4px;
+}
+
+.waiting-org {
+  color: var(--neutral-700);
+  margin: 0 0 16px;
+}
+
+.waiting-status {
+  color: var(--neutral-700);
+  margin: 0 0 4px;
+}
+
+.waiting-timer {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--navy-800);
+  margin: 0 0 24px;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Chamada de voz/vídeo */
 .video-area {
   position: relative;

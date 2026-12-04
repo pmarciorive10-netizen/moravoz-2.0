@@ -98,14 +98,19 @@ Depois de validar o convite, o visitante escolhe o morador da unidade
 visita é registado com o nome genérico "Visitante" e a chamada começa
 logo, dirigida a esse morador (`POST /guest/calls` com
 `residentUserId`). A chamada pede câmara/microfone, entra na sala de
-sinalização e mostra "A chamar o morador…". Quando o morador atende
-(`call-answered`), cria a oferta SDP e estabelece a ligação WebRTC
-direta (P2P) com o navegador do morador; vídeo remoto + vídeo local
-(silenciado) e botão de desligar. Razões de fim traduzidas para
-pt-BR. Nada é fingido: sem resposta, a tela diz que ninguém atendeu.
-A chamada é dirigida (migration 0006, `call_sessions.target_user_id`):
-o trigger só deixa o morador escolhido atender, e o app dos outros
-moradores nem mostra o toque.
+sinalização e abre uma **tela de espera dedicada** — avatar com as
+iniciais do morador, "A chamar {nome}", condomínio e unidade, estado
+e temporizador (`m:ss`), com botão **Cancelar**. Quando o morador
+atende (`call-answered`), transita para a tela de vídeo ao vivo
+(vídeo remoto + vídeo local silenciado e botão de desligar); se
+recusar ou não atender, a tela diz isso e oferece "Ligar de novo" e
+"Escolher outro morador". Razões de fim traduzidas para pt-BR. Nada é
+fingido: sem resposta, a tela diz que ninguém atendeu. A câmara do
+morador começa desligada e a página mostra o aviso "O morador está
+com a câmera desligada" enquanto estiver desligada. A chamada é
+dirigida (migration 0006, `call_sessions.target_user_id`): o trigger
+só deixa o morador escolhido atender, e o app dos outros moradores
+nem mostra o toque.
 
 ## Aplicativo do morador (`apps/mobile`)
 
@@ -118,11 +123,13 @@ com RN ≥ 0.60) e `@react-native-async-storage/async-storage@2.2.0`.
   aparelho (AsyncStorage) até expirar (TTL do backend: 15 min).
 - **Principal** (`src/features/home/HomeScreen.tsx`): sessão, visitas
   pendentes, estado da ligação de chamadas e botão "Abrir portão".
-- **Chamada a tocar** (`src/features/calls/IncomingCallScreen.tsx`):
-  nome do visitante, unidade, Atender/Recusar. Numa chamada dirigida
-  (`incoming-call` com `targetUserId`), só o morador-alvo vê o toque
-  — o app filtra pelo id da sessão (`GET /auth/me`); os outros
-  moradores da unidade nem são interrompidos.
+- **Chamada a tocar** (`src/features/calls/IncomingCallScreen.tsx`),
+  estilo WhatsApp: ecrã escuro com o nome do condomínio em grande,
+  "Chamada do portão", visitante e unidade, e dois botões redondos
+  lado a lado — Recusar (vermelho) e Atender (verde). Numa chamada
+  dirigida (`incoming-call` com `targetUserId`), só o morador-alvo vê
+  o toque — o app filtra pelo id da sessão (`GET /auth/me`); os
+  outros moradores da unidade nem são interrompidos.
 - **Chamada ao vivo** (`src/features/calls/CallScreen.tsx`): `RTCView`
   do visitante e do morador, "Abrir portão" (com `callSessionId`) e
   "Desligar".
@@ -144,13 +151,18 @@ A chamada chega por **push FCM** quando o app não está aberto (ver
 no backend (`POST /mobile/push-token`), e o `POST /guest/calls`
 envia uma mensagem `data` ao morador-alvo a seguir ao toque por
 Socket.IO. Com o app fechado ou em segundo plano, o handler em
-segundo plano mostra a notificação de chamada (Notifee: alta
-prioridade, som em repetição, vibração, full-screen intent) e tocar
-nela abre o app na tela de chamada recebida. Com o app aberto, o
-socket continua a ser o caminho do toque (dedupe por `callId`).
+segundo plano mostra a notificação de chamada estilo WhatsApp
+(Notifee: nome do condomínio em destaque, unidade, ícone grande,
+texto expandido, botões Recusar e Atender, alta prioridade, som em
+repetição, vibração, full-screen intent). Tocar no corpo abre o app
+na tela de chamada recebida; "Atender" abre o app e atende sozinho
+assim que o socket ligar (auto-accept); "Recusar" recusa por
+`POST /mobile/calls/:callId/decline` sem abrir o app. Com o app
+aberto, o socket continua a ser o caminho do toque (dedupe por
+`callId`).
 
-Falta a service account do Firebase no backend (o envio é fail-safe
-sem ela): ver o documento de push para o que falta configurar.
+O envio FCM está ativo em teste (service account configurada no
+Render; ver o documento de push).
 
 ## Painel web (`apps/web`)
 

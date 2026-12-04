@@ -49,6 +49,22 @@ function endReasonMessage(endReason: string): string {
   }
 }
 
+/** Iniciais do nome (primeira e última palavra) para o avatar da espera. */
+function initials(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  const first = parts[0]?.charAt(0) ?? '';
+  const last =
+    parts.length > 1 ? parts[parts.length - 1]?.charAt(0) ?? '' : '';
+  return (first + last).toUpperCase() || 'M';
+}
+
+/** Segundos em `m:ss` para o temporizador da espera. */
+function formatRingTime(totalSeconds: number): string {
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
 function formatDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
@@ -106,6 +122,9 @@ function GuestPageInner() {
   const [callInfo, setCallInfo] = useState<CallCreated | null>(null);
   const [callError, setCallError] = useState<string | null>(null);
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
+  // Tempo de espera desde que a chamada começou a tocar.
+  const [ringSeconds, setRingSeconds] = useState(0);
+  const ringStartedAtRef = useRef<number | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   // A câmara do morador começa desligada: enquanto o track remoto
@@ -153,13 +172,34 @@ function GuestPageInner() {
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = localStream;
     }
-  }, [localStream]);
+    // A área de vídeo só monta quando a chamada é atendida (durante
+    // a espera não há vídeo): voltar a ligar o stream quando a tela
+    // muda garante que o vídeo aparece ao atender.
+  }, [localStream, callStage]);
 
   useEffect(() => {
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = remoteStream;
     }
-  }, [remoteStream]);
+    // Idem para o vídeo do morador.
+  }, [remoteStream, callStage]);
+
+  // Temporizador da espera: conta desde que a chamada começou a
+  // tocar e pára quando atende, desliga ou termina.
+  useEffect(() => {
+    if (callStage !== 'ringing') {
+      return undefined;
+    }
+    ringStartedAtRef.current = Date.now();
+    setRingSeconds(0);
+    const timer = window.setInterval(() => {
+      const started = ringStartedAtRef.current;
+      setRingSeconds(
+        started ? Math.floor((Date.now() - started) / 1000) : 0,
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [callStage]);
 
   async function startCall(residentUserId: string) {
     if (!token || callStage === 'ringing' || callStage === 'in-call') {
@@ -264,14 +304,24 @@ function GuestPageInner() {
     });
   }
 
-  function hangupCall() {
+  function hangupCall(message = 'Chamada encerrada.') {
     const call = callInfo;
     if (call && socketRef.current) {
       socketRef.current.emit('call-hangup', { callId: call.callId });
     }
-    setCallEndMessage('Chamada encerrada.');
+    setCallEndMessage(message);
     setCallStage('ended');
     cleanupCall();
+  }
+
+  /** Voltar à escolha do morador (depois de cancelar ou terminar). */
+  function backToResidents() {
+    cleanupCall();
+    setCallStage('idle');
+    setCallInfo(null);
+    setCallEndMessage(null);
+    setCallError(null);
+    setStage('residents');
   }
 
   const validateToken = useCallback(async (value: string) => {
@@ -466,48 +516,44 @@ function GuestPageInner() {
 
         {stage === 'calling' && invitation ? (
           <>
-            <div className="alert alert-info" role="status">
-              {selectedResident
-                ? `A ligar para ${selectedResident.fullName} — ${unitLabel(invitation)}.`
-                : `A ligar para ${unitLabel(invitation)}.`}
-            </div>
-
             {callError ? (
               <div className="alert alert-error" role="alert">
                 {callError}
               </div>
             ) : null}
 
-            {callStage === 'idle' || callStage === 'ended' ? (
-              <>
-                {callEndMessage ? <p>{callEndMessage}</p> : null}
-                <p>
-                  Pode chamar o morador por voz e vídeo. O morador atende
-                  no painel e depois abre o portão — esta página não abre
-                  o portão.
+            {callStage === 'ringing' ? (
+              <div className="waiting" role="status">
+                <div className="waiting-avatar" aria-hidden="true">
+                  {initials(selectedResident?.fullName ?? 'Morador')}
+                </div>
+                <p className="waiting-name">
+                  A chamar{' '}
+                  {selectedResident
+                    ? selectedResident.fullName
+                    : 'o morador'}
+                  …
+                </p>
+                <p className="waiting-org">
+                  {invitation.organizationName} — {unitLabel(invitation)}
+                </p>
+                <p className="waiting-status">A chamar o morador…</p>
+                <p className="waiting-timer">
+                  {formatRingTime(ringSeconds)}
                 </p>
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  onClick={() =>
-                    selectedResidentId
-                      ? void startCall(selectedResidentId)
-                      : undefined
-                  }
-                  disabled={!selectedResidentId}
+                  className="btn btn-danger"
+                  onClick={() => hangupCall('Chamada cancelada.')}
                 >
-                  Ligar de novo
+                  Cancelar
                 </button>
-              </>
+              </div>
             ) : null}
 
-            {callStage === 'ringing' || callStage === 'in-call' ? (
+            {callStage === 'in-call' ? (
               <>
-                <p role="status">
-                  {callStage === 'ringing'
-                    ? 'A chamar o morador…'
-                    : 'Ligação estabelecida.'}
-                </p>
+                <p role="status">Ligação estabelecida.</p>
                 <div className="video-area">
                   <video
                     ref={remoteVideoRef}
@@ -532,9 +578,41 @@ function GuestPageInner() {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={hangupCall}
+                    onClick={() => hangupCall()}
                   >
                     Desligar
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {callStage === 'idle' || callStage === 'ended' ? (
+              <>
+                {callEndMessage ? <p>{callEndMessage}</p> : null}
+                <p>
+                  Pode chamar o morador por voz e vídeo. O morador atende
+                  no painel e depois abre o portão — esta página não abre
+                  o portão.
+                </p>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() =>
+                      selectedResidentId
+                        ? void startCall(selectedResidentId)
+                        : undefined
+                    }
+                    disabled={!selectedResidentId}
+                  >
+                    Ligar de novo
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={backToResidents}
+                  >
+                    Escolher outro morador
                   </button>
                 </div>
               </>

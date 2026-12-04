@@ -134,6 +134,10 @@ export function App() {
   // (app fechado): fica pendente até o socket de sinalização ligar,
   // porque o toque por socket já passou quando o app estava fechado.
   const pendingPushCallRef = useRef<IncomingCallEvent | null>(null);
+  // O morador tocou em "Atender" na notificação: quando a tela de
+  // chamada recebida aparecer, o app atende sozinho (auto-accept).
+  // Guarda o callId; é limpo antes de atender, para correr uma só vez.
+  const pendingAutoAcceptRef = useRef<string | null>(null);
 
   const cleanupCallMedia = useCallback(() => {
     pcRef.current?.close();
@@ -178,6 +182,7 @@ export function App() {
     setActiveCall(null);
     setIncomingCall(null);
     pendingPushCallRef.current = null;
+    pendingAutoAcceptRef.current = null;
     tokenRef.current = null;
     userIdRef.current = null;
     setToken(null);
@@ -326,10 +331,19 @@ export function App() {
         // regista o token FCM, subscreve as mensagens com o app aberto
         // e lê a chamada que lançou o app a partir da notificação.
         void registerCurrentPushToken(saved);
-        subscribeToPushCalls(showIncomingCall);
-        void getInitialPushCall().then((pending) => {
-          if (cancelled || !pending) {
+        subscribeToPushCalls((delivery) => {
+          if (delivery.autoAccept) {
+            pendingAutoAcceptRef.current = delivery.call.callId;
+          }
+          showIncomingCall(delivery.call);
+        });
+        void getInitialPushCall().then((delivery) => {
+          if (cancelled || !delivery) {
             return;
+          }
+          const pending = delivery.call;
+          if (delivery.autoAccept) {
+            pendingAutoAcceptRef.current = pending.callId;
           }
           // O socket pode já estar ligado (arranque rápido): nesse
           // caso mostra-se já; senão fica pendente até o `connect`.
@@ -358,6 +372,22 @@ export function App() {
     },
     [cleanupCallMedia],
   );
+
+  // Auto-accept: o morador tocou em "Atender" na notificação — o app
+  // atende sozinho assim que a tela de chamada recebida aparece (o
+  // socket já está ligado nessa altura). Corre uma só vez por
+  // chamada: a ref é limpa antes de atender.
+  useEffect(() => {
+    if (
+      incomingCall &&
+      screen === 'incoming' &&
+      pendingAutoAcceptRef.current === incomingCall.callId &&
+      !accepting
+    ) {
+      pendingAutoAcceptRef.current = null;
+      void acceptCall();
+    }
+  });
 
   // A chamada recebida toca (toque do sistema + vibração) enquanto
   // a tela de chamada está visível. A limpeza pára o toque ao
@@ -388,7 +418,12 @@ export function App() {
     setScreen('home');
     // Push das chamadas recebidas (app fechado/em segundo plano).
     void registerCurrentPushToken(jwt);
-    subscribeToPushCalls(showIncomingCall);
+    subscribeToPushCalls((delivery) => {
+      if (delivery.autoAccept) {
+        pendingAutoAcceptRef.current = delivery.call.callId;
+      }
+      showIncomingCall(delivery.call);
+    });
   }
 
   async function acceptCall() {
@@ -448,6 +483,7 @@ export function App() {
 
   function declineCall() {
     const call = incomingCall;
+    pendingAutoAcceptRef.current = null;
     if (call) {
       void cancelIncomingCallNotification(call.callId);
     }

@@ -179,4 +179,81 @@ export const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'center',
   },
+  // Tela de chamada a tocar (estilo WhatsApp): ecrã escuro, nome do
+  // condomínio em grande e dois botões redondos — Recusar (vermelho)
+  // e Atender (verde) — lado a lado em baixo.
+  incomingContainer: {
+    flex: 1,
+    backgroundColor: colors.navy[950],
+    padding: 20,
+    justifyContent: 'space-between',
+  },
+  incomingTop: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  incomingAvatar: {
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    backgroundColor: colors.aqua[500],
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 24,
+  },
+  incomingAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 48,
+    fontWeight: '800',
+  },
+  incomingOrgName: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  incomingCallLabel: {
+    color: '#CBD5E1',
+    fontSize: 16,
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  incomingDetail: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    textAlign: 'center',
+  },
+  incomingStatus: {
+    color: '#CBD5E1',
+    fontSize: 15,
+    textAlign: 'center',
+    marginTop: 16,
+  },
+  incomingActionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-evenly',
+    alignItems: 'center',
+    paddingBottom: 32,
+  },
+  incomingActionButton: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  incomingActionAnswer: {
+    backgroundColor: '#22C55E',
+  },
+  incomingActionDecline: {
+    backgroundColor: '#DC2626',
+  },
+  incomingActionText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
 });
