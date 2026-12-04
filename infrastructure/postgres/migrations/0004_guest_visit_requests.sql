@@ -101,4 +101,20 @@ CREATE POLICY guest_visit_requests_delete_global_only_policy ON moravoz_core.gue
   FOR DELETE
   USING (moravoz_core.is_global_admin_scope());
 
+-- ============================================================================
+-- 2. Privilégios nas tabelas (sem GRANTs, as roles de runtime recebem
+--    "permission denied" — verificado em 04/12/2026 no primeiro deploy)
+-- ============================================================================
+REVOKE ALL ON TABLE moravoz_core.guest_visit_requests
+FROM PUBLIC, moravoz_app, moravoz_global_admin;
+
+-- moravoz_app (pool comum multi-tenant): SEM DELETE (cancelamento ocorre
+-- exclusivamente via transições de estado, preservando o histórico).
+GRANT SELECT, INSERT, UPDATE ON TABLE moravoz_core.guest_visit_requests
+TO moravoz_app;
+
+-- moravoz_global_admin (pool dedicado do proprietário MoraVoz):
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE moravoz_core.guest_visit_requests
+TO moravoz_global_admin;
+
 COMMIT;
