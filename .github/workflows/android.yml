@@ -48,8 +48,10 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Instalar Android SDK
-        uses: android-actions/setup-android@v3
+      # Sem passo de Android SDK: o runner ubuntu-latest já traz o SDK
+      # pré-instalado (ANDROID_HOME). A ação android-actions/setup-android
+      # foi removida porque tentava instalar o pacote obsoleto "tools"
+      # (`sdkmanager tools` falha com "Failed to find package 'tools'").
 
       - name: Instalar Gradle 8.12
         uses: gradle/actions/setup-gradle@v4
