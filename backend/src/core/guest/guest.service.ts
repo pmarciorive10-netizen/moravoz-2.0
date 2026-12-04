@@ -1,0 +1,222 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuthSessionService } from '../auth/auth-session.service';
+import type { VerifiedAuthSession } from '../auth/auth.types';
+import { DatabaseAccessService } from '../database/database-access.service';
+import type { QueryExecutor } from '../database/database.types';
+import {
+  hashInvitationToken,
+  isInvitationUsable,
+  isValidInvitationTokenFormat,
+  isValidVisitorName,
+} from './guest-token';
+
+/** Mensagem genérica para convite inválido, expirado ou inexistente. */
+export const GENERIC_INVITATION_FAILURE_MESSAGE = 'Convite inválido ou expirado.';
+
+/** Visão pública de um convite válido (o que `GET /guest/invitations/:token` devolve). */
+export interface InvitationPublicView {
+  readonly organizationName: string;
+  readonly organizationSlug: string;
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly status: 'approved';
+  readonly expiresAt: string;
+}
+
+/** Pedido de visita criado (o que `POST /guest/visits` devolve). */
+export interface VisitRequestCreated {
+  readonly visitRequestId: string;
+  readonly status: 'pending';
+  readonly visitorName: string;
+  readonly organizationName: string;
+  readonly unitCode: string;
+  readonly createdAt: string;
+}
+
+/** Pedido de visita pendente (o que `GET /guest/visits` devolve). */
+export interface PendingVisitView {
+  readonly id: string;
+  readonly visitorName: string;
+  readonly status: 'pending';
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly createdAt: string;
+}
+
+interface InvitationLookupRow {
+  readonly invitation_id: string;
+  readonly tenant_id: string;
+  readonly status: string;
+  readonly expires_at: Date | string;
+  readonly organization_name: string;
+  readonly organization_slug: string;
+  readonly unit_code: string;
+  readonly unit_block: string | null;
+}
+
+const INVITATION_LOOKUP_SQL = `
+  SELECT i.id AS invitation_id,
+         i.tenant_id AS tenant_id,
+         i.status AS status,
+         i.expires_at AS expires_at,
+         o.name AS organization_name,
+         o.slug AS organization_slug,
+         u.code AS unit_code,
+         u.block_label AS unit_block
+    FROM moravoz_core.unit_invitations i
+    JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+    JOIN moravoz_core.units u ON u.tenant_id = i.tenant_id AND u.id = i.unit_id
+   WHERE i.activation_token_hash = $1
+`;
+
+/**
+ * Convites e pedidos de visita de convidados (fluxo guest).
+ *
+ * - Os endpoints públicos correm sem tenant nem token, por isso usam o
+ *   pool global dedicado (`withGuestPublicOperation`) com consultas
+ *   parametrizadas pelo hash do token — ver `DatabaseAccessService`.
+ * - A listagem de pedidos pendentes é autenticada e usa a validação de
+ *   sessão compatível com o Neon (`AuthSessionService`), igual a
+ *   `GET /auth/me`: só o condomínio do utilizador autenticado é visível.
+ * - A chamada de voz/vídeo e a abertura do portão NÃO existem nesta
+ *   etapa: o pedido fica `pending` até o próximo passo.
+ */
+@Injectable()
+export class GuestService {
+  constructor(
+    private readonly databaseAccessService: DatabaseAccessService,
+    private readonly authSessionService: AuthSessionService,
+  ) {}
+
+  /** Valida um convite pelo token e devolve a visão pública. */
+  async findInvitationByToken(token: string): Promise<InvitationPublicView> {
+    const row = await this.lookupInvitation(token);
+    if (
+      !row ||
+      !isInvitationUsable({ status: row.status, expiresAt: row.expires_at })
+    ) {
+      throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    return toInvitationPublicView(row);
+  }
+
+  /** Regista um pedido de visita a partir de um convite válido. */
+  async createVisitRequest(
+    token: string,
+    visitorName: unknown,
+  ): Promise<VisitRequestCreated> {
+    if (!isValidVisitorName(visitorName)) {
+      throw new BadRequestException(
+        'Informe o seu nome (2 a 80 caracteres).',
+      );
+    }
+    const name = (visitorName as string).trim();
+    const row = await this.lookupInvitation(token);
+    if (
+      !row ||
+      !isInvitationUsable({ status: row.status, expiresAt: row.expires_at })
+    ) {
+      throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    const created = await this.databaseAccessService.withGuestPublicOperation(
+      async (executor) => {
+        const result = await executor.query(
+          `INSERT INTO moravoz_core.guest_visit_requests
+             (tenant_id, invitation_id, visitor_name)
+           VALUES ($1, $2, $3)
+           RETURNING id, created_at`,
+          [row.tenant_id, row.invitation_id, name],
+        );
+        return result.rows[0] as { id: string; created_at: Date | string };
+      },
+    );
+    return {
+      visitRequestId: created.id,
+      status: 'pending',
+      visitorName: name,
+      organizationName: row.organization_name,
+      unitCode: row.unit_code,
+      createdAt: toIsoString(created.created_at),
+    };
+  }
+
+  /** Lista os pedidos pendentes do condomínio do utilizador autenticado. */
+  async listPendingVisits(rawToken: string): Promise<readonly PendingVisitView[]> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) => {
+        const result = await executor.query(
+          `SELECT v.id AS id,
+                  v.visitor_name AS visitor_name,
+                  v.status AS status,
+                  v.created_at AS created_at,
+                  u.code AS unit_code,
+                  u.block_label AS unit_block
+             FROM moravoz_core.guest_visit_requests v
+             JOIN moravoz_core.unit_invitations i
+               ON i.tenant_id = v.tenant_id AND i.id = v.invitation_id
+             JOIN moravoz_core.units u
+               ON u.tenant_id = v.tenant_id AND u.id = i.unit_id
+            WHERE v.tenant_id = $1
+              AND v.status = 'pending'
+            ORDER BY v.created_at DESC`,
+          [session.tenantId],
+        );
+        return (result.rows as unknown as readonly PendingVisitRow[]).map((visit) => ({
+          id: visit.id,
+          visitorName: visit.visitor_name,
+          status: 'pending' as const,
+          unitCode: visit.unit_code,
+          unitBlock: visit.unit_block,
+          createdAt: toIsoString(visit.created_at),
+        }));
+      },
+    );
+  }
+
+  private async lookupInvitation(
+    token: string,
+  ): Promise<InvitationLookupRow | null> {
+    if (!isValidInvitationTokenFormat(token)) {
+      return null;
+    }
+    const tokenHash = hashInvitationToken(token);
+    return this.databaseAccessService.withGuestPublicOperation(
+      async (executor: QueryExecutor) => {
+        const result = await executor.query(
+          INVITATION_LOOKUP_SQL,
+          [tokenHash],
+        );
+        return (result.rows[0] as InvitationLookupRow | undefined) ?? null;
+      },
+    );
+  }
+}
+
+interface PendingVisitRow {
+  readonly id: string;
+  readonly visitor_name: string;
+  readonly status: string;
+  readonly created_at: Date | string;
+  readonly unit_code: string;
+  readonly unit_block: string | null;
+}
+
+function toInvitationPublicView(row: InvitationLookupRow): InvitationPublicView {
+  return {
+    organizationName: row.organization_name,
+    organizationSlug: row.organization_slug,
+    unitCode: row.unit_code,
+    unitBlock: row.unit_block,
+    status: 'approved',
+    expiresAt: toIsoString(row.expires_at),
+  };
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}

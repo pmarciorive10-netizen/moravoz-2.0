@@ -2,14 +2,36 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, getSession, type SessionView } from '@/lib/api';
+import { ApiError, getSession, listPendingVisits, type PendingVisit, type SessionView } from '@/lib/api';
 import { clearSession, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function unitLabel(visit: PendingVisit): string {
+  return visit.unitBlock
+    ? `Unidade ${visit.unitCode} — Bloco ${visit.unitBlock}`
+    : `Unidade ${visit.unitCode}`;
+}
 
 export default function PainelPage() {
   const router = useRouter();
   const [session, setSession] = useState<SessionView | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [visits, setVisits] = useState<readonly PendingVisit[]>([]);
+  const [visitsError, setVisitsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,9 +43,21 @@ export default function PainelPage() {
     }
     setExpiresAt(readTokenExpiresAt());
     getSession(token)
-      .then((view) => {
+      .then(async (view) => {
         setSession(view);
         setError(null);
+        try {
+          const pending = await listPendingVisits(token);
+          setVisits(pending);
+          setVisitsError(null);
+        } catch (visitError: unknown) {
+          if (visitError instanceof ApiError && visitError.status === 401) {
+            clearSession();
+            router.replace('/login');
+            return;
+          }
+          setVisitsError('Não foi possível carregar as visitas pendentes.');
+        }
       })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 401) {
@@ -100,6 +134,31 @@ export default function PainelPage() {
                 Sair
               </button>
             </div>
+
+            <h2>Visitas pendentes</h2>
+            {visitsError ? (
+              <div className="alert alert-error" role="alert">
+                {visitsError}
+              </div>
+            ) : visits.length === 0 ? (
+              <p>Nenhum pedido de visita pendente.</p>
+            ) : (
+              <ul className="session-list">
+                {visits.map((visit) => (
+                  <li key={visit.id}>
+                    <span className="label">{visit.visitorName}</span>
+                    <span className="value">
+                      {unitLabel(visit)} — {formatDateTime(visit.createdAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="subtitle">
+              Os pedidos chegam aqui quando um visitante envia o nome na
+              página de convidados. A chamada de voz e vídeo e a abertura do
+              portão são o próximo passo.
+            </p>
           </>
         ) : null}
       </div>

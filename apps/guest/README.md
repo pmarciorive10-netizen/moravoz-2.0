@@ -13,4 +13,7 @@ apps/guest/src/
 └── styles/       # Estilos globais e identidade visual oficial MoraVoz
 ```
 
-> **Etapa 1:** Apenas estrutura base e configurações. Nenhuma tela, protótipo ou fluxo de autenticação foi implementado nesta etapa.
+> **Etapa 2:** Página do visitante implementada — confirmação de convite
+> (`/?convite=<token>` ou código digitado à mão), formulário com o nome do
+> visitante e registo do pedido de visita. A chamada de voz/vídeo e a
+> abertura do portão são o próximo passo e não são simuladas.

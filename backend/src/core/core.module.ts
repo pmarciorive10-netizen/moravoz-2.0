@@ -9,13 +9,14 @@ import { GlobalHttpExceptionFilter } from '../shared/filters/global-http-excepti
 import { SharedModule } from '../shared/shared.module';
 import { AuthModule } from './auth/auth.module';
 import { DatabaseModule } from './database/database.module';
+import { GuestModule } from './guest/guest.module';
 import { HealthController } from './health/health.controller';
 import { HealthService } from './health/health.service';
 import { RequestContextMiddleware } from './tenancy/request-context.middleware';
 import { TenancyModule } from './tenancy/tenancy.module';
 
 @Module({
-  imports: [TenancyModule, SharedModule, DatabaseModule, AuthModule],
+  imports: [TenancyModule, SharedModule, DatabaseModule, AuthModule, GuestModule],
   controllers: [HealthController],
   providers: [
     HealthService,
@@ -24,7 +25,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
       useClass: GlobalHttpExceptionFilter,
     },
   ],
-  exports: [TenancyModule, SharedModule, DatabaseModule, AuthModule, HealthService],
+  exports: [TenancyModule, SharedModule, DatabaseModule, AuthModule, GuestModule, HealthService],
 })
 export class CoreModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

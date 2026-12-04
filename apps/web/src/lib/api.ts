@@ -108,3 +108,31 @@ export async function getSession(token: string): Promise<SessionView> {
   }
   return body as SessionView;
 }
+
+/** Pedido de visita pendente (GET /guest/visits). */
+export interface PendingVisit {
+  readonly id: string;
+  readonly visitorName: string;
+  readonly status: 'pending';
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly createdAt: string;
+}
+
+/** GET /guest/visits. Lista os pedidos pendentes do condomínio. */
+export async function listPendingVisits(
+  token: string,
+): Promise<readonly PendingVisit[]> {
+  const res = await fetch(`${API_BASE_URL}/guest/visits`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Visitas pendentes indisponíveis (HTTP ${res.status}).`,
+    );
+  }
+  return (body as { visits: readonly PendingVisit[] }).visits;
+}

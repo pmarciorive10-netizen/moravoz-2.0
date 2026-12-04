@@ -68,6 +68,25 @@ export class AuthSessionService {
    * auto-hospedado, onde o GRANT sobre `auth` é possível.
    */
   async validateSessionInDbNeon(rawToken: string): Promise<AuthSessionView> {
+    return this.withNeonValidatedSession(rawToken, async (_executor, session) =>
+      toAuthSessionView(session),
+    );
+  }
+
+  /**
+   * Executa `operation` depois da validação da sessão no banco pelo
+   * caminho compatível com o Neon (ver `validateSessionInDbNeon`).
+   * Dentro da operação, a sessão verificada e o contexto de tenant
+   * estão disponíveis — é o caminho que `GET /guest/visits` usa para
+   * listar os pedidos do condomínio do utilizador autenticado.
+   */
+  async withNeonValidatedSession<T>(
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      session: VerifiedAuthSession,
+    ) => Promise<T>,
+  ): Promise<T> {
     const session = this.authTokenService.verifyAuthToken(rawToken);
     return this.tenantContextService.runWithVerifiedTenant(session.tenantId, () =>
       this.authContextService.runWithVerifiedAuthSession(session, () =>
@@ -91,7 +110,7 @@ export class AuthSessionService {
           if (!membership || membershipUnitId !== session.unitId) {
             throw new InvalidAuthTokenError();
           }
-          return toAuthSessionView(session);
+          return operation(executor, session);
         }),
       ),
     );

@@ -231,6 +231,51 @@ export class DatabaseAccessService {
     );
   }
 
+  /**
+   * Executa uma operação pública de convidados no pool administrativo
+   * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
+   * SEM token — o visitante ainda não tem nenhum dos dois.
+   *
+   * Por que não usar o pool comum (`moravoz_app`): sem tenant definido,
+   * as políticas RLS de `moravoz_core.unit_invitations` e
+   * `moravoz_core.guest_visit_requests` devolveriam sempre 0 linhas.
+   *
+   * Limites de segurança (mesmo padrão de `withCredentialLookup`):
+   * - só o `GuestService` usa este método, apenas com consultas
+   *   parametrizadas pelo hash do token de convite (único por convite);
+   * - a leitura devolve só o convite daquele hash (condomínio, unidade,
+   *   estado, validade) e nunca o hash nem dados de outros tenants;
+   * - a escrita insere um único pedido de visita vinculado ao tenant
+   *   daquele convite, com o nome digitado pelo visitante.
+   * Sem o pool global configurado, os endpoints de convidados ficam
+   * indisponíveis (fail-closed).
+   */
+  async withGuestPublicOperation<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Convites indisponíveis: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação pública de convidados iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
   async checkHealth(): Promise<DatabaseHealthStatus> {
     return this.poolConnector.checkHealth();
   }
