@@ -22,6 +22,7 @@ import {
   openFullScreenIntentSettings,
 } from '../../services/full-screen-intent';
 import { styles } from '../../app/styles';
+import { AccessCodesSection } from './AccessCodesSection';
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -34,6 +35,10 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const GATE_ALLOWED_ROLES = ['resident_owner', 'resident', 'syndic', 'doorman'];
+
+// Papéis que gerem códigos de acesso da casa de temporada
+// (resident_owner, org_admin, syndic): só esses veem a secção.
+const ACCESS_CODES_ALLOWED_ROLES = ['resident_owner', 'org_admin', 'syndic'];
 
 function formatDateTime(iso: string): string {
   const date = new Date(iso);
@@ -165,6 +170,9 @@ export function HomeScreen({
   const canOpenGate =
     session !== null && GATE_ALLOWED_ROLES.includes(session.role);
 
+  const canManageAccessCodes =
+    session !== null && ACCESS_CODES_ALLOWED_ROLES.includes(session.role);
+
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <View style={styles.card}>
@@ -251,6 +259,10 @@ export function HomeScreen({
                 O seu papel não permite abrir o portão.
               </Text>
             )}
+
+            {canManageAccessCodes ? (
+              <AccessCodesSection token={token} unitId={session.unitId} />
+            ) : null}
 
             <Text style={styles.sectionTitle}>Visitas pendentes</Text>
             {visitsError ? (

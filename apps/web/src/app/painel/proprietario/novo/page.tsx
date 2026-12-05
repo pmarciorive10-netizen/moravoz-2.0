@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import {
   ORGANIZATION_TYPE_LABELS,
   createOrganization,
+  seasonalInvitationLink,
   type OrganizationType,
   type Plan,
 } from '@/lib/api';
@@ -36,6 +37,13 @@ export default function NovoImovelPage() {
   const [entrancePhotoUrl, setEntrancePhotoUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Casa de temporada criada: o link do QR só existe em claro nesta
+  // resposta — mostra-se aqui antes de navegar, senão perde-se.
+  const [createdInvitation, setCreatedInvitation] = useState<{
+    orgId: string;
+    link: string;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,12 +67,81 @@ export default function NovoImovelPage() {
         logoUrl: logoUrl.trim() || null,
         entrancePhotoUrl: entrancePhotoUrl.trim() || null,
       });
-      router.push(`/painel/proprietario/${created.id}`);
+      if (created.seasonalInvitation) {
+        setCreatedInvitation({
+          orgId: created.id,
+          link: seasonalInvitationLink(created.seasonalInvitation),
+        });
+      } else {
+        router.push(`/painel/proprietario/${created.id}`);
+      }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível cadastrar o imóvel.'));
     } finally {
       setLoading(false);
     }
+  }
+
+  async function onCopyLink() {
+    if (!createdInvitation) return;
+    try {
+      await navigator.clipboard.writeText(createdInvitation.link);
+      setCopied(true);
+    } catch {
+      setError(
+        'Não foi possível copiar automaticamente — selecione o link e copie manualmente.',
+      );
+    }
+  }
+
+  if (createdInvitation) {
+    return (
+      <>
+        <div className="owner-section-head">
+          <div>
+            <h2>Casa de temporada cadastrada</h2>
+            <p>
+              Guarde o link do QR agora — o token só aparece neste momento
+              e não é possível recuperá-lo depois.
+            </p>
+          </div>
+        </div>
+        <div className="owner-panel">
+          <div className="owner-link-label">
+            Link do QR — imprima-o no QR instalado na entrada
+          </div>
+          <div className="owner-link-box">
+            <code>{createdInvitation.link}</code>
+            <button
+              type="button"
+              className="owner-btn owner-btn-ghost"
+              onClick={() => void onCopyLink()}
+            >
+              {copied ? 'Copiado!' : 'Copiar link'}
+            </button>
+          </div>
+          <p className="owner-hint">
+            O hóspede lê o QR, digita a senha da estadia e o portão abre.
+            As senhas criam-se no detalhe do imóvel, em “Códigos de
+            acesso”.
+          </p>
+          <div
+            className="owner-form-actions"
+            style={{ justifyContent: 'flex-start', marginTop: 16 }}
+          >
+            <button
+              type="button"
+              className="owner-btn owner-btn-primary"
+              onClick={() =>
+                router.push(`/painel/proprietario/${createdInvitation.orgId}`)
+              }
+            >
+              Abrir detalhe do imóvel
+            </button>
+          </div>
+        </div>
+      </>
+    );
   }
 
   return (

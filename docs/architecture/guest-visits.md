@@ -35,8 +35,11 @@ diz com clareza que o pedido foi enviado e que o morador será avisado.
 ## Endpoints
 
 - `GET /guest/invitations/:token` (público): devolve só condomínio
-  (`organizationName`, `organizationSlug`), unidade (`unitCode`,
-  `unitBlock`), `status: 'approved'` e `expiresAt`.
+  (`organizationName`, `organizationSlug`, `organizationType` —
+  `'condominium' | 'residence' | 'seasonal_house'`; a página do
+  visitante usa-o para decidir o fluxo: `seasonal_house` abre a
+  página de senha da estadia, ver `docs/architecture/access-codes.md`),
+  unidade (`unitCode`, `unitBlock`), `status: 'approved'` e `expiresAt`.
 - `GET /guest/invitations/:token/residents` (público): lista quem pode
   atender uma chamada da unidade do convite — vínculos ativos com a
   unidade, só `{userId, fullName, role}` (moradores primeiro, depois

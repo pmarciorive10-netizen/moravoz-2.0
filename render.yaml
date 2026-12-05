@@ -76,6 +76,11 @@ services:
         value: "22"
       - key: NEXT_PUBLIC_API_URL
         value: https://moravoz-backend.onrender.com
+      # Origem pública da página do visitante (link/QR da casa de
+      # temporada). Em produção, mudar para a origem do guest-prod
+      # no dashboard do Render.
+      - key: NEXT_PUBLIC_GUEST_URL
+        value: https://moravoz-guest.onrender.com
 
   - type: web
     name: moravoz-guest

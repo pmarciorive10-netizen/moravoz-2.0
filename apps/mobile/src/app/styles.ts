@@ -144,6 +144,83 @@ export const styles = StyleSheet.create({
     marginTop: 24,
     marginBottom: 8,
   },
+  // Códigos de acesso da casa de temporada (secção do proprietário):
+  // escolha de tipo Hóspede/Visitante, senha gerada em destaque e
+  // botão pequeno de revogação por código.
+  chipRow: {
+    flexDirection: 'row',
+    marginBottom: 16,
+  },
+  chip: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    borderRadius: 8,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginRight: 8,
+  },
+  chipSelected: {
+    backgroundColor: colors.navy[900],
+    borderColor: colors.navy[900],
+  },
+  chipText: {
+    color: colors.navy[900],
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  chipTextSelected: {
+    color: '#FFFFFF',
+  },
+  codeBox: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 16,
+    alignItems: 'center',
+  },
+  codeValue: {
+    fontSize: 32,
+    fontWeight: '800',
+    letterSpacing: 8,
+    color: colors.navy[900],
+    marginVertical: 8,
+  },
+  codeItem: {
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 12,
+  },
+  codeItemTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.navy[900],
+    marginBottom: 4,
+  },
+  codeItemDetail: {
+    fontSize: 14,
+    color: colors.neutral[700],
+    marginBottom: 2,
+  },
+  revokeButton: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DC2626',
+    borderRadius: 8,
+    paddingVertical: 8,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  revokeButtonText: {
+    color: '#DC2626',
+    fontSize: 14,
+    fontWeight: '700',
+  },
   bodyText: {
     fontSize: 15,
     color: colors.neutral[700],

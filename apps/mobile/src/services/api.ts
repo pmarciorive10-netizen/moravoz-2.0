@@ -98,6 +98,37 @@ export interface GateOpenResult {
   readonly message: string;
 }
 
+export type AccessCodeKind = 'guest' | 'visitor';
+export type AccessCodeStatus = 'active' | 'revoked';
+
+export interface AccessCodeView {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
+  readonly label: string;
+  readonly kind: AccessCodeKind;
+  readonly status: AccessCodeStatus;
+  readonly validFrom: string;
+  readonly validUntil: string;
+  readonly createdAt: string;
+  readonly lastUsedAt: string | null;
+  readonly useCount: number;
+}
+
+export interface CreateAccessCodeBody {
+  readonly unitId?: string | null;
+  readonly label: string;
+  readonly kind: AccessCodeKind;
+  readonly validFrom: string;
+  readonly validUntil: string;
+}
+
+export interface CreatedAccessCode extends AccessCodeView {
+  /** A senha de 6 dígitos — só vem nesta resposta, nunca mais. */
+  readonly code: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: unknown;
@@ -426,5 +457,86 @@ export async function openGate(
       );
     }
     return responseBody as GateOpenResult;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Códigos de acesso da casa de temporada (GET/POST/DELETE
+// /mobile/access-codes). Papéis: resident_owner, org_admin, syndic.
+// A senha gerada só vem na resposta do POST — nunca é guardada
+// localmente, vive só no estado do ecrã até o utilizador sair.
+// ---------------------------------------------------------------------------
+
+/**
+ * GET /mobile/access-codes. Lista os códigos do condomínio/unidade.
+ * Com 401/403 (papel sem acesso), o chamador esconde a secção.
+ */
+export async function listAccessCodes(
+  token: string,
+): Promise<readonly AccessCodeView[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/mobile/access-codes`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Códigos de acesso indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    return (body as { codes: readonly AccessCodeView[] }).codes;
+  });
+}
+
+/** POST /mobile/access-codes. Cria um código e devolve a senha uma vez. */
+export async function createAccessCode(
+  token: string,
+  body: CreateAccessCodeBody,
+): Promise<CreatedAccessCode> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/mobile/access-codes`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const responseBody = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        responseBody,
+        `Criação do código falhou (HTTP ${res.status}).`,
+      );
+    }
+    return responseBody as CreatedAccessCode;
+  });
+}
+
+/** DELETE /mobile/access-codes/:codeId. Revoga um código. */
+export async function revokeAccessCode(
+  token: string,
+  codeId: string,
+): Promise<{ revoked: boolean }> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(
+      `${API_BASE_URL}/mobile/access-codes/${encodeURIComponent(codeId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Revogação do código falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as { revoked: boolean };
   });
 }

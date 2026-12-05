@@ -929,6 +929,8 @@ button.owner-stat:hover {
 .owner-field input[type="text"],
 .owner-field input[type="number"],
 .owner-field input[type="url"],
+.owner-field input[type="date"],
+.owner-field input[type="datetime-local"],
 .owner-field select,
 .owner-field textarea {
   background: var(--owner-bg-2);
@@ -1023,6 +1025,74 @@ button.owner-stat:hover {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* ---------- Link do QR e códigos de acesso ---------- */
+.owner-link-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--owner-ink);
+  margin-bottom: 10px;
+}
+
+.owner-link-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--owner-bg-2);
+  border: 1px solid var(--owner-line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.owner-link-box code {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  color: #9dc2ff;
+}
+
+.owner-hint {
+  font-size: 13px;
+  color: var(--owner-ink-3);
+  font-weight: 600;
+  margin: 12px 0 0;
+}
+
+.owner-code-reveal {
+  background: linear-gradient(180deg, rgba(45, 212, 191, 0.12), rgba(47, 123, 255, 0.08));
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  border-radius: var(--owner-radius);
+  padding: 20px 22px;
+  margin-bottom: 16px;
+}
+
+.owner-code-reveal b {
+  font-size: 15.5px;
+}
+
+.owner-code-reveal p {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  color: var(--owner-ink-2);
+}
+
+.owner-code-digits {
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: 0.35em;
+  color: var(--owner-teal);
+  margin: 14px 0;
+}
+
+.owner-code-reveal-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 /* ---------- Alertas ---------- */

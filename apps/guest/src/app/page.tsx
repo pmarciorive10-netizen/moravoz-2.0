@@ -10,6 +10,8 @@ import {
   createVisitRequest,
   getInvitation,
   getUnitResidents,
+  openWithAccessCode,
+  type AccessCodeOpenResult,
   type CallCreated,
   type InvitationView,
   type UnitResident,
@@ -30,7 +32,7 @@ import {
  */
 const VISITOR_DISPLAY_NAME = 'Visitante';
 
-type Stage = 'code' | 'loading' | 'residents' | 'calling';
+type Stage = 'code' | 'loading' | 'residents' | 'calling' | 'access-code';
 
 type CallStage = 'idle' | 'ringing' | 'in-call' | 'ended';
 
@@ -116,6 +118,12 @@ function GuestPageInner() {
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Casa de temporada: a senha da estadia vive só no estado do
+  // formulário durante a submissão; nunca é guardada noutro lugar.
+  const [accessCode, setAccessCode] = useState('');
+  const [accessCodeOutcome, setAccessCodeOutcome] =
+    useState<AccessCodeOpenResult | null>(null);
 
   // Chamada ao vivo com o morador (WebRTC direto, sinalização via backend).
   const [callStage, setCallStage] = useState<CallStage>('idle');
@@ -335,9 +343,19 @@ function GuestPageInner() {
     setStage('loading');
     try {
       const view = await getInvitation(trimmed);
-      const unitResidents = await getUnitResidents(trimmed);
       setInvitation(view);
       setToken(trimmed);
+      if (view.organizationType === 'seasonal_house') {
+        // Casa de temporada: não há chamada nem lista de moradores —
+        // o hóspede abre a porta com a senha da estadia.
+        setResidents([]);
+        setSelectedResidentId(null);
+        setAccessCode('');
+        setAccessCodeOutcome(null);
+        setStage('access-code');
+        return;
+      }
+      const unitResidents = await getUnitResidents(trimmed);
       setResidents(unitResidents);
       // Com um só morador, já fica selecionado: é só confirmar.
       const onlyResident =
@@ -349,6 +367,8 @@ function GuestPageInner() {
       setToken(null);
       setResidents([]);
       setSelectedResidentId(null);
+      setAccessCode('');
+      setAccessCodeOutcome(null);
       if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
       } else if (err instanceof ApiError && err.status === 429) {
@@ -375,6 +395,50 @@ function GuestPageInner() {
   async function submitCode(event: FormEvent) {
     event.preventDefault();
     await validateToken(code);
+  }
+
+  /**
+   * Casa de temporada: abre a porta com a senha da estadia. A senha
+   * vive só no estado do formulário e é limpa logo após a submissão.
+   */
+  async function submitAccessCode(event: FormEvent) {
+    event.preventDefault();
+    if (!token) {
+      setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+      setStage('code');
+      return;
+    }
+    const pin = accessCode.trim();
+    if (!/^\d{6}$/.test(pin)) {
+      setError('Digite a senha da estadia (6 dígitos).');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await openWithAccessCode(token, pin);
+      setAccessCodeOutcome(result);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setError('Código inválido ou expirado.');
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError('Demasiadas tentativas. Tenta novamente mais tarde.');
+      } else {
+        setError(
+          'Não foi possível abrir a porta. Verifique a ligação e tente de novo.',
+        );
+      }
+    } finally {
+      setAccessCode('');
+      setLoading(false);
+    }
+  }
+
+  /** Voltar ao formulário da senha (depois de abrir a porta). */
+  function resetAccessCode() {
+    setAccessCode('');
+    setAccessCodeOutcome(null);
+    setError(null);
   }
 
   /**
@@ -413,13 +477,21 @@ function GuestPageInner() {
     residents.find((resident) => resident.userId === selectedResidentId) ??
     null;
 
+  const isSeasonalHouse =
+    invitation?.organizationType === 'seasonal_house';
+
   return (
     <div className="container">
       <div className="card">
-        <h1>Acesso de visitante</h1>
+        <h1>
+          {isSeasonalHouse && invitation
+            ? invitation.organizationName
+            : 'Acesso de visitante'}
+        </h1>
         <p className="subtitle">
-          Você foi convidado para um condomínio MoraVoz. Confirme o convite,
-          escolha o morador e ligue.
+          {isSeasonalHouse
+            ? 'Casa de temporada MoraVoz. Digite a senha da estadia para abrir a porta.'
+            : 'Você foi convidado para um condomínio MoraVoz. Confirme o convite, escolha o morador e ligue.'}
         </p>
 
         {stage === 'loading' ? <p>Verificando o convite…</p> : null}
@@ -448,6 +520,80 @@ function GuestPageInner() {
               Verificar convite
             </button>
           </form>
+        ) : null}
+
+        {stage === 'access-code' && invitation ? (
+          <>
+            <div className="alert alert-info" role="status">
+              Você chegou à {invitation.organizationName}.
+            </div>
+            <ul className="session-list">
+              <li>
+                <span className="label">Casa</span>
+                <span className="value">{invitation.organizationName}</span>
+              </li>
+              <li>
+                <span className="label">Convite válido até</span>
+                <span className="value">
+                  {formatDateTime(invitation.expiresAt)}
+                </span>
+              </li>
+            </ul>
+            {accessCodeOutcome ? (
+              <>
+                <div className="alert alert-success" role="status">
+                  Código aceite.
+                </div>
+                {accessCodeOutcome.result === 'device_offline' ||
+                accessCodeOutcome.status === 'device_offline' ? (
+                  <p>
+                    Comando registado, mas nenhum módulo ligado — a porta
+                    não abriu.
+                  </p>
+                ) : (
+                  <p>A porta está a abrir.</p>
+                )}
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={resetAccessCode}
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              </>
+            ) : (
+              <form onSubmit={submitAccessCode}>
+                <div className="field">
+                  <label htmlFor="senha-estadia">Senha da estadia</label>
+                  <input
+                    id="senha-estadia"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoComplete="one-time-code"
+                    placeholder="6 dígitos"
+                    value={accessCode}
+                    onChange={(event) =>
+                      setAccessCode(
+                        event.target.value.replace(/\D/g, '').slice(0, 6),
+                      )
+                    }
+                    disabled={loading}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={loading || accessCode.length !== 6}
+                >
+                  Abrir a porta
+                </button>
+              </form>
+            )}
+          </>
         ) : null}
 
         {stage === 'residents' && invitation ? (

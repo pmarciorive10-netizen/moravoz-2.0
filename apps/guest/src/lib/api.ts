@@ -10,10 +10,17 @@ export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
 ).replace(/\/$/, '');
 
+/** Tipo de imóvel do convite (GET /guest/invitations/:token). */
+export type OrganizationType =
+  | 'condominium'
+  | 'residence'
+  | 'seasonal_house';
+
 /** Visão pública de um convite válido (GET /guest/invitations/:token). */
 export interface InvitationView {
   readonly organizationName: string;
   readonly organizationSlug: string;
+  readonly organizationType: OrganizationType;
   readonly unitCode: string;
   readonly unitBlock: string | null;
   readonly status: 'approved';
@@ -35,6 +42,19 @@ export interface VisitRequestCreated {
   readonly organizationName: string;
   readonly unitCode: string;
   readonly createdAt: string;
+}
+
+/** Resultado de POST /guest/access-code/open: mesma forma de POST /gate/open, mais `opened`. */
+export interface AccessCodeOpenResult {
+  readonly commandId: string;
+  readonly gateDeviceId: string;
+  readonly deviceCode: string;
+  readonly status: 'device_offline' | 'dispatched';
+  readonly result: 'device_offline' | 'dispatched';
+  readonly resultCode: 'device_offline_no_mqtt' | null;
+  readonly callSessionId: string | null;
+  readonly message: string;
+  readonly opened: boolean;
 }
 
 /** Chamada criada (POST /guest/calls). */
@@ -99,6 +119,32 @@ export async function getUnitResidents(
     );
   }
   return (body as { residents: readonly UnitResident[] }).residents;
+}
+
+/**
+ * POST /guest/access-code/open. Abre a porta de uma casa de temporada
+ * com a senha da estadia. Senha errada/expirada/revogada responde 401;
+ * demasiadas tentativas respondem 429. Sem módulo ligado, o resultado
+ * é `device_offline` — o comando fica registado, mas a porta não abre.
+ */
+export async function openWithAccessCode(
+  invitationToken: string,
+  code: string,
+): Promise<AccessCodeOpenResult> {
+  const res = await fetch(`${API_BASE_URL}/guest/access-code/open`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ invitationToken, code }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Abertura com a senha falhou (HTTP ${res.status}).`,
+    );
+  }
+  return body as AccessCodeOpenResult;
 }
 
 /** POST /guest/calls. Cria uma chamada em ringing a partir de um convite válido. */

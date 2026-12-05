@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -9,6 +9,7 @@ import { AuthSessionService } from '../auth/auth-session.service';
 import type { VerifiedOwnerSession } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
+import { hashInvitationToken } from '../guest/guest-token';
 import {
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
@@ -29,9 +30,13 @@ import {
   type OrganizationType,
   type OrganizationView,
   type Plan,
+  type SeasonalInvitation,
   type UpdateGateDeviceInput,
   type UpdateOrganizationInput,
 } from './admin.types';
+
+/** Validade do convite fixo da casa de temporada (5 anos). */
+const SEASONAL_INVITATION_VALIDITY_MS = 5 * 365 * 24 * 60 * 60 * 1000;
 
 /**
  * Um módulo é considerado online quando está `active` e foi visto nos
@@ -99,7 +104,7 @@ interface AuditLogRow {
 interface AuditInsert {
   readonly category: AuditCategory;
   readonly action: string;
-  readonly entityType: 'organization' | 'gate_device';
+  readonly entityType: 'organization' | 'gate_device' | 'access_code';
   readonly entityId: string | null;
   readonly entityName: string;
   readonly details: string | null;
@@ -279,7 +284,7 @@ export class AdminService {
   async createOrganization(
     rawToken: string,
     body: unknown,
-  ): Promise<OrganizationView> {
+  ): Promise<OrganizationView & { seasonalInvitation: SeasonalInvitation | null }> {
     return this.withOwner(rawToken, async (executor, session) => {
       // O corpo só é validado DEPOIS da sessão do dono (401 primeiro).
       const input = validateCreateOrganizationInput(body);
@@ -328,7 +333,69 @@ export class AdminService {
         entityName: inserted.name,
         details: this.describeCreatedOrganization(input),
       });
-      return this.readOrganizationById(executor, inserted.id);
+      // Casa de temporada: cria a unidade única e o convite FIXO de
+      // longa validade (o QR impresso no portão) na mesma transação.
+      // Nos outros tipos, não há convite fixo.
+      let seasonalInvitation: SeasonalInvitation | null = null;
+      if (input.type === 'seasonal_house') {
+        const unitId = await this.ensureSingleSeasonalUnit(
+          executor,
+          inserted.id,
+        );
+        const membershipId = await this.ensureOwnerMembership(
+          executor,
+          inserted.id,
+          session.userId,
+        );
+        seasonalInvitation = await this.issueFixedSeasonalInvitation(
+          executor,
+          inserted.id,
+          unitId,
+          session.userId,
+          membershipId,
+        );
+      }
+      const view = await this.readOrganizationById(executor, inserted.id);
+      return { ...view, seasonalInvitation };
+    });
+  }
+
+  /**
+   * Cria (ou renova) o convite fixo da unidade única de uma casa de
+   * temporada. Renovar revoga o convite fixo anterior e emite outro
+   * token — o QR antigo deixa de funcionar. O token em claro só é
+   * devolvido aqui, uma vez; o dono tem de o usar para gerar o QR.
+   */
+  async createSeasonalInvitation(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<SeasonalInvitation> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      if (org.type !== 'seasonal_house') {
+        throw new BadRequestException(
+          'Só casas de temporada têm convite fixo.',
+        );
+      }
+      const unitId = await this.ensureSingleSeasonalUnit(
+        executor,
+        organizationId,
+      );
+      const membershipId = await this.ensureOwnerMembership(
+        executor,
+        organizationId,
+        session.userId,
+      );
+      return this.issueFixedSeasonalInvitation(
+        executor,
+        organizationId,
+        unitId,
+        session.userId,
+        membershipId,
+      );
     });
   }
 
@@ -796,20 +863,21 @@ export class AdminService {
 
   /**
    * O imóvel tem de existir e não estar arquivado para gerir módulos
-   * ou ser editado. Devolve id/nome/slug para as mensagens de auditoria.
+   * ou ser editado. Devolve id/nome/slug/tipo para as mensagens de auditoria.
    */
   private async requireActiveOrganization(
     executor: QueryExecutor,
     organizationId: string,
-  ): Promise<{ id: string; name: string; slug: string }> {
+  ): Promise<{ id: string; name: string; slug: string; type: OrganizationType }> {
     const result = await executor.query<{
       id: string;
       name: string;
       slug: string;
+      organization_type: string;
       status: string;
     }>(
       `-- admin:require-active-organization
-       SELECT id, name, slug, status
+       SELECT id, name, slug, organization_type, status
          FROM moravoz_core.organizations
         WHERE id = $1`,
       [organizationId],
@@ -818,7 +886,173 @@ export class AdminService {
     if (!row || row.status === 'archived') {
       throw new NotFoundException('Imóvel não encontrado.');
     }
-    return { id: row.id, name: row.name, slug: row.slug };
+    return {
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      type: row.organization_type as OrganizationType,
+    };
+  }
+
+  /**
+   * Unidade única da casa de temporada (code `UNICA`, tipo `house`).
+   * Cria-a quando o imóvel ainda não tem nenhuma; com mais de uma
+   * unidade ativa, o convite fixo não sabe a qual pertence e recusa.
+   */
+  private async ensureSingleSeasonalUnit(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<string> {
+    const existing = await executor.query<{ id: string }>(
+      `-- admin:list-org-units
+       SELECT id
+         FROM moravoz_core.units
+        WHERE tenant_id = $1 AND status = 'active'
+        ORDER BY created_at ASC, id ASC`,
+      [organizationId],
+    );
+    if (existing.rows.length === 1) {
+      return (existing.rows[0] as { id: string }).id;
+    }
+    if (existing.rows.length > 1) {
+      throw new ConflictException(
+        'A casa de temporada tem mais de uma unidade: o convite fixo exige unidade única.',
+      );
+    }
+    const created = await executor.query<{ id: string }>(
+      `-- admin:insert-seasonal-unit
+       INSERT INTO moravoz_core.units (tenant_id, code, unit_type, status)
+       VALUES ($1, 'UNICA', 'house', 'active')
+       RETURNING id`,
+      [organizationId],
+    );
+    const row = created.rows[0] as { id: string } | undefined;
+    if (!row) {
+      throw new ConflictException(
+        'Não foi possível criar a unidade da casa de temporada.',
+      );
+    }
+    return row.id;
+  }
+
+  /**
+   * Vínculo `org_admin` do dono no imóvel (sem unidade). O trigger de
+   * `unit_invitations` (0002) exige que o emissor do convite tenha um
+   * vínculo ativo com papel `org_admin`, `syndic` ou `resident_owner`
+   * — e o dono, por desenho, não tem vínculo nenhum. Para a casa de
+   * temporada, o dono É o administrador do imóvel, por isso o vínculo
+   * é criado aqui (uma única vez por imóvel) e serve só como emissor
+   * do convite fixo: não conta como morador (o papel não é de
+   * moradia), não tem unidade (não aparece na lista de moradores da
+   * unidade) e não dá ao dono acesso de tenant (o token do dono
+   * continua a ser `global_admin`, sem tenant).
+   */
+  private async ensureOwnerMembership(
+    executor: QueryExecutor,
+    organizationId: string,
+    ownerUserId: string,
+  ): Promise<string> {
+    const found = await executor.query<{ id: string }>(
+      `-- admin:check-owner-membership
+       SELECT id
+         FROM moravoz_core.organization_memberships
+        WHERE tenant_id = $1
+          AND user_id = $2
+          AND role = 'org_admin'
+          AND unit_id IS NULL
+          AND status = 'active'`,
+      [organizationId, ownerUserId],
+    );
+    const existing = found.rows[0] as { id: string } | undefined;
+    if (existing) {
+      return existing.id;
+    }
+    const created = await executor.query<{ id: string }>(
+      `-- admin:insert-owner-membership
+       INSERT INTO moravoz_core.organization_memberships
+         (tenant_id, user_id, role, status)
+       VALUES ($1, $2, 'org_admin', 'active')
+       RETURNING id`,
+      [organizationId, ownerUserId],
+    );
+    const row = created.rows[0] as { id: string } | undefined;
+    if (!row) {
+      throw new ConflictException(
+        'Não foi possível criar o vínculo do proprietário neste imóvel.',
+      );
+    }
+    return row.id;
+  }
+
+  /**
+   * Emite o convite fixo da unidade única: revoga o anterior (se
+   * existir) e insere outro com token novo e validade de 5 anos. O
+   * convite é emitido para o próprio dono (e-mail e nome da conta),
+   * como `resident_owner` da unidade — o convite fixo representa a
+   * casa, não um morador convidado, e nunca é aceite (fica sempre
+   * `approved`). O token em claro só sai daqui, uma vez.
+   */
+  private async issueFixedSeasonalInvitation(
+    executor: QueryExecutor,
+    organizationId: string,
+    unitId: string,
+    ownerUserId: string,
+    membershipId: string,
+  ): Promise<SeasonalInvitation> {
+    const owner = await executor.query<{
+      full_name?: unknown;
+      email?: unknown;
+    }>(
+      `-- admin:owner-contact
+       SELECT full_name, email FROM moravoz_core.users WHERE id = $1`,
+      [ownerUserId],
+    );
+    const ownerRow = owner.rows[0];
+    const ownerEmail =
+      typeof ownerRow?.email === 'string' ? ownerRow.email : null;
+    const ownerName =
+      typeof ownerRow?.full_name === 'string' &&
+      ownerRow.full_name.trim().length > 0
+        ? ownerRow.full_name.trim()
+        : null;
+    if (!ownerEmail) {
+      throw new NotFoundException('Utilizador proprietário não encontrado.');
+    }
+    await executor.query(
+      `-- admin:revoke-fixed-invitation
+       UPDATE moravoz_core.unit_invitations
+          SET status = 'revoked',
+              revoked_by_user_id = $3,
+              revoked_by_membership_id = $4,
+              revoked_at = now()
+        WHERE tenant_id = $1
+          AND unit_id = $2
+          AND is_fixed_seasonal_invitation = TRUE
+          AND status = 'approved'`,
+      [organizationId, unitId, ownerUserId, membershipId],
+    );
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + SEASONAL_INVITATION_VALIDITY_MS);
+    await executor.query(
+      `-- admin:insert-fixed-invitation
+       INSERT INTO moravoz_core.unit_invitations
+         (tenant_id, unit_id, invited_email, invited_full_name,
+          target_role, status, activation_token_hash,
+          invited_by_user_id, invited_by_membership_id,
+          expires_at, is_fixed_seasonal_invitation)
+       VALUES ($1, $2, $3, $4, 'resident_owner', 'approved', $5, $6, $7, $8, TRUE)`,
+      [
+        organizationId,
+        unitId,
+        ownerEmail,
+        ownerName,
+        hashInvitationToken(token),
+        ownerUserId,
+        membershipId,
+        expiresAt.toISOString(),
+      ],
+    );
+    return { token, url: `/?convite=${token}` };
   }
 
   private async readGateDeviceById(

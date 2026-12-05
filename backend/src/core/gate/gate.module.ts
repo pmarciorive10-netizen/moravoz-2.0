@@ -17,6 +17,10 @@ import { GateService } from './gate.service';
  * registados como `device_offline` e nenhum portão abre. Quando houver
  * um broker configurado, é aqui que entra o publicador MQTT real (ver
  * `gate-command-publisher.ts`).
+ *
+ * Exporta o `GateService` para o módulo de senhas de acesso
+ * (`AccessCodeModule`), que despacha a abertura por senha pelo mesmo
+ * caminho de `POST /gate/open`.
  */
 @Module({
   imports: [AuthModule],
@@ -29,5 +33,6 @@ import { GateService } from './gate.service';
       useExisting: DisabledGateCommandPublisher,
     },
   ],
+  exports: [GateService],
 })
 export class GateModule {}

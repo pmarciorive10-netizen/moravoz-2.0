@@ -171,7 +171,7 @@ export interface AdminAuditLogEntry {
   readonly id: string;
   readonly category: AuditCategory;
   readonly action: string;
-  readonly entityType: 'organization' | 'gate_device';
+  readonly entityType: 'organization' | 'gate_device' | 'access_code';
   readonly entityId: string | null;
   readonly entityName: string;
   readonly details: string | null;
@@ -179,6 +179,18 @@ export interface AdminAuditLogEntry {
   readonly actorName: string;
   readonly actorRole: string;
   readonly createdAt: string;
+}
+
+/**
+ * Convite fixo da casa de temporada (o que a criação do imóvel e a
+ * regeneração devolvem): o token em claro UMA ÚNICA VEZ e o URL da
+ * página do hóspede (`/?convite=<token>` como path — o frontend
+ * prefixa a origem da página do visitante). O token nunca é guardado
+ * — só o hash SHA-256 fica em `unit_invitations`.
+ */
+export interface SeasonalInvitation {
+  readonly token: string;
+  readonly url: string;
 }
 
 export interface AdminSummary {

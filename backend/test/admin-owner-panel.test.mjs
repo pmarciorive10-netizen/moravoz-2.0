@@ -165,6 +165,20 @@ function createFakeGlobalAdminPool(users, store) {
             rowCount: user ? 1 : 0,
           };
         }
+        // Contacto do dono (e-mail + nome) para o convite fixo da casa
+        // de temporada. Vem ANTES do ramo genérico de users: a consulta
+        // também contém `FROM moravoz_core.users`.
+        if (text.includes('admin:owner-contact')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          if (!user) {
+            return { rows: [], rowCount: 0 };
+          }
+          return {
+            rows: [{ full_name: user.full_name, email: user.email }],
+            rowCount: 1,
+          };
+        }
         // Validação da conta do dono (is_global_admin + active).
         if (text.includes('FROM moravoz_core.users')) {
           const [userId] = params;
@@ -297,10 +311,117 @@ function createFakeGlobalAdminPool(users, store) {
           }
           return {
             rows: [
-              { id: org.id, name: org.name, slug: org.slug, status: org.status },
+              {
+                id: org.id,
+                name: org.name,
+                slug: org.slug,
+                organization_type: org.organization_type,
+                status: org.status,
+              },
             ],
             rowCount: 1,
           };
+        }
+        // Convite fixo da casa de temporada (unidade única + vínculo
+        // org_admin do dono + convite aprovado de 5 anos).
+        if (text.includes('admin:list-org-units')) {
+          const [tenantId] = params;
+          const rows = store.units
+            .filter((u) => u.tenant_id === tenantId && u.status === 'active')
+            .map((u) => ({ id: u.id }));
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:insert-seasonal-unit')) {
+          const [tenantId] = params;
+          const stamp = nowIso();
+          const unit = {
+            id: nextId(),
+            tenant_id: tenantId,
+            code: 'UNICA',
+            block_label: null,
+            floor_label: null,
+            unit_type: 'house',
+            status: 'active',
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          store.units.push(unit);
+          return { rows: [{ id: unit.id }], rowCount: 1 };
+        }
+        if (text.includes('admin:check-owner-membership')) {
+          const [tenantId, userId] = params;
+          const found = store.memberships.find(
+            (m) =>
+              m.tenant_id === tenantId &&
+              m.user_id === userId &&
+              m.role === 'org_admin' &&
+              m.unit_id === null &&
+              m.status === 'active',
+          );
+          return {
+            rows: found ? [{ id: found.id }] : [],
+            rowCount: found ? 1 : 0,
+          };
+        }
+        if (text.includes('admin:insert-owner-membership')) {
+          const [tenantId, userId] = params;
+          const membership = {
+            id: nextId(),
+            tenant_id: tenantId,
+            user_id: userId,
+            unit_id: null,
+            role: 'org_admin',
+            status: 'active',
+            created_at: nowIso(),
+            updated_at: nowIso(),
+          };
+          store.memberships.push(membership);
+          return { rows: [{ id: membership.id }], rowCount: 1 };
+        }
+        if (text.includes('admin:revoke-fixed-invitation')) {
+          const [tenantId, unitId, userId, membershipId] = params;
+          for (const invitation of store.invitations) {
+            if (
+              invitation.tenant_id === tenantId &&
+              invitation.unit_id === unitId &&
+              invitation.is_fixed_seasonal_invitation === true &&
+              invitation.status === 'approved'
+            ) {
+              invitation.status = 'revoked';
+              invitation.revoked_by_user_id = userId;
+              invitation.revoked_by_membership_id = membershipId;
+              invitation.revoked_at = nowIso();
+            }
+          }
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes('admin:insert-fixed-invitation')) {
+          const [
+            tenant_id,
+            unit_id,
+            invited_email,
+            invited_full_name,
+            activation_token_hash,
+            invited_by_user_id,
+            invited_by_membership_id,
+            expires_at,
+          ] = params;
+          store.invitations.push({
+            id: nextId(),
+            tenant_id,
+            unit_id,
+            invited_email,
+            invited_full_name,
+            target_role: 'resident_owner',
+            status: 'approved',
+            activation_token_hash,
+            invited_by_user_id,
+            invited_by_membership_id,
+            expires_at,
+            is_fixed_seasonal_invitation: true,
+            created_at: nowIso(),
+          });
+          return { rows: [], rowCount: 1 };
         }
 
         if (text.includes('admin:list-gate-devices')) {
@@ -534,6 +655,7 @@ function emptyStore() {
     audit: [],
     units: [],
     memberships: [],
+    invitations: [],
   };
 }
 
@@ -679,7 +801,8 @@ test('3. Tipos de imóvel: residência e casa de temporada, filtro por tipo', as
   const { tokenService, adminService } = await makeAdminStack(users, store);
   const token = ownerToken(tokenService);
 
-  await adminService.createOrganization(token, CONDO_BODY);
+  const condo = await adminService.createOrganization(token, CONDO_BODY);
+  assert.equal(condo.seasonalInvitation, null);
   const house = await adminService.createOrganization(token, {
     name: 'Casa da Família Duarte',
     type: 'residence',
@@ -697,6 +820,19 @@ test('3. Tipos de imóvel: residência e casa de temporada, filtro por tipo', as
     declaredUnitCount: 1,
   });
   assert.equal(seasonal.type, 'seasonal_house');
+  // A casa de temporada nasce com a unidade única e o convite fixo.
+  assert.equal(seasonal.unitCount, 1);
+  assert.ok(seasonal.seasonalInvitation);
+  assert.match(seasonal.seasonalInvitation.token, /^[A-Za-z0-9_-]{16,128}$/);
+  assert.equal(
+    seasonal.seasonalInvitation.url,
+    `/?convite=${seasonal.seasonalInvitation.token}`,
+  );
+  const fixed = store.invitations.find(
+    (i) => i.tenant_id === seasonal.id && i.is_fixed_seasonal_invitation === true,
+  );
+  assert.ok(fixed);
+  assert.equal(fixed.status, 'approved');
 
   const all = await adminService.listOrganizations(token);
   assert.equal(all.length, 3);

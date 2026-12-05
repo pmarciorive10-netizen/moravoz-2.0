@@ -4,23 +4,39 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  ACCESS_CODE_KIND_LABELS,
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
+  accessCodeStatusLabel,
+  createAccessCode,
   createGateDevice,
   deleteGateDevice,
   deleteOrganization,
+  generateSeasonalInvitation,
   getOrganization,
+  listAccessCodes,
   listGateDevices,
+  revokeAccessCode,
+  seasonalInvitationLink,
   updateGateDevice,
   updateOrganization,
+  type AccessCodeKind,
+  type AccessCodeView,
   type ActivationType,
+  type CreatedAccessCode,
   type GateDevice,
   type Organization,
   type Plan,
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
-import { apiErrorMessage } from '@/components/owner/owner-helpers';
+import { apiErrorMessage, formatDateTime } from '@/components/owner/owner-helpers';
+
+/** Valor `YYYY-MM-DDTHH:mm` para um input datetime-local. */
+function toDatetimeLocalValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 const TYPE_LIST_HREF: Record<Organization['type'], string> = {
   condominium: '/painel/proprietario/condominios',
@@ -71,6 +87,29 @@ export default function ImovelDetailPage() {
   const [savingDevice, setSavingDevice] = useState(false);
   const [deviceBusyId, setDeviceBusyId] = useState<string | null>(null);
 
+  // Códigos de acesso (casa de temporada e outros imóveis).
+  const [codes, setCodes] = useState<readonly AccessCodeView[]>([]);
+  const [codesError, setCodesError] = useState<string | null>(null);
+  const [codeLabel, setCodeLabel] = useState('');
+  const [codeKind, setCodeKind] = useState<AccessCodeKind>('guest');
+  const [codeValidFrom, setCodeValidFrom] = useState(() =>
+    toDatetimeLocalValue(new Date()),
+  );
+  const [codeValidUntil, setCodeValidUntil] = useState(() =>
+    toDatetimeLocalValue(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+  );
+  const [savingCode, setSavingCode] = useState(false);
+  const [codeBusyId, setCodeBusyId] = useState<string | null>(null);
+  // Senha gerada, em claro SÓ aqui e SÓ nesta sessão — o backend não
+  // a devolve de novo; sai da memória ao criar outro código ou sair.
+  const [revealedCode, setRevealedCode] = useState<CreatedAccessCode | null>(null);
+
+  // Link/QR da casa de temporada: o token só existe em claro na
+  // criação do imóvel ou ao gerar um novo link, por isso o detalhe
+  // nunca recupera o link antigo — guarda-se só em memória.
+  const [seasonalLink, setSeasonalLink] = useState<string | null>(null);
+  const [generatingLink, setGeneratingLink] = useState(false);
+
   const load = useCallback(async () => {
     const token = readToken();
     if (!token || !id) return;
@@ -91,6 +130,15 @@ export default function ImovelDetailPage() {
       setEditLogoUrl(orgResult.logoUrl ?? '');
       setEditPhotoUrl(orgResult.entrancePhotoUrl ?? '');
       setError(null);
+      // Os códigos carregam à parte: se o backend ainda não tiver a
+      // rota, o resto do detalhe continua a funcionar.
+      try {
+        setCodes(await listAccessCodes(token, id));
+        setCodesError(null);
+      } catch (err: unknown) {
+        setCodes([]);
+        setCodesError(apiErrorMessage(err, 'Não foi possível carregar os códigos de acesso.'));
+      }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível carregar o imóvel.'));
     } finally {
@@ -229,6 +277,100 @@ export default function ImovelDetailPage() {
     }
   }
 
+  async function copyText(text: string, okMessage: string) {
+    setError(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(okMessage);
+    } catch {
+      setError(
+        'Não foi possível copiar automaticamente — selecione o texto e copie manualmente.',
+      );
+    }
+  }
+
+  async function onGenerateSeasonalLink() {
+    const token = readToken();
+    if (!token || !org) return;
+    if (
+      seasonalLink &&
+      !window.confirm(
+        'Gerar um novo link? O link atual deixa de funcionar e tem de imprimir um QR novo.',
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setGeneratingLink(true);
+    try {
+      const invitation = await generateSeasonalInvitation(token, org.id);
+      setSeasonalLink(seasonalInvitationLink(invitation));
+      setNotice(
+        'Novo link gerado. O link anterior deixou de funcionar — atualize o QR impresso na entrada.',
+      );
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível gerar o link.'));
+    } finally {
+      setGeneratingLink(false);
+    }
+  }
+
+  async function onCreateCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token || !org) return;
+    setError(null);
+    setNotice(null);
+    setSavingCode(true);
+    try {
+      const created = await createAccessCode(token, org.id, {
+        unitId: null,
+        label: codeLabel.trim(),
+        kind: codeKind,
+        validFrom: new Date(codeValidFrom).toISOString(),
+        validUntil: new Date(codeValidUntil).toISOString(),
+      });
+      setCodes((current) => [created, ...current]);
+      setRevealedCode(created);
+      setCodeLabel('');
+      setCodeValidFrom(toDatetimeLocalValue(new Date()));
+      setCodeValidUntil(
+        toDatetimeLocalValue(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+      );
+      setNotice('Código de acesso criado.');
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível criar o código.'));
+    } finally {
+      setSavingCode(false);
+    }
+  }
+
+  async function onRevokeCode(code: AccessCodeView) {
+    const token = readToken();
+    if (!token || !org) return;
+    if (
+      !window.confirm(
+        `Revogar o código "${code.label}"? Depois disto a senha deixa de abrir o portão.`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setCodeBusyId(code.id);
+    try {
+      await revokeAccessCode(token, org.id, code.id);
+      setCodes((current) =>
+        current.map((c) => (c.id === code.id ? { ...c, status: 'revoked' } : c)),
+      );
+      setNotice(`Código "${code.label}" revogado.`);
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível revogar o código.'));
+    } finally {
+      setCodeBusyId(null);
+    }
+  }
+
   if (loading) {
     return <p>Carregando imóvel…</p>;
   }
@@ -324,6 +466,66 @@ export default function ImovelDetailPage() {
           <b>{org.status === 'active' ? 'Ativo' : org.status}</b>
         </div>
       </div>
+
+      {org.type === 'seasonal_house' ? (
+        <>
+          <div className="owner-section-head" style={{ marginTop: 28 }}>
+            <div>
+              <h2>Link e QR da casa de temporada</h2>
+              <p>
+                O hóspede lê o QR na entrada, digita a senha da estadia e o
+                portão abre — sem chamada para ninguém.
+              </p>
+            </div>
+          </div>
+          <div className="owner-panel">
+            {seasonalLink ? (
+              <>
+                <div className="owner-link-label">
+                  Link do QR — imprima-o no QR instalado na entrada
+                </div>
+                <div className="owner-link-box">
+                  <code>{seasonalLink}</code>
+                  <button
+                    type="button"
+                    className="owner-btn owner-btn-ghost"
+                    onClick={() => void copyText(seasonalLink, 'Link copiado.')}
+                  >
+                    Copiar link
+                  </button>
+                </div>
+                <p className="owner-hint">
+                  Gerar um novo link invalida este — o QR impresso deixa de
+                  funcionar até ser substituído.
+                </p>
+              </>
+            ) : (
+              <p className="owner-empty">
+                O link do QR só aparece no momento da criação do imóvel ou
+                ao gerar um novo link: por segurança, o token não fica
+                guardado e o detalhe não consegue recuperar o link antigo.
+              </p>
+            )}
+            <div
+              className="owner-form-actions"
+              style={{ justifyContent: 'flex-start', marginTop: 16 }}
+            >
+              <button
+                type="button"
+                className="owner-btn owner-btn-primary"
+                onClick={() => void onGenerateSeasonalLink()}
+                disabled={generatingLink}
+              >
+                {generatingLink
+                  ? 'Gerando…'
+                  : seasonalLink
+                    ? 'Gerar novo link'
+                    : 'Gerar link'}
+              </button>
+            </div>
+          </div>
+        </>
+      ) : null}
 
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
@@ -440,6 +642,177 @@ export default function ImovelDetailPage() {
             disabled={savingEdit}
           >
             {savingEdit ? 'Guardando…' : 'Guardar alterações'}
+          </button>
+        </div>
+      </form>
+
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>Códigos de acesso · {codes.length}</h2>
+          <p>
+            Senhas de 6 dígitos para abrir o portão sem chamada — hóspedes
+            e visitantes da estadia.
+          </p>
+        </div>
+      </div>
+      {codesError ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {codesError}
+        </div>
+      ) : null}
+      {revealedCode ? (
+        <div className="owner-code-reveal" role="status">
+          <div>
+            <b>Senha de “{revealedCode.label}” — guarde-a agora</b>
+            <p>
+              Esta senha só aparece uma vez. Depois de sair desta página já
+              não é possível vê-la: se a perder, revogue o código e crie
+              outro.
+            </p>
+          </div>
+          <div className="owner-code-digits">{revealedCode.code}</div>
+          <div className="owner-code-reveal-actions">
+            <button
+              type="button"
+              className="owner-btn owner-btn-ghost"
+              onClick={() => void copyText(revealedCode.code, 'Senha copiada.')}
+            >
+              Copiar senha
+            </button>
+            <button
+              type="button"
+              className="owner-link-btn"
+              onClick={() => setRevealedCode(null)}
+            >
+              Esconder
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div className="owner-rows">
+        {codes.length === 0 ? (
+          <p className="owner-empty">
+            Ainda não há códigos de acesso neste imóvel.
+          </p>
+        ) : (
+          codes.map((code) => (
+            <div key={code.id} className="owner-device-row">
+              <div className="owner-device-ic" aria-hidden="true">
+                PIN
+              </div>
+              <div>
+                <div className="owner-d-name">{code.label}</div>
+                <div className="owner-d-meta">
+                  {ACCESS_CODE_KIND_LABELS[code.kind]}
+                  {code.unitCode ? ` · ${code.unitCode}` : ''}
+                  {` · válido de ${formatDateTime(code.validFrom)} até ${formatDateTime(code.validUntil)}`}
+                  {` · ${code.useCount} ${code.useCount === 1 ? 'uso' : 'usos'}`}
+                  {code.lastUsedAt
+                    ? ` · último uso ${formatDateTime(code.lastUsedAt)}`
+                    : ' · nunca usado'}
+                </div>
+              </div>
+              <div className="owner-d-right">
+                <span
+                  className={`owner-pill ${
+                    code.status === 'active'
+                      ? 'on'
+                      : code.status === 'revoked' || code.status === 'expired'
+                        ? 'off'
+                        : 'plain'
+                  }`}
+                >
+                  {accessCodeStatusLabel(code.status)}
+                </span>
+                {code.status === 'active' ? (
+                  <button
+                    type="button"
+                    className="owner-btn owner-btn-danger"
+                    onClick={() => void onRevokeCode(code)}
+                    disabled={codeBusyId === code.id}
+                  >
+                    Revogar
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="owner-section-head" style={{ marginTop: 20 }}>
+        <div>
+          <h2>Criar código de acesso</h2>
+          <p>
+            A senha de 6 dígitos é gerada pelo servidor e mostrada uma
+            única vez.
+          </p>
+        </div>
+      </div>
+      <form className="owner-form-card" onSubmit={onCreateCode}>
+        <div className="owner-form-grid">
+          <div className="owner-field full">
+            <label htmlFor="code-rotulo">Rótulo</label>
+            <input
+              id="code-rotulo"
+              type="text"
+              placeholder="Ex.: Estadia 12–19 dez · Família Silva"
+              value={codeLabel}
+              onChange={(event) => setCodeLabel(event.target.value)}
+              required
+              disabled={savingCode}
+            />
+          </div>
+          <div className="owner-field">
+            <label htmlFor="code-tipo">Tipo</label>
+            <select
+              id="code-tipo"
+              value={codeKind}
+              onChange={(event) =>
+                setCodeKind(event.target.value as AccessCodeKind)
+              }
+              disabled={savingCode}
+            >
+              <option value="guest">Hóspede</option>
+              <option value="visitor">Visitante</option>
+            </select>
+          </div>
+          <div className="owner-field">
+            <label htmlFor="code-de">Válido de</label>
+            <input
+              id="code-de"
+              type="datetime-local"
+              value={codeValidFrom}
+              onChange={(event) => setCodeValidFrom(event.target.value)}
+              required
+              disabled={savingCode}
+            />
+          </div>
+          <div className="owner-field">
+            <label htmlFor="code-ate">Válido até</label>
+            <input
+              id="code-ate"
+              type="datetime-local"
+              value={codeValidUntil}
+              onChange={(event) => setCodeValidUntil(event.target.value)}
+              required
+              disabled={savingCode}
+            />
+          </div>
+          <div className="owner-field full">
+            <p className="owner-hint">
+              O código vale para o imóvel todo — a escolha de unidade
+              ainda não existe no painel.
+            </p>
+          </div>
+        </div>
+        <div className="owner-form-actions">
+          <button
+            type="submit"
+            className="owner-btn owner-btn-primary"
+            disabled={savingCode}
+          >
+            {savingCode ? 'Criando…' : 'Criar código'}
           </button>
         </div>
       </form>

@@ -19,6 +19,7 @@ import type {
   AdminSummary,
   GateDeviceView,
   OrganizationView,
+  SeasonalInvitation,
 } from './admin.types';
 
 /**
@@ -37,6 +38,9 @@ import type {
  * - `GET /admin/organizations/:id`
  * - `PATCH /admin/organizations/:id`
  * - `DELETE /admin/organizations/:id` — arquiva (não apaga; ver 0010)
+ * - `POST /admin/organizations/:id/seasonal-invitation` (201) — cria
+ *   ou renova o convite fixo da unidade única de uma casa de
+ *   temporada; devolve o token em claro uma vez
  * - `GET /admin/organizations/:id/devices`
  * - `POST /admin/organizations/:id/devices` (201)
  * - `PATCH /admin/organizations/:id/devices/:deviceId`
@@ -68,8 +72,20 @@ export class AdminController {
   async createOrganization(
     @Req() request: AuthenticatedRequest,
     @Body() body: unknown,
-  ): Promise<OrganizationView> {
+  ): Promise<OrganizationView & { seasonalInvitation: SeasonalInvitation | null }> {
     return this.adminService.createOrganization(requireToken(request), body);
+  }
+
+  @Post('organizations/:id/seasonal-invitation')
+  @HttpCode(201)
+  async createSeasonalInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<SeasonalInvitation> {
+    return this.adminService.createSeasonalInvitation(
+      requireToken(request),
+      id,
+    );
   }
 
   @Get('organizations/:id')

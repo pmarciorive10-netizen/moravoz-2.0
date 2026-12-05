@@ -7,6 +7,7 @@ import { AuthSessionService } from '../auth/auth-session.service';
 import type { VerifiedAuthSession } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
+import type { OrganizationType } from '../admin/admin.types';
 import {
   hashInvitationToken,
   isInvitationUsable,
@@ -22,6 +23,12 @@ export const GENERIC_INVITATION_FAILURE_MESSAGE = 'Convite inválido ou expirado
 export interface InvitationPublicView {
   readonly organizationName: string;
   readonly organizationSlug: string;
+  /**
+   * Tipo do imóvel do convite. A página do visitante usa-o para
+   * decidir o fluxo: `seasonal_house` abre a página de senha da
+   * estadia; os outros tipos abrem a página de chamada ao morador.
+   */
+  readonly organizationType: OrganizationType;
   readonly unitCode: string;
   readonly unitBlock: string | null;
   readonly status: 'approved';
@@ -76,6 +83,7 @@ interface InvitationLookupRow {
   readonly expires_at: Date | string;
   readonly organization_name: string;
   readonly organization_slug: string;
+  readonly organization_type: string;
   readonly unit_code: string;
   readonly unit_block: string | null;
 }
@@ -88,6 +96,7 @@ const INVITATION_LOOKUP_SQL = `
          i.expires_at AS expires_at,
          o.name AS organization_name,
          o.slug AS organization_slug,
+         o.organization_type AS organization_type,
          u.code AS unit_code,
          u.block_label AS unit_block
     FROM moravoz_core.unit_invitations i
@@ -353,6 +362,7 @@ function toInvitationPublicView(row: InvitationLookupRow): InvitationPublicView 
   return {
     organizationName: row.organization_name,
     organizationSlug: row.organization_slug,
+    organizationType: row.organization_type as OrganizationType,
     unitCode: row.unit_code,
     unitBlock: row.unit_block,
     status: 'approved',

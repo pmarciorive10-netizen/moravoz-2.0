@@ -27,6 +27,17 @@ export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001'
 ).replace(/\/$/, '');
 
+/**
+ * Origem pública da página do visitante (QR / convite), em
+ * NEXT_PUBLIC_GUEST_URL (injetada no build no Render). Em teste é
+ * https://moravoz-guest.onrender.com; em produção tem de ser a
+ * origem do guest-prod, definida no dashboard do Render (o fallback
+ * aqui é o de teste).
+ */
+export const GUEST_BASE_URL = (
+  process.env.NEXT_PUBLIC_GUEST_URL ?? 'https://moravoz-guest.onrender.com'
+).replace(/\/$/, '');
+
 export type MembershipRole =
   | 'org_admin'
   | 'syndic'
@@ -370,6 +381,66 @@ export const ACTIVATION_TYPE_LABELS: Record<ActivationType, string> = {
   ppa_motor: 'Motor PPA',
 };
 
+/** Tipo do código de acesso (casa de temporada e outros imóveis). */
+export type AccessCodeKind = 'guest' | 'visitor';
+
+export const ACCESS_CODE_KIND_LABELS: Record<AccessCodeKind, string> = {
+  guest: 'Hóspede',
+  visitor: 'Visitante',
+};
+
+/** Rótulos conhecidos do estado do código; estados novos mostram-se tal como vêm. */
+export const ACCESS_CODE_STATUS_LABELS: Record<string, string> = {
+  active: 'Ativo',
+  revoked: 'Revogado',
+  expired: 'Expirado',
+};
+
+export function accessCodeStatusLabel(status: string): string {
+  return ACCESS_CODE_STATUS_LABELS[status] ?? status;
+}
+
+/** Convite fixo da casa de temporada (token em claro só na criação/geração). */
+export interface SeasonalInvitation {
+  readonly token: string;
+  /** Path `/?convite=<token>` — o frontend prefixa a origem do guest. */
+  readonly url: string;
+}
+
+/** Resposta de POST /admin/organizations: o imóvel + convite (só `seasonal_house`). */
+export type CreateOrganizationResult = Organization & {
+  readonly seasonalInvitation: SeasonalInvitation | null;
+};
+
+/** Código de acesso visto no painel (nunca traz a senha em claro). */
+export interface AccessCodeView {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
+  readonly label: string;
+  readonly kind: AccessCodeKind;
+  readonly status: string;
+  readonly validFrom: string;
+  readonly validUntil: string;
+  readonly createdAt: string;
+  readonly lastUsedAt: string | null;
+  readonly useCount: number;
+}
+
+/** Resposta de POST /admin/organizations/:id/access-codes: a senha vem SÓ aqui. */
+export interface CreatedAccessCode extends AccessCodeView {
+  readonly code: string;
+}
+
+export interface CreateAccessCodeBody {
+  readonly unitId?: string | null;
+  readonly label: string;
+  readonly kind: AccessCodeKind;
+  readonly validFrom: string;
+  readonly validUntil: string;
+}
+
 export interface Organization {
   readonly id: string;
   readonly name: string;
@@ -537,8 +608,13 @@ export async function listOrganizations(
 export async function createOrganization(
   token: string,
   body: CreateOrganizationBody,
-): Promise<Organization> {
-  return adminRequest<Organization>(token, '/admin/organizations', 'POST', body);
+): Promise<CreateOrganizationResult> {
+  return adminRequest<CreateOrganizationResult>(
+    token,
+    '/admin/organizations',
+    'POST',
+    body,
+  );
 }
 
 /** GET /admin/organizations/:id. */
@@ -650,4 +726,76 @@ export async function listAuditLog(
     'GET',
   );
   return body.events;
+}
+
+// ---------------------------------------------------------------------------
+// Códigos de acesso e convite da casa de temporada (`/admin/*`)
+// ---------------------------------------------------------------------------
+
+/** GET /admin/organizations/:id/access-codes. */
+export async function listAccessCodes(
+  token: string,
+  organizationId: string,
+): Promise<readonly AccessCodeView[]> {
+  const body = await adminRequest<{ codes: readonly AccessCodeView[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/access-codes`,
+    'GET',
+  );
+  return body.codes;
+}
+
+/**
+ * POST /admin/organizations/:id/access-codes. A senha de 6 dígitos
+ * vem SÓ nesta resposta — quem chama tem de a mostrar uma vez.
+ */
+export async function createAccessCode(
+  token: string,
+  organizationId: string,
+  body: CreateAccessCodeBody,
+): Promise<CreatedAccessCode> {
+  return adminRequest<CreatedAccessCode>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/access-codes`,
+    'POST',
+    body,
+  );
+}
+
+/** DELETE /admin/organizations/:id/access-codes/:codeId (revogação lógica). */
+export async function revokeAccessCode(
+  token: string,
+  organizationId: string,
+  codeId: string,
+): Promise<{ revoked: boolean }> {
+  return adminRequest<{ revoked: boolean }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/access-codes/${encodeURIComponent(codeId)}`,
+    'DELETE',
+  );
+}
+
+/**
+ * POST /admin/organizations/:id/seasonal-invitation. Cria/renova o
+ * convite fixo da unidade única da casa de temporada; o token em
+ * claro vem SÓ nesta resposta e o link antigo deixa de funcionar.
+ */
+export async function generateSeasonalInvitation(
+  token: string,
+  organizationId: string,
+): Promise<SeasonalInvitation> {
+  return adminRequest<SeasonalInvitation>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/seasonal-invitation`,
+    'POST',
+    {},
+  );
+}
+
+/** Link público completo do QR da casa de temporada. */
+export function seasonalInvitationLink(invitation: SeasonalInvitation): string {
+  const path = invitation.url.startsWith('/')
+    ? invitation.url
+    : `/${invitation.url}`;
+  return `${GUEST_BASE_URL}${path}`;
 }

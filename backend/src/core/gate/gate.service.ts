@@ -127,57 +127,112 @@ export class GateService {
           callSessionId,
         );
         const triggerSource = callSessionId ? 'call_session' : 'web_admin';
-        const qrCallPointId = device.qrCallPointId;
-        const commandId = randomUUID();
-        const publish = await this.gateCommandPublisher.publishGateCommand({
-          commandId,
+        return this.dispatchCommand(executor, {
           tenantId: session.tenantId,
-          deviceCode: device.row.device_code,
-          relayChannel: device.row.relay_channel,
-          pulseDurationMs: device.row.pulse_duration_ms,
-        });
-        // Sem broker, o resultado honesto é `device_offline`: o comando
-        // fica auditado, mas nada foi enviado ao dispositivo.
-        const result = publish.published ? 'dispatched' : 'device_offline';
-        const resultCode = publish.published
-          ? undefined
-          : 'device_offline_no_mqtt';
-        await executor.query(
-          `INSERT INTO moravoz_core.gate_access_logs
-             (tenant_id, command_id, event_stage, gate_device_id,
-              trigger_source, triggered_by_user_id, triggered_by_membership_id,
-              call_session_id, qr_call_point_id,
-              relay_channel, pulse_duration_ms, result, result_code)
-           VALUES ($1, $2, 'command_dispatch', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-          [
-            session.tenantId,
-            commandId,
-            device.row.id,
-            triggerSource,
-            session.userId,
-            membershipId,
-            callSessionId ?? null,
-            qrCallPointId,
-            device.row.relay_channel,
-            device.row.pulse_duration_ms,
-            result,
-            resultCode ?? null,
-          ],
-        );
-        return {
-          commandId,
-          gateDeviceId: device.row.id,
-          deviceCode: device.row.device_code,
-          status: result,
-          result,
-          resultCode: resultCode ?? null,
+          device: device.row,
+          triggerSource,
+          triggeredByUserId: session.userId,
+          triggeredByMembershipId: membershipId,
           callSessionId: callSessionId ?? null,
-          message: publish.published
-            ? 'Comando enviado ao dispositivo do portão.'
-            : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
-        };
+          qrCallPointId: device.qrCallPointId,
+        });
       },
     );
+  }
+
+  /**
+   * Despacha um comando de abertura por senha da casa de temporada
+   * (`POST /guest/access-code/open`, origem `guest_access_code`).
+   *
+   * É o MESMO caminho de `openGate` — primeiro dispositivo do
+   * condomínio, publicação pelo `GateCommandPublisher` e registo em
+   * `gate_access_logs` — mas sem sessão nem ator: o hóspede é anónimo
+   * e a senha já foi validada pelo chamador (`AccessCodeService`).
+   * Sem dispositivo configurado, responde 409 como `openGate`; sem
+   * hardware ligado, o resultado honesto é `device_offline`.
+   */
+  async dispatchGuestAccessCodeCommand(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<GateOpenResult> {
+    const device = await this.resolveFirstDevice(executor, tenantId);
+    return this.dispatchCommand(executor, {
+      tenantId,
+      device,
+      triggerSource: 'guest_access_code',
+      triggeredByUserId: null,
+      triggeredByMembershipId: null,
+      callSessionId: null,
+      qrCallPointId: null,
+    });
+  }
+
+  /**
+   * Publica o comando e regista o estágio `command_dispatch` na
+   * auditoria append-only. Partilhado por `openGate` e pela abertura
+   * por senha: a única diferença é a origem e o ator.
+   */
+  private async dispatchCommand(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      device: GateDeviceRow;
+      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code';
+      triggeredByUserId: string | null;
+      triggeredByMembershipId: string | null;
+      callSessionId: string | null;
+      qrCallPointId: string | null;
+    },
+  ): Promise<GateOpenResult> {
+    const commandId = randomUUID();
+    const publish = await this.gateCommandPublisher.publishGateCommand({
+      commandId,
+      tenantId: input.tenantId,
+      deviceCode: input.device.device_code,
+      relayChannel: input.device.relay_channel,
+      pulseDurationMs: input.device.pulse_duration_ms,
+    });
+    // Sem broker, o resultado honesto é `device_offline`: o comando
+    // fica auditado, mas nada foi enviado ao dispositivo.
+    const result = publish.published ? 'dispatched' : 'device_offline';
+    const resultCode = publish.published
+      ? undefined
+      : 'device_offline_no_mqtt';
+    await executor.query(
+      `-- gate:insert-access-log
+       INSERT INTO moravoz_core.gate_access_logs
+         (tenant_id, command_id, event_stage, gate_device_id,
+          trigger_source, triggered_by_user_id, triggered_by_membership_id,
+          call_session_id, qr_call_point_id,
+          relay_channel, pulse_duration_ms, result, result_code)
+       VALUES ($1, $2, 'command_dispatch', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [
+        input.tenantId,
+        commandId,
+        input.device.id,
+        input.triggerSource,
+        input.triggeredByUserId,
+        input.triggeredByMembershipId,
+        input.callSessionId,
+        input.qrCallPointId,
+        input.device.relay_channel,
+        input.device.pulse_duration_ms,
+        result,
+        resultCode ?? null,
+      ],
+    );
+    return {
+      commandId,
+      gateDeviceId: input.device.id,
+      deviceCode: input.device.device_code,
+      status: result,
+      result,
+      resultCode: resultCode ?? null,
+      callSessionId: input.callSessionId,
+      message: publish.published
+        ? 'Comando enviado ao dispositivo do portão.'
+        : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
+    };
   }
 
   private async findActiveMembershipId(
@@ -252,8 +307,21 @@ export class GateService {
       }
       return { row: device, qrCallPointId };
     }
+    return { row: await this.resolveFirstDevice(executor, tenantId), qrCallPointId };
+  }
+
+  /**
+   * Primeiro dispositivo do condomínio (`active` ou `provisioning`,
+   * o mais antigo). Partilhado por `openGate` (quando não há
+   * dispositivo indicado nem chamada) e pela abertura por senha.
+   */
+  private async resolveFirstDevice(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<GateDeviceRow> {
     const first = await executor.query(
-      `SELECT id, device_code, relay_channel, pulse_duration_ms, status
+      `-- gate:first-device
+       SELECT id, device_code, relay_channel, pulse_duration_ms, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
           AND status IN ('active', 'provisioning')
@@ -267,7 +335,7 @@ export class GateService {
         'Nenhum dispositivo de portão configurado para este condomínio.',
       );
     }
-    return { row: device, qrCallPointId };
+    return device;
   }
 
   private async findDeviceById(
