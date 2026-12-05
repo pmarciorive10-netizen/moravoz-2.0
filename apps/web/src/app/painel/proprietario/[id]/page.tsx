@@ -16,13 +16,16 @@ import {
   deleteOrganization,
   generateSeasonalInvitation,
   getOrganization,
+  invitationRoleRequiresUnit,
   invitationStatusLabel,
   listAccessCodes,
   listAdminInvitations,
   listGateDevices,
+  listOrganizationUnits,
   revokeAccessCode,
   revokeAdminInvitation,
   seasonalInvitationLink,
+  unitLabel,
   updateGateDevice,
   updateOrganization,
   type AccessCodeKind,
@@ -35,6 +38,7 @@ import {
   type InvitationView,
   type Organization,
   type Plan,
+  type UnitView,
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
@@ -44,6 +48,16 @@ import { apiErrorMessage, formatDateTime, initials } from '@/components/owner/ow
 function toDatetimeLocalValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** Rótulo da unidade de um convite, quando conhecida (nulo sem unidade). */
+function invitationUnitLabel(
+  invitation: InvitationView,
+  units: readonly UnitView[],
+): string | null {
+  if (!invitation.unitId) return null;
+  const unit = units.find((item) => item.id === invitation.unitId);
+  return unit ? unitLabel(unit) : null;
 }
 
 const TYPE_LIST_HREF: Record<Organization['type'], string> = {
@@ -123,9 +137,12 @@ export default function ImovelDetailPage() {
   // mostra-se uma vez quando o email não foi enviado.
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
   const [invitationsError, setInvitationsError] = useState<string | null>(null);
+  const [units, setUnits] = useState<readonly UnitView[]>([]);
+  const [unitsError, setUnitsError] = useState<string | null>(null);
   const [invName, setInvName] = useState('');
   const [invEmail, setInvEmail] = useState('');
   const [invRole, setInvRole] = useState<InvitationRole>('resident');
+  const [invUnitId, setInvUnitId] = useState('');
   const [savingInvitation, setSavingInvitation] = useState(false);
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
   const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
@@ -166,6 +183,15 @@ export default function ImovelDetailPage() {
       } catch (err: unknown) {
         setInvitations([]);
         setInvitationsError(apiErrorMessage(err, 'Não foi possível carregar os convites.'));
+      }
+      // As unidades carregam à parte, pelo mesmo motivo — alimentam o
+      // seletor do formulário de convite (papéis de moradia exigem unidade).
+      try {
+        setUnits(await listOrganizationUnits(token, id));
+        setUnitsError(null);
+      } catch (err: unknown) {
+        setUnits([]);
+        setUnitsError(apiErrorMessage(err, 'Não foi possível carregar as unidades.'));
       }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível carregar o imóvel.'));
@@ -412,10 +438,14 @@ export default function ImovelDetailPage() {
         email: invEmail.trim(),
         fullName: invName.trim(),
         role: invRole,
+        // Papéis de moradia exigem unidade (o backend responde 400 sem
+        // ela); os outros papéis não levam `unitId`.
+        unitId: invitationRoleRequiresUnit(invRole) ? invUnitId : null,
       });
       setInvitations((current) => [created, ...current]);
       setInvName('');
       setInvEmail('');
+      setInvUnitId('');
       if (created.emailSent) {
         setNotice(`Convite enviado por email para ${created.email}.`);
       } else {
@@ -958,19 +988,22 @@ export default function ImovelDetailPage() {
             Ainda não há convites neste imóvel.
           </p>
         ) : (
-          invitations.map((invitation) => (
-            <div key={invitation.id} className="owner-device-row">
-              <div className="owner-device-ic" aria-hidden="true">
-                {initials(invitation.fullName)}
-              </div>
-              <div>
-                <div className="owner-d-name">{invitation.fullName}</div>
-                <div className="owner-d-meta">
-                  {invitation.email}
-                  {` · ${roleLabel(invitation.role)}`}
-                  {` · válido até ${formatDateTime(invitation.validUntil)}`}
+          invitations.map((invitation) => {
+            const unitText = invitationUnitLabel(invitation, units);
+            return (
+              <div key={invitation.id} className="owner-device-row">
+                <div className="owner-device-ic" aria-hidden="true">
+                  {initials(invitation.fullName)}
                 </div>
-              </div>
+                <div>
+                  <div className="owner-d-name">{invitation.fullName}</div>
+                  <div className="owner-d-meta">
+                    {invitation.email}
+                    {` · ${roleLabel(invitation.role)}`}
+                    {unitText ? ` · Unidade ${unitText}` : ''}
+                    {` · válido até ${formatDateTime(invitation.validUntil)}`}
+                  </div>
+                </div>
               <div className="owner-d-right">
                 <span
                   className={`owner-pill ${
@@ -993,9 +1026,10 @@ export default function ImovelDetailPage() {
                     Revogar
                   </button>
                 ) : null}
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
@@ -1051,13 +1085,41 @@ export default function ImovelDetailPage() {
               <option value="org_admin">Administrador da organização</option>
             </select>
           </div>
-          <div className="owner-field full">
-            <p className="owner-hint">
-              O convite ainda não permite escolher a unidade — não existe
-              listagem de unidades no backend; o morador fica sem unidade
-              atribuída.
-            </p>
-          </div>
+          {invitationRoleRequiresUnit(invRole) ? (
+            <div className="owner-field">
+              <label htmlFor="inv-unidade">Unidade</label>
+              <select
+                id="inv-unidade"
+                value={invUnitId}
+                onChange={(event) => setInvUnitId(event.target.value)}
+                required
+                disabled={savingInvitation || units.length === 0}
+              >
+                <option value="">Escolha a unidade…</option>
+                {units.map((unit) => (
+                  <option key={unit.id} value={unit.id}>
+                    {unitLabel(unit)}
+                  </option>
+                ))}
+              </select>
+              {unitsError ? (
+                <p className="owner-hint">{unitsError}</p>
+              ) : units.length === 0 ? (
+                <p className="owner-hint">
+                  Ainda não há unidades registadas neste imóvel — o
+                  morador só pode ser convidado depois de registar a
+                  unidade.
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="owner-field full">
+              <p className="owner-hint">
+                Este papel não pertence a uma unidade — o convite não
+                precisa de unidade.
+              </p>
+            </div>
+          )}
         </div>
         <div className="owner-form-actions">
           <button

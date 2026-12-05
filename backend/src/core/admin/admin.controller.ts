@@ -17,6 +17,7 @@ import { InvitationService } from '../invitations/invitation.service';
 import type {
   InvitationCreatedView,
   InvitationView,
+  UnitView,
 } from '../invitations/invitation.types';
 import { AdminService } from './admin.service';
 import type {
@@ -58,6 +59,10 @@ import type {
  *   do condomínio (nunca devolve a URL nem o token)
  * - `DELETE /admin/organizations/:id/invitations/:invitationId` —
  *   revoga o convite (idempotente)
+ * - `GET /admin/organizations/:id/units` — lista as unidades ATIVAS
+ *   do condomínio (`{units: [{id, code, block}]}`, ordenadas por
+ *   bloco e código) para o seletor de convites; organização
+ *   inexistente/inativa responde 404
  * - `GET /admin/audit-log?category=add|edit|remove&limit=50`
  * - `GET /admin/summary`
  */
@@ -142,6 +147,18 @@ export class AdminController {
       id,
       invitationId,
     );
+  }
+
+  @Get('organizations/:id/units')
+  async listUnits(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<{ units: readonly UnitView[] }> {
+    const units = await this.invitationService.listUnitsForOwner(
+      requireToken(request),
+      id,
+    );
+    return { units };
   }
 
   @Get('organizations/:id')

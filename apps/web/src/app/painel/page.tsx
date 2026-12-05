@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, createMobileInvitation, getSession, invitationStatusLabel, listMobileInvitations, listPendingVisits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView } from '@/lib/api';
+import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 
@@ -29,7 +29,7 @@ function formatDateTime(iso: string): string {
   });
 }
 
-function unitLabel(visit: PendingVisit): string {
+function visitUnitLabel(visit: PendingVisit): string {
   return visit.unitBlock
     ? `Unidade ${visit.unitCode} — Bloco ${visit.unitBlock}`
     : `Unidade ${visit.unitCode}`;
@@ -54,9 +54,12 @@ export default function PainelPage() {
   // mostra-se uma vez quando o email não foi enviado.
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
   const [invitationsError, setInvitationsError] = useState<string | null>(null);
+  const [units, setUnits] = useState<readonly UnitView[]>([]);
+  const [unitsError, setUnitsError] = useState<string | null>(null);
   const [invName, setInvName] = useState('');
   const [invEmail, setInvEmail] = useState('');
   const [invRole, setInvRole] = useState<InvitationRole>('resident');
+  const [invUnitId, setInvUnitId] = useState('');
   const [savingInvitation, setSavingInvitation] = useState(false);
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
   const [invitationNotice, setInvitationNotice] = useState<string | null>(null);
@@ -111,6 +114,20 @@ export default function PainelPage() {
               return;
             }
             setInvitationsError('Não foi possível carregar os convites de moradores.');
+          }
+          // As unidades alimentam o seletor do formulário de convite
+          // (papéis de moradia exigem unidade); falham à parte, pelo
+          // mesmo motivo.
+          try {
+            setUnits(await listTenantUnits(token));
+            setUnitsError(null);
+          } catch (unitsError: unknown) {
+            if (unitsError instanceof ApiError && unitsError.status === 401) {
+              clearSession();
+              router.replace('/login');
+              return;
+            }
+            setUnitsError('Não foi possível carregar as unidades do condomínio.');
           }
         }
       })
@@ -195,10 +212,14 @@ export default function PainelPage() {
         email: invEmail.trim(),
         fullName: invName.trim(),
         role: invRole,
+        // Papéis de moradia exigem unidade (o backend responde 400 sem
+        // ela); os outros papéis não levam `unitId`.
+        unitId: invitationRoleRequiresUnit(invRole) ? invUnitId : null,
       });
       setInvitations((current) => [created, ...current]);
       setInvName('');
       setInvEmail('');
+      setInvUnitId('');
       if (created.emailSent) {
         setInvitationNotice(`Convite enviado por email para ${created.email}.`);
       } else {
@@ -371,7 +392,7 @@ export default function PainelPage() {
                   <li key={visit.id}>
                     <span className="label">{visit.visitorName}</span>
                     <span className="value">
-                      {unitLabel(visit)} — {formatDateTime(visit.createdAt)}
+                      {visitUnitLabel(visit)} — {formatDateTime(visit.createdAt)}
                     </span>
                   </li>
                 ))}
@@ -436,31 +457,37 @@ export default function PainelPage() {
                   <p>Ainda não há convites neste condomínio.</p>
                 ) : (
                   <ul className="session-list">
-                    {invitations.map((invitation) => (
-                      <li key={invitation.id}>
-                        <span className="label">
-                          {invitation.fullName} · {roleLabel(invitation.role)}
-                        </span>
-                        <span className="value">
-                          {invitation.email} ·{' '}
-                          {invitationStatusLabel(invitation.status)} · válido
-                          até {formatDateTime(invitation.validUntil)}
-                          {invitation.status === 'pending' ? (
-                            <>
-                              {' · '}
-                              <button
-                                type="button"
-                                className="btn btn-secondary"
-                                onClick={() => void onRevokeInvitation(invitation)}
-                                disabled={invitationBusyId === invitation.id}
-                              >
-                                Revogar
-                              </button>
-                            </>
-                          ) : null}
-                        </span>
-                      </li>
-                    ))}
+                    {invitations.map((invitation) => {
+                      const unit = invitation.unitId
+                        ? units.find((item) => item.id === invitation.unitId)
+                        : undefined;
+                      return (
+                        <li key={invitation.id}>
+                          <span className="label">
+                            {invitation.fullName} · {roleLabel(invitation.role)}
+                          </span>
+                          <span className="value">
+                            {invitation.email} ·{' '}
+                            {invitationStatusLabel(invitation.status)} · válido
+                            até {formatDateTime(invitation.validUntil)}
+                            {unit ? ` · Unidade ${unitLabel(unit)}` : ''}
+                            {invitation.status === 'pending' ? (
+                              <>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  onClick={() => void onRevokeInvitation(invitation)}
+                                  disabled={invitationBusyId === invitation.id}
+                                >
+                                  Revogar
+                                </button>
+                              </>
+                            ) : null}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 <form onSubmit={onCreateInvitation}>
@@ -503,11 +530,39 @@ export default function PainelPage() {
                       <option value="dependent">Dependente</option>
                     </select>
                   </div>
-                  <p className="subtitle">
-                    O convite ainda não permite escolher a unidade — não
-                    existe listagem de unidades no backend; o morador fica
-                    sem unidade atribuída.
-                  </p>
+                  {invitationRoleRequiresUnit(invRole) ? (
+                    <div className="field">
+                      <label htmlFor="inv-unidade">Unidade</label>
+                      <select
+                        id="inv-unidade"
+                        value={invUnitId}
+                        onChange={(event) => setInvUnitId(event.target.value)}
+                        required
+                        disabled={savingInvitation || units.length === 0}
+                      >
+                        <option value="">Escolha a unidade…</option>
+                        {units.map((unit) => (
+                          <option key={unit.id} value={unit.id}>
+                            {unitLabel(unit)}
+                          </option>
+                        ))}
+                      </select>
+                      {unitsError ? (
+                        <p className="subtitle">{unitsError}</p>
+                      ) : units.length === 0 ? (
+                        <p className="subtitle">
+                          Ainda não há unidades registadas neste condomínio
+                          — o morador só pode ser convidado depois de
+                          registar a unidade.
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="subtitle">
+                      Este papel não pertence a uma unidade — o convite não
+                      precisa de unidade.
+                    </p>
+                  )}
                   <button
                     type="submit"
                     className="btn btn-primary"

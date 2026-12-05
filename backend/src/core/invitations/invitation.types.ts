@@ -94,6 +94,17 @@ export interface InvitationCreatedView extends InvitationView {
   readonly emailSent: boolean;
 }
 
+/**
+ * Unidade ativa para o seletor de convites (`GET .../units`): só o
+ * essencial para escolher a unidade — `block` é o `block_label`
+ * (null quando a unidade não tem bloco).
+ */
+export interface UnitView {
+  readonly id: string;
+  readonly code: string;
+  readonly block: string | null;
+}
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function readBodyObject(body: unknown): Record<string, unknown> {

@@ -35,6 +35,10 @@ import { PublicAuthRateLimiter } from '../dist/core/invitations/invitation-rate-
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const UNIT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const UNIT_A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12';
+const UNIT_A3 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13';
+const UNIT_A4 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa14';
+const UNIT_A_INACTIVE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa19';
 const UNIT_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const OWNER_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const USER_SYNDIC = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04';
@@ -93,8 +97,12 @@ async function seedWorld(store) {
     { id: TENANT_B, name: 'Residencial Parque Verde', status: 'active' },
   );
   store.units.push(
-    { id: UNIT_A, tenant_id: TENANT_A, code: '101 Bloco A', status: 'active' },
-    { id: UNIT_B, tenant_id: TENANT_B, code: '201 Bloco B', status: 'active' },
+    { id: UNIT_A, tenant_id: TENANT_A, code: '101 Bloco A', block_label: 'A', status: 'active' },
+    { id: UNIT_A2, tenant_id: TENANT_A, code: '102 Bloco A', block_label: 'A', status: 'active' },
+    { id: UNIT_A3, tenant_id: TENANT_A, code: '201 Bloco B', block_label: 'B', status: 'active' },
+    { id: UNIT_A4, tenant_id: TENANT_A, code: '103', block_label: null, status: 'active' },
+    { id: UNIT_A_INACTIVE, tenant_id: TENANT_A, code: '301 Bloco C', block_label: 'C', status: 'inactive' },
+    { id: UNIT_B, tenant_id: TENANT_B, code: '201 Bloco B', block_label: 'B', status: 'active' },
   );
   store.users.push(
     { id: OWNER_ID, full_name: 'Dono Teste', email: OWNER_EMAIL, password_hash: syndicHash, status: 'active', email_verified_at: null, is_global_admin: true },
@@ -232,6 +240,26 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
     };
     store.invitations.push(invitation);
     return { rows: [{ ...invitation }], rowCount: 1 };
+  }
+  if (text.includes('invite:list-units')) {
+    const [tenantId] = params;
+    const rows = store.units
+      .filter((u) => u.tenant_id === tenantId && u.status === 'active')
+      .sort((a, b) => {
+        const blockA = a.block_label ?? null;
+        const blockB = b.block_label ?? null;
+        if (blockA === null && blockB !== null) return 1;
+        if (blockA !== null && blockB === null) return -1;
+        if (blockA !== null && blockB !== null && blockA !== blockB) {
+          return blockA < blockB ? -1 : 1;
+        }
+        if (a.code !== b.code) return a.code < b.code ? -1 : 1;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .map((u) => ({
+        id: u.id, code: u.code, block_label: u.block_label ?? null,
+      }));
+    return { rows, rowCount: rows.length };
   }
   if (text.includes('invite:list')) {
     const [tenantId] = params;
@@ -897,6 +925,85 @@ test('isolamento por tenant: síndico de outro condomínio não vê nem revoga o
   assert.equal(listedA[0].status, 'pending');
   // A listagem nunca devolve a URL nem o token.
   assert.ok(!('invitationUrl' in listedA[0]));
+});
+
+test('dono lista as unidades ativas da organização, ordenadas por bloco e código', async () => {
+  const stack = await makeStack();
+  const units = await stack.invitationService.listUnitsForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+  );
+  // Bloco A, depois B, sem bloco por último; dentro do bloco, por código.
+  assert.deepEqual(
+    units.map((u) => u.id),
+    [UNIT_A, UNIT_A2, UNIT_A3, UNIT_A4],
+  );
+  assert.deepEqual(units[0], { id: UNIT_A, code: '101 Bloco A', block: 'A' });
+  assert.deepEqual(units[2], { id: UNIT_A3, code: '201 Bloco B', block: 'B' });
+  // Sem bloco → block null; unidade inativa não aparece.
+  assert.deepEqual(units[3], { id: UNIT_A4, code: '103', block: null });
+  assert.ok(!units.some((u) => u.id === UNIT_A_INACTIVE));
+  // Só id, code e block — nada de floor_label, unit_type ou status.
+  assert.deepEqual(Object.keys(units[0]).sort(), ['block', 'code', 'id']);
+});
+
+test('dono: organização inexistente ou inativa é 404', async () => {
+  const stack = await makeStack();
+  await assert.rejects(
+    () =>
+      stack.invitationService.listUnitsForOwner(
+        ownerToken(stack.tokenService),
+        '33333333-3333-4333-8333-333333333333',
+      ),
+    (error) => error.name === 'NotFoundException',
+  );
+  const orgA = stack.store.organizations.find((o) => o.id === TENANT_A);
+  orgA.status = 'archived';
+  await assert.rejects(
+    () =>
+      stack.invitationService.listUnitsForOwner(
+        ownerToken(stack.tokenService),
+        TENANT_A,
+      ),
+    (error) => error.name === 'NotFoundException',
+  );
+});
+
+test('síndico e org_admin listam só as unidades do próprio condomínio; morador e porteiro são 403', async () => {
+  const stack = await makeStack();
+  const syndicA = tenantToken(stack.tokenService, USER_SYNDIC, TENANT_A, 'syndic', null);
+  const unitsA = await stack.invitationService.listUnitsForTenant(syndicA);
+  assert.deepEqual(
+    unitsA.map((u) => u.id),
+    [UNIT_A, UNIT_A2, UNIT_A3, UNIT_A4],
+  );
+
+  // O síndico do condomínio B só vê as unidades de B.
+  const syndicB = tenantToken(stack.tokenService, USER_SYNDIC, TENANT_B, 'syndic', null);
+  const unitsB = await stack.invitationService.listUnitsForTenant(syndicB);
+  assert.deepEqual(unitsB, [{ id: UNIT_B, code: '201 Bloco B', block: 'B' }]);
+
+  // Org_admin também pode listar.
+  const orgAdminA = tenantToken(stack.tokenService, USER_ORG_ADMIN, TENANT_A, 'org_admin', null);
+  assert.equal((await stack.invitationService.listUnitsForTenant(orgAdminA)).length, 4);
+
+  // Morador e porteiro não listam unidades.
+  const residentA = tenantToken(stack.tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+  await assert.rejects(
+    () => stack.invitationService.listUnitsForTenant(residentA),
+    ForbiddenException,
+  );
+  const doormanA = tenantToken(stack.tokenService, USER_DOORMAN, TENANT_A, 'doorman', null);
+  await assert.rejects(
+    () => stack.invitationService.listUnitsForTenant(doormanA),
+    ForbiddenException,
+  );
+
+  // O token do dono não serve numa rota de tenant.
+  await assert.rejects(
+    () => stack.invitationService.listUnitsForTenant(ownerToken(stack.tokenService)),
+    (error) => error.name === 'InvalidAuthTokenError',
+  );
 });
 
 test('forgot-password responde sempre 200; só cria token para utilizador ativo', async () => {

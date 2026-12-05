@@ -857,6 +857,50 @@ export interface CreateInvitationBody {
   readonly unitId?: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// Unidades de um imóvel (listagem para os formulários de convite)
+// ---------------------------------------------------------------------------
+
+/** Unidade de um imóvel, vista nas listas (só identificação). */
+export interface UnitView {
+  readonly id: string;
+  readonly code: string;
+  readonly block: string | null;
+}
+
+/** Rótulo de uma unidade: "101 — Bloco A", ou só "101" sem bloco. */
+export function unitLabel(unit: UnitView): string {
+  return unit.block ? `${unit.code} — Bloco ${unit.block}` : unit.code;
+}
+
+/**
+ * Papéis de moradia: exigem `unitId` no convite — sem unidade o
+ * backend responde 400. Os outros papéis de convite não pertencem a
+ * nenhuma unidade.
+ */
+export const UNIT_REQUIRED_ROLES: readonly InvitationRole[] = [
+  'resident_owner',
+  'resident',
+  'dependent',
+];
+
+export function invitationRoleRequiresUnit(role: InvitationRole): boolean {
+  return UNIT_REQUIRED_ROLES.includes(role);
+}
+
+/** GET /admin/organizations/:id/units (só o dono global). */
+export async function listOrganizationUnits(
+  token: string,
+  organizationId: string,
+): Promise<readonly UnitView[]> {
+  const body = await adminRequest<{ units: readonly UnitView[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/units`,
+    'GET',
+  );
+  return body.units;
+}
+
 /** POST /admin/organizations/:id/invitations (só o dono global). */
 export async function createAdminInvitation(
   token: string,
@@ -946,6 +990,18 @@ export async function listMobileInvitations(
     'GET',
   );
   return body.invitations;
+}
+
+/** GET /mobile/units (unidades do tenant da sessão). */
+export async function listTenantUnits(
+  token: string,
+): Promise<readonly UnitView[]> {
+  const body = await tenantRequest<{ units: readonly UnitView[] }>(
+    token,
+    '/mobile/units',
+    'GET',
+  );
+  return body.units;
 }
 
 /** DELETE /mobile/invitations/:invitationId (revogação lógica). */

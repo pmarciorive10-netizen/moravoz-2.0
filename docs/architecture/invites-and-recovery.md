@@ -29,6 +29,8 @@ imóvel. Até aqui as contas só existiam via seed.
 | `POST /admin/organizations/:id/invitations` | dono global | `{email, fullName, role, unitId?}` → 201 `InvitationCreatedView` |
 | `GET /admin/organizations/:id/invitations` | dono global | 200 `{invitations}` |
 | `DELETE /admin/organizations/:id/invitations/:invitationId` | dono global | 200 `{revoked: true}` (idempotente) |
+| `GET /admin/organizations/:id/units` | dono global | 200 `{units: [{id, code, block}]}` — só ativas |
+| `GET /mobile/units` | `org_admin` / `syndic` | 200 `{units: [{id, code, block}]}` — só ativas, só do próprio condomínio |
 | `POST /mobile/invitations` | `org_admin` / `syndic` | idem, só no próprio condomínio → 201 |
 | `GET /mobile/invitations` | `org_admin` / `syndic` | 200 `{invitations}` |
 | `DELETE /mobile/invitations/:id` | `org_admin` / `syndic` | 200 `{revoked: true}` (idempotente) |
@@ -42,6 +44,22 @@ organização/unidade inexistente 404; token inválido, expirado,
 revogado ou já usado **sempre o mesmo 401 genérico**
 (`Convite inválido ou expirado.` / `Link de recuperação inválido ou
 expirado.`); endpoints públicos esgotados 429.
+
+## Listagem de unidades (seletor de convites)
+
+Papéis de moradia exigem `unitId` no convite, mas não havia como
+listar as unidades — o painel/síndico não tinha seletor. As rotas
+`GET /admin/organizations/:id/units` (dono global) e
+`GET /mobile/units` (org_admin/síndico, tenant da sessão) devolvem
+`{units: [{id, code, block}]}` (`block` = `block_label`, null quando
+a unidade não tem bloco), só unidades `active`, ordenadas por bloco
+(sem bloco por último) e código. Organização inexistente/inativa
+responde 404 no caminho do dono; no caminho de tenant o `tenantId`
+vem da sessão, por isso outro condomínio nunca aparece. Morador e
+porteiro respondem 403. Sem migration nova: a tabela
+`moravoz_core.units` existe desde a 0001. A listagem de convites do
+dono continua a devolver `[]` para organização inexistente (lacuna
+conhecida, fora deste endpoint).
 
 ## Papéis
 

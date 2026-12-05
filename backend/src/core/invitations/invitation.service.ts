@@ -33,6 +33,7 @@ import {
   type InvitationCreatedView,
   type InvitationStatus,
   type InvitationView,
+  type UnitView,
 } from './invitation.types';
 
 /** Mensagem genérica para convite inválido, expirado ou revogado (sem enumeração). */
@@ -61,6 +62,12 @@ interface OrganizationRow {
 interface UnitRow {
   readonly id: string;
   readonly code: string;
+}
+
+interface UnitListRow {
+  readonly id: string;
+  readonly code: string;
+  readonly block_label: string | null;
 }
 
 interface UserRow {
@@ -155,6 +162,12 @@ function isResidentRole(role: MembershipRole): boolean {
  * - `POST /mobile/invitations` (org_admin/síndico do condomínio):
  *   o mesmo, só para o próprio condomínio e só para
  *   `resident`, `resident_owner`, `dependent`.
+ * - `GET /admin/organizations/:id/units` (dono global) e
+ *   `GET /mobile/units` (org_admin/síndico): unidades ATIVAS da
+ *   organização, ordenadas por bloco e código, para o seletor de
+ *   convites (`{units: [{id, code, block}]}`). Organização
+ *   inexistente/inativa responde 404; cada chamador só vê as
+ *   unidades da sua organização.
  * - `POST /auth/accept-invite` (público, rate-limited): define a
  *   senha (scrypt), ativa a conta e o vínculo, marca o convite
  *   como aceite. Sem auto-login: o utilizador faz login normal a
@@ -263,6 +276,26 @@ export class InvitationService {
     );
   }
 
+  /**
+   * Unidades ativas da organização para o seletor de convites do
+   * dono. Organização inexistente ou inativa responde 404 — ao
+   * contrário da listagem de convites, que devolve `[]` (lacuna
+   * conhecida, ver docs).
+   */
+  async listUnitsForOwner(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<readonly UnitView[]> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor) => {
+        const tenantId = requireOrganizationId(organizationId);
+        await this.requireActiveOrganization(executor, tenantId);
+        return this.listUnits(executor, tenantId);
+      },
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Convites do condomínio (org_admin / síndico no app)
   // -------------------------------------------------------------------------
@@ -335,6 +368,27 @@ export class InvitationService {
         );
         await this.revokeInvitationTx(executor, session.tenantId, invitationId);
         return { revoked: true as const };
+      },
+    );
+  }
+
+  /**
+   * Unidades ativas do próprio condomínio para o seletor de
+   * convites do app (org_admin/síndico). O tenant vem da sessão
+   * verificada — nunca do corpo — por isso outro condomínio não
+   * aparece aqui. Morador/porteiro (sem vínculo de gestão) é 403
+   * via `requireTenantInviter`.
+   */
+  async listUnitsForTenant(rawToken: string): Promise<readonly UnitView[]> {
+    const session = this.requireTenantSession(rawToken);
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        await this.requireTenantInviter(
+          executor,
+          session.tenantId,
+          session.userId,
+        );
+        return this.listUnits(executor, session.tenantId);
       },
     );
   }
@@ -730,17 +784,7 @@ export class InvitationService {
   ): Promise<CreatedInvitation> {
     const { tenantId, input: createInput, invitedBy } = input;
 
-    const orgResult = await executor.query<OrganizationRow>(
-      `-- invite:org-by-id
-       SELECT id, name, status
-         FROM moravoz_core.organizations
-        WHERE id = $1`,
-      [tenantId],
-    );
-    const org = orgResult.rows[0];
-    if (!org || org.status !== 'active') {
-      throw new NotFoundException('Organização não encontrada.');
-    }
+    const org = await this.requireActiveOrganization(executor, tenantId);
 
     let unit: UnitRow | null = null;
     if (isResidentRole(createInput.role) && createInput.unitId === null) {
@@ -892,6 +936,53 @@ export class InvitationService {
       token,
       organizationName: org.name,
     };
+  }
+
+  /**
+   * Organização ativa pelo id, ou 404 (inexistente, inativa ou
+   * arquivada). A mesma consulta que `createInvitationTx` já usava.
+   */
+  private async requireActiveOrganization(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<OrganizationRow> {
+    const orgResult = await executor.query<OrganizationRow>(
+      `-- invite:org-by-id
+       SELECT id, name, status
+         FROM moravoz_core.organizations
+        WHERE id = $1`,
+      [tenantId],
+    );
+    const org = orgResult.rows[0];
+    if (!org || org.status !== 'active') {
+      throw new NotFoundException('Organização não encontrada.');
+    }
+    return org;
+  }
+
+  /**
+   * Só unidades `active` do tenant, ordenadas por bloco e código
+   * (sem bloco por último). `block` é o `block_label`, null quando
+   * a unidade não tem bloco. Sem migration nova: a tabela
+   * `moravoz_core.units` já existe desde a 0001.
+   */
+  private async listUnits(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<readonly UnitView[]> {
+    const result = await executor.query<UnitListRow>(
+      `-- invite:list-units
+       SELECT id, code, block_label
+         FROM moravoz_core.units
+        WHERE tenant_id = $1 AND status = 'active'
+        ORDER BY block_label ASC NULLS LAST, code ASC, id ASC`,
+      [tenantId],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      code: row.code,
+      block: row.block_label ?? null,
+    }));
   }
 
   private async listInvitations(

@@ -15,6 +15,7 @@ import { InvitationService } from './invitation.service';
 import type {
   InvitationCreatedView,
   InvitationView,
+  UnitView,
 } from './invitation.types';
 
 interface GuestRequestLike {
@@ -52,6 +53,11 @@ function clientIp(request: GuestRequestLike): string {
  * com `emailSent`); a listagem nunca a devolve. A revogação é
  * idempotente (200 `{revoked: true}` mesmo que o convite já esteja
  * revogado).
+ *
+ * `GET /mobile/units` (mesmos papéis): unidades ATIVAS do próprio
+ * condomínio (`{units: [{id, code, block}]}`, ordenadas por bloco e
+ * código) para o seletor de convites — o tenant vem da sessão, por
+ * isso outro condomínio nunca aparece aqui.
  *
  * `POST /auth/accept-invite` (público, rate-limited 5/15 min por IP):
  * `{token, password}` — define a senha, ativa a conta e o vínculo,
@@ -116,6 +122,17 @@ export class InvitationController {
         requireToken(request),
       );
     return { invitations };
+  }
+
+  @Get('mobile/units')
+  @UseGuards(JwtAuthGuard)
+  async listUnitsForMobile(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ units: readonly UnitView[] }> {
+    const units = await this.invitationService.listUnitsForTenant(
+      requireToken(request),
+    );
+    return { units };
   }
 
   @Post('mobile/invitations')
