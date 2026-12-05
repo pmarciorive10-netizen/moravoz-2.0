@@ -17,6 +17,10 @@ import {
   type SessionView,
 } from '../../services/api';
 import { clearSession } from '../../services/auth-storage';
+import {
+  isFullScreenIntentAllowed,
+  openFullScreenIntentSettings,
+} from '../../services/full-screen-intent';
 import { styles } from '../../app/styles';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -70,9 +74,22 @@ export function HomeScreen({
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
+  // Ecrã inteiro por conceder (Android 14+): sem ele a chamada não
+  // abre em ecrã inteiro com o app fechado e a notificação chega
+  // contraída, sem os botões Atender/Recusar visíveis.
+  const [fullScreenIntentBlocked, setFullScreenIntentBlocked] =
+    useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    // Verificado a cada carregamento da sessão (login e renovação do
+    // token): se o morador ativar a permissão nas Definições e voltar,
+    // o aviso desaparece sem reiniciar o app.
+    void isFullScreenIntentAllowed().then((allowed) => {
+      if (!cancelled) {
+        setFullScreenIntentBlocked(!allowed);
+      }
+    });
     getSession(token)
       .then(async (view) => {
         if (cancelled) {
@@ -166,6 +183,21 @@ export function HomeScreen({
             </Text>
           </View>
         )}
+        {fullScreenIntentBlocked ? (
+          <View style={styles.warningBox}>
+            <Text style={styles.warningText}>
+              Para a chamada abrir em ecrã inteiro com o app fechado e os
+              botões Atender/Recusar aparecerem na notificação, ative as
+              notificações de ecrã inteiro nas definições do aparelho.
+            </Text>
+            <Pressable
+              style={styles.buttonSecondary}
+              onPress={() => openFullScreenIntentSettings()}
+            >
+              <Text style={styles.buttonSecondaryText}>Abrir definições</Text>
+            </Pressable>
+          </View>
+        ) : null}
         {loading ? <Text>Carregando dados da sessão…</Text> : null}
         {error ? (
           <View style={styles.errorBox}>

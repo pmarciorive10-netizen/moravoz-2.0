@@ -63,6 +63,13 @@ export default function PainelPage() {
     setExpiresAt(readTokenExpiresAt());
     getSession(token)
       .then(async (view) => {
+        // O dono não usa o painel do condomínio: vai para o painel do
+        // proprietário (resumo + atalhos para Condomínios, Residências,
+        // Casas de temporada e Relatório).
+        if (view.role === 'global_admin') {
+          router.replace('/painel/proprietario');
+          return;
+        }
         setSession(view);
         setError(null);
         try {

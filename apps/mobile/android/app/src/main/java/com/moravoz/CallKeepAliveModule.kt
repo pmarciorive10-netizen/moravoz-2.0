@@ -1,18 +1,22 @@
 package com.moravoz
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.Settings
 import android.view.WindowManager
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.Promise
 
 /**
  * Módulo nativo que mantém uma chamada ativa e faz tocar a
@@ -166,6 +170,51 @@ class CallKeepAliveModule(
       )
     } catch (e: Exception) {
       // O keep-alive nunca deve derrubar a chamada.
+    }
+  }
+
+  /**
+   * Permissão de ecrã inteiro (Android 14+): sem ela, a notificação
+   * de chamada não abre o app em ecrã inteiro com o aparelho
+   * bloqueado e é mostrada contraída na cortina, sem os botões
+   * Atender/Recusar visíveis. Abaixo do Android 14 não há
+   * interruptor do utilizador — a permissão declarada no manifesto
+   * chega — por isso devolve sempre `true` aí.
+   */
+  @ReactMethod
+  fun isFullScreenIntentAllowed(promise: Promise) {
+    try {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        promise.resolve(true)
+        return
+      }
+      val manager =
+        reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      promise.resolve(manager?.canUseFullScreenIntent() ?: false)
+    } catch (e: Exception) {
+      promise.reject(e)
+    }
+  }
+
+  /** Abre as definições do app na página do ecrã inteiro. */
+  @ReactMethod
+  fun openFullScreenIntentSettings() {
+    try {
+      val context = reactApplicationContext
+      val intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+          Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+            data = Uri.parse("package:${context.packageName}")
+          }
+        } else {
+          Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          }
+        }
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      context.startActivity(intent)
+    } catch (e: Exception) {
+      // Abrir as definições nunca deve derrubar nada.
     }
   }
 

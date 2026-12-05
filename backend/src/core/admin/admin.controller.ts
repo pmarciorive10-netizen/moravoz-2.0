@@ -1,0 +1,182 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
+import { AdminService } from './admin.service';
+import type {
+  AdminAuditLogEntry,
+  AdminSummary,
+  GateDeviceView,
+  OrganizationView,
+} from './admin.types';
+
+/**
+ * Painel do proprietário (`/admin/*`).
+ *
+ * Todas as rotas exigem o guard JWT e só aceitam a sessão do dono
+ * (`role: 'global_admin'`) — o `AdminService` volta a validar a conta
+ * no banco (`active` + `is_global_admin`) antes de cada operação.
+ * Sem token responde 401; token de tenant (síndico, porteiro,
+ * morador…) responde 401; corpo inválido responde 400; imóvel ou
+ * módulo inexistente responde 404; conflito de identificador único
+ * responde 409.
+ *
+ * - `GET /admin/organizations?type=condominium|residence|seasonal_house`
+ * - `POST /admin/organizations` (201)
+ * - `GET /admin/organizations/:id`
+ * - `PATCH /admin/organizations/:id`
+ * - `DELETE /admin/organizations/:id` — arquiva (não apaga; ver 0010)
+ * - `GET /admin/organizations/:id/devices`
+ * - `POST /admin/organizations/:id/devices` (201)
+ * - `PATCH /admin/organizations/:id/devices/:deviceId`
+ * - `DELETE /admin/organizations/:id/devices/:deviceId` — revoga
+ * - `GET /admin/audit-log?category=add|edit|remove&limit=50`
+ * - `GET /admin/summary`
+ */
+@Controller('admin')
+@UseGuards(JwtAuthGuard)
+export class AdminController {
+  constructor(private readonly adminService: AdminService) {}
+
+  @Get('organizations')
+  async listOrganizations(
+    @Req() request: AuthenticatedRequest,
+    @Query('type') type?: string,
+    @Query('includeArchived') includeArchived?: string,
+  ): Promise<{ organizations: readonly OrganizationView[] }> {
+    const organizations = await this.adminService.listOrganizations(
+      requireToken(request),
+      type,
+      includeArchived === 'true',
+    );
+    return { organizations };
+  }
+
+  @Post('organizations')
+  @HttpCode(201)
+  async createOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<OrganizationView> {
+    return this.adminService.createOrganization(requireToken(request), body);
+  }
+
+  @Get('organizations/:id')
+  async getOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<OrganizationView> {
+    return this.adminService.getOrganization(requireToken(request), id);
+  }
+
+  @Patch('organizations/:id')
+  async updateOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<OrganizationView> {
+    return this.adminService.updateOrganization(
+      requireToken(request),
+      id,
+      body,
+    );
+  }
+
+  @Delete('organizations/:id')
+  async removeOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<OrganizationView> {
+    return this.adminService.removeOrganization(requireToken(request), id);
+  }
+
+  @Get('organizations/:id/devices')
+  async listGateDevices(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<{ devices: readonly GateDeviceView[] }> {
+    const devices = await this.adminService.listGateDevices(
+      requireToken(request),
+      id,
+    );
+    return { devices };
+  }
+
+  @Post('organizations/:id/devices')
+  @HttpCode(201)
+  async createGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<GateDeviceView> {
+    return this.adminService.createGateDevice(requireToken(request), id, body);
+  }
+
+  @Patch('organizations/:id/devices/:deviceId')
+  async updateGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('deviceId') deviceId: string,
+    @Body() body: unknown,
+  ): Promise<GateDeviceView> {
+    return this.adminService.updateGateDevice(
+      requireToken(request),
+      id,
+      deviceId,
+      body,
+    );
+  }
+
+  @Delete('organizations/:id/devices/:deviceId')
+  async removeGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('deviceId') deviceId: string,
+  ): Promise<GateDeviceView> {
+    return this.adminService.removeGateDevice(
+      requireToken(request),
+      id,
+      deviceId,
+    );
+  }
+
+  @Get('audit-log')
+  async listAuditLog(
+    @Req() request: AuthenticatedRequest,
+    @Query('category') category?: string,
+    @Query('limit') limit?: string,
+  ): Promise<{ events: readonly AdminAuditLogEntry[] }> {
+    const events = await this.adminService.listAuditLog(
+      requireToken(request),
+      category,
+      limit,
+    );
+    return { events };
+  }
+
+  @Get('summary')
+  async getSummary(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<AdminSummary> {
+    return this.adminService.getSummary(requireToken(request));
+  }
+}
+
+function requireToken(request: AuthenticatedRequest): string {
+  const rawToken = request.authToken;
+  if (!rawToken) {
+    throw new UnauthorizedException('Token de autenticação ausente.');
+  }
+  return rawToken;
+}

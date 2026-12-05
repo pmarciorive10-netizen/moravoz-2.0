@@ -38,7 +38,7 @@ Representa cada condomínio ou empreendimento (entidade raiz do tenant; `id` cor
 | `name` | `TEXT` | `NOT NULL`, `2..160` chars | Nome oficial do condomínio/empreendimento |
 | `slug` | `TEXT` | `NOT NULL`, `UNIQUE`, kebab-case `2..80` | Identificador amigável único para URLs/integrações |
 | `document_number` | `TEXT` | `NULL`, `UNIQUE` parcial | CNPJ/documento fiscal opcional |
-| `organization_type` | `TEXT` | `NOT NULL`, enum via `CHECK` | `condominium`, `residential_complex`, `commercial_building`, `enterprise` |
+| `organization_type` | `TEXT` | `NOT NULL`, enum via `CHECK` | `condominium`, `residential_complex`, `commercial_building`, `enterprise` — a migration 0010 acrescenta `residence` e `seasonal_house` (tipos de imóvel do painel do proprietário; ver `docs/architecture/admin-panel.md`) |
 | `status` | `TEXT` | `NOT NULL`, default `active` | `active`, `suspended`, `archived` |
 | `timezone` | `TEXT` | `NOT NULL`, default `America/Sao_Paulo` | Fuso horário operacional do condomínio |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | `NOT NULL`, trigger `set_updated_at` | Auditoria temporal |

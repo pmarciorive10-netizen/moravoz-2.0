@@ -1,0 +1,230 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useState, type FormEvent } from 'react';
+import {
+  ORGANIZATION_TYPE_LABELS,
+  createOrganization,
+  type OrganizationType,
+  type Plan,
+} from '@/lib/api';
+import { readToken } from '@/lib/auth';
+import { apiErrorMessage } from '@/components/owner/owner-helpers';
+
+const TYPES: readonly OrganizationType[] = [
+  'condominium',
+  'residence',
+  'seasonal_house',
+];
+
+/**
+ * Cadastro de imóvel (condomínio, residência ou casa de temporada).
+ * Grava mesmo na base (`POST /admin/organizations`) e abre o detalhe
+ * do imóvel criado. O logótipo e a foto da entrada são URLs — o
+ * envio de ficheiros ainda não existe.
+ */
+export default function NovoImovelPage() {
+  const router = useRouter();
+  const [type, setType] = useState<OrganizationType>('condominium');
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
+  const [declaredUnitCount, setDeclaredUnitCount] = useState('');
+  const [plan, setPlan] = useState<Plan>('professional');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [entrancePhotoUrl, setEntrancePhotoUrl] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const created = await createOrganization(token, {
+        name: name.trim(),
+        type,
+        plan,
+        address: address.trim() || null,
+        latitude: latitude.trim() === '' ? null : Number(latitude),
+        longitude: longitude.trim() === '' ? null : Number(longitude),
+        declaredUnitCount:
+          declaredUnitCount.trim() === '' ? null : Number(declaredUnitCount),
+        logoUrl: logoUrl.trim() || null,
+        entrancePhotoUrl: entrancePhotoUrl.trim() || null,
+      });
+      router.push(`/painel/proprietario/${created.id}`);
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível cadastrar o imóvel.'));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="owner-section-head">
+        <div>
+          <h2>Cadastrar imóvel</h2>
+          <p>Os dados do imóvel, a localização e a fotografia da entrada.</p>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      <form className="owner-form-card" onSubmit={onSubmit}>
+        <div className="owner-form-grid">
+          <div className="owner-field full">
+            <label htmlFor="novo-nome">Nome do imóvel</label>
+            <input
+              id="novo-nome"
+              type="text"
+              placeholder="Ex.: Residencial Vista Alegre"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              required
+              disabled={loading}
+            />
+          </div>
+
+          <div className="owner-field full">
+            <label>Tipo</label>
+            <div className="owner-seg" role="group" aria-label="Tipo de imóvel">
+              {TYPES.map((candidate) => (
+                <button
+                  key={candidate}
+                  type="button"
+                  className={type === candidate ? 'active' : ''}
+                  aria-pressed={type === candidate}
+                  onClick={() => setType(candidate)}
+                  disabled={loading}
+                >
+                  {ORGANIZATION_TYPE_LABELS[candidate]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="owner-field full">
+            <label htmlFor="novo-logo">
+              Logótipo <small>(URL da imagem — aparece na página do visitante)</small>
+            </label>
+            <input
+              id="novo-logo"
+              type="url"
+              placeholder="https://…/logo.png"
+              value={logoUrl}
+              onChange={(event) => setLogoUrl(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+
+          <div className="owner-field full">
+            <label htmlFor="novo-endereco">Endereço</label>
+            <input
+              id="novo-endereco"
+              type="text"
+              placeholder="Rua, número, bairro, cidade, UF"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+
+          <div className="owner-field">
+            <label htmlFor="novo-lat">Latitude <small>(GPS)</small></label>
+            <input
+              id="novo-lat"
+              type="number"
+              step="any"
+              min="-90"
+              max="90"
+              placeholder="-23.5614"
+              value={latitude}
+              onChange={(event) => setLatitude(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+          <div className="owner-field">
+            <label htmlFor="novo-lon">Longitude <small>(GPS)</small></label>
+            <input
+              id="novo-lon"
+              type="number"
+              step="any"
+              min="-180"
+              max="180"
+              placeholder="-46.6559"
+              value={longitude}
+              onChange={(event) => setLongitude(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+
+          <div className="owner-field">
+            <label htmlFor="novo-unidades">Quantidade de unidades</label>
+            <input
+              id="novo-unidades"
+              type="number"
+              min="1"
+              placeholder="Ex.: 48"
+              value={declaredUnitCount}
+              onChange={(event) => setDeclaredUnitCount(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+          <div className="owner-field">
+            <label htmlFor="novo-plano">Plano</label>
+            <select
+              id="novo-plano"
+              value={plan}
+              onChange={(event) => setPlan(event.target.value as Plan)}
+              disabled={loading}
+            >
+              <option value="basic">Básico</option>
+              <option value="professional">Profissional</option>
+              <option value="business">Empresarial</option>
+            </select>
+          </div>
+
+          <div className="owner-field full">
+            <label htmlFor="novo-foto">
+              Fotografia da entrada <small>(URL da imagem)</small>
+            </label>
+            <input
+              id="novo-foto"
+              type="url"
+              placeholder="https://…/entrada.jpg"
+              value={entrancePhotoUrl}
+              onChange={(event) => setEntrancePhotoUrl(event.target.value)}
+              disabled={loading}
+            />
+          </div>
+        </div>
+
+        <div className="owner-form-actions">
+          <button
+            type="button"
+            className="owner-btn owner-btn-ghost"
+            onClick={() => router.back()}
+            disabled={loading}
+          >
+            Cancelar
+          </button>
+          <button type="submit" className="owner-btn owner-btn-primary" disabled={loading}>
+            {loading ? 'Cadastrando…' : 'Cadastrar imóvel'}
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}

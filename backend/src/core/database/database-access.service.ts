@@ -184,6 +184,13 @@ export class DatabaseAccessService {
       );
     }
     const verified = verifier.verifyAuthToken(rawToken);
+    if (verified.role === 'global_admin' || verified.tenantId === null) {
+      // Sessão do proprietário: sem tenant, não há transação de tenant
+      // possível — e o token do dono nunca pode ler dados de tenants.
+      throw new InvalidAuthTokenError(
+        'Sessão do proprietário não dá acesso a dados de tenant.',
+      );
+    }
     return this.executeAuthenticatedTransaction(this.poolConnector, verified, rawToken, operation);
   }
 

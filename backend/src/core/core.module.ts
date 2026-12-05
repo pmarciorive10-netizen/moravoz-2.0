@@ -7,6 +7,7 @@ import {
 import { APP_FILTER } from '@nestjs/core';
 import { GlobalHttpExceptionFilter } from '../shared/filters/global-http-exception.filter';
 import { SharedModule } from '../shared/shared.module';
+import { AdminModule } from './admin/admin.module';
 import { AuthModule } from './auth/auth.module';
 import { CallModule } from './calls/call.module';
 import { CrashReportModule } from './crash-reports/crash-report.module';
@@ -25,6 +26,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     SharedModule,
     DatabaseModule,
     AuthModule,
+    AdminModule,
     GuestModule,
     CallModule,
     GateModule,
@@ -44,6 +46,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     SharedModule,
     DatabaseModule,
     AuthModule,
+    AdminModule,
     GuestModule,
     CallModule,
     GateModule,

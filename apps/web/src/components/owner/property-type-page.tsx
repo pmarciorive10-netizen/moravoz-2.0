@@ -1,0 +1,117 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useState } from 'react';
+import {
+  ORGANIZATION_TYPE_LABELS,
+  PLAN_LABELS,
+  listOrganizations,
+  type Organization,
+  type OrganizationType,
+} from '@/lib/api';
+import { readToken } from '@/lib/auth';
+import { apiErrorMessage, initials } from '@/components/owner/owner-helpers';
+
+/**
+ * Página dedicada de um tipo de imóvel: só gere imóveis desse tipo
+ * (Condomínios gere só condomínios, e por aí fora). Toque num cartão
+ * para ver o detalhe do imóvel (resumo + módulos do portão).
+ */
+export default function PropertyTypePage({
+  type,
+  title,
+  subtitle,
+  emptyText,
+}: {
+  type: OrganizationType;
+  title: string;
+  subtitle: string;
+  emptyText: string;
+}) {
+  const [orgs, setOrgs] = useState<readonly Organization[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const token = readToken();
+    if (!token) return;
+    listOrganizations(token, type)
+      .then((result) => {
+        setOrgs(result);
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        setError(apiErrorMessage(err, 'Não foi possível carregar os imóveis.'));
+      })
+      .finally(() => setLoading(false));
+  }, [type]);
+
+  return (
+    <>
+      <div className="owner-section-head">
+        <div>
+          <h2>{title}</h2>
+          <p>
+            {orgs.length} {orgs.length === 1 ? 'ativo' : 'ativos'}
+            {subtitle ? ` · ${subtitle}` : ''}
+          </p>
+        </div>
+        <Link className="owner-btn owner-btn-primary" href="/painel/proprietario/novo">
+          + Cadastrar {ORGANIZATION_TYPE_LABELS[type].toLowerCase()}
+        </Link>
+      </div>
+
+      {loading ? <p>Carregando…</p> : null}
+
+      {error ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      {!loading && !error && orgs.length === 0 ? (
+        <p className="owner-empty">{emptyText}</p>
+      ) : null}
+
+      <div className="owner-condo-grid">
+        {orgs.map((org) => (
+          <Link
+            key={org.id}
+            className="owner-condo-card"
+            href={`/painel/proprietario/${org.id}`}
+          >
+            <div className="photo">
+              {org.entrancePhotoUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={org.entrancePhotoUrl} alt={`Entrada de ${org.name}`} />
+              ) : (
+                <span className="mono" aria-hidden="true">
+                  {initials(org.name)}
+                </span>
+              )}
+              <span className="owner-pill on">{PLAN_LABELS[org.plan]}</span>
+            </div>
+            <div className="body">
+              <h3>{org.name}</h3>
+              {org.address ? <div className="addr">{org.address}</div> : null}
+              <div className="owner-mini-stats">
+                <div className="owner-mini-stat">
+                  <b>{org.unitCount}</b>
+                  <span>unidades</span>
+                </div>
+                <div className="owner-mini-stat">
+                  <b>{org.residentCount}</b>
+                  <span>moradores</span>
+                </div>
+                <div className="owner-mini-stat">
+                  <b>{org.onlineDeviceCount}/{org.deviceCount}</b>
+                  <span>módulos online</span>
+                </div>
+              </div>
+            </div>
+          </Link>
+        ))}
+      </div>
+    </>
+  );
+}

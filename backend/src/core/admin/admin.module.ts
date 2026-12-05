@@ -1,0 +1,21 @@
+import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module';
+import { AdminController } from './admin.controller';
+import { AdminService } from './admin.service';
+
+/**
+ * Painel do proprietário (`/admin/*`).
+ *
+ * Importa o `AuthModule` para o `AuthSessionService`
+ * (`withOwnerValidatedSession`); o `DatabaseModule` é `@Global` e
+ * entrega o `DatabaseAccessService` com os dois pools (comum e
+ * dedicado `moravoz_global_admin`). Não há ciclo: nenhum módulo de
+ * tenant importa este.
+ */
+@Module({
+  imports: [AuthModule],
+  controllers: [AdminController],
+  providers: [AdminService],
+  exports: [AdminService],
+})
+export class AdminModule {}

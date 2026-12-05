@@ -1,0 +1,1012 @@
+import { randomInt } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AuthSessionService } from '../auth/auth-session.service';
+import type { VerifiedOwnerSession } from '../auth/auth.types';
+import { DatabaseAccessService } from '../database/database-access.service';
+import type { QueryExecutor } from '../database/database.types';
+import {
+  ACTIVATION_TYPE_LABELS,
+  ORGANIZATION_TYPE_LABELS,
+  PLAN_LABELS,
+  isAuditCategory,
+  isOrganizationType,
+  slugifyOrganizationName,
+  validateCreateGateDeviceInput,
+  validateCreateOrganizationInput,
+  validateUpdateGateDeviceInput,
+  validateUpdateOrganizationInput,
+  type AdminAuditLogEntry,
+  type AdminSummary,
+  type AuditCategory,
+  type CreateGateDeviceInput,
+  type CreateOrganizationInput,
+  type GateDeviceView,
+  type OrganizationType,
+  type OrganizationView,
+  type Plan,
+  type UpdateGateDeviceInput,
+  type UpdateOrganizationInput,
+} from './admin.types';
+
+/**
+ * Um módulo é considerado online quando está `active` e foi visto nos
+ * últimos 5 minutos. Sem hardware ligado, fica offline — a API nunca
+ * inventa um módulo online.
+ */
+const ONLINE_WINDOW = '5 minutes';
+
+const ONLINE_DEVICE_CONDITION = `status = 'active' AND last_seen_at > now() - interval '${ONLINE_WINDOW}'`;
+
+interface OrganizationRow {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly organization_type: string;
+  readonly status: string;
+  readonly timezone: string;
+  readonly logo_url: string | null;
+  readonly address: string | null;
+  readonly latitude: number | string | null;
+  readonly longitude: number | string | null;
+  readonly plan: string;
+  readonly entrance_photo_url: string | null;
+  readonly declared_unit_count: number | string | null;
+  readonly unit_count: number | string;
+  readonly resident_count: number | string;
+  readonly device_count: number | string;
+  readonly online_device_count: number | string;
+  readonly created_at: string | Date;
+  readonly updated_at: string | Date;
+}
+
+interface GateDeviceRow {
+  readonly id: string;
+  readonly tenant_id: string;
+  readonly name: string;
+  readonly device_code: string;
+  readonly hardware_uid: string;
+  readonly device_type: string;
+  readonly activation_type: string;
+  readonly relay_channel: number | string;
+  readonly pulse_duration_ms: number | string;
+  readonly wifi_ssid: string | null;
+  readonly firmware_version: string | null;
+  readonly status: string;
+  readonly last_seen_at: string | Date | null;
+  readonly created_at: string | Date;
+  readonly updated_at: string | Date;
+}
+
+interface AuditLogRow {
+  readonly id: string;
+  readonly category: string;
+  readonly action: string;
+  readonly entity_type: string;
+  readonly entity_id: string | null;
+  readonly entity_name: string;
+  readonly details: string | null;
+  readonly actor_user_id: string;
+  readonly actor_name: string;
+  readonly actor_role: string;
+  readonly created_at: string | Date;
+}
+
+interface AuditInsert {
+  readonly category: AuditCategory;
+  readonly action: string;
+  readonly entityType: 'organization' | 'gate_device';
+  readonly entityId: string | null;
+  readonly entityName: string;
+  readonly details: string | null;
+}
+
+function toNumber(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function toCount(value: number | string): number {
+  return toNumber(value) ?? 0;
+}
+
+function toIso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === '23505'
+  );
+}
+
+function mapOrganizationRow(row: OrganizationRow): OrganizationView {
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    type: row.organization_type as OrganizationType,
+    status: row.status,
+    timezone: row.timezone,
+    logoUrl: row.logo_url,
+    address: row.address,
+    latitude: toNumber(row.latitude),
+    longitude: toNumber(row.longitude),
+    plan: row.plan as Plan,
+    entrancePhotoUrl: row.entrance_photo_url,
+    declaredUnitCount: toNumber(row.declared_unit_count),
+    unitCount: toCount(row.unit_count),
+    residentCount: toCount(row.resident_count),
+    deviceCount: toCount(row.device_count),
+    onlineDeviceCount: toCount(row.online_device_count),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapGateDeviceRow(row: GateDeviceRow): GateDeviceView {
+  const lastSeenAt = row.last_seen_at === null ? null : toIso(row.last_seen_at);
+  const online =
+    row.status === 'active' &&
+    lastSeenAt !== null &&
+    Date.now() - new Date(lastSeenAt).getTime() < 5 * 60 * 1000;
+  return {
+    id: row.id,
+    organizationId: row.tenant_id,
+    name: row.name,
+    deviceCode: row.device_code,
+    hardwareUid: row.hardware_uid,
+    deviceType: row.device_type as GateDeviceView['deviceType'],
+    activationType: row.activation_type as GateDeviceView['activationType'],
+    relayChannel: toNumber(row.relay_channel) ?? 1,
+    pulseDurationMs: toNumber(row.pulse_duration_ms) ?? 1000,
+    wifiSsid: row.wifi_ssid,
+    firmwareVersion: row.firmware_version,
+    status: row.status,
+    online,
+    lastSeenAt,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapAuditLogRow(row: AuditLogRow): AdminAuditLogEntry {
+  return {
+    id: row.id,
+    category: row.category as AuditCategory,
+    action: row.action,
+    entityType: row.entity_type as AdminAuditLogEntry['entityType'],
+    entityId: row.entity_id,
+    entityName: row.entity_name,
+    details: row.details,
+    actorUserId: row.actor_user_id,
+    actorName: row.actor_name,
+    actorRole: row.actor_role,
+    createdAt: toIso(row.created_at),
+  };
+}
+
+const ORGANIZATION_SELECT = `
+  SELECT o.id, o.name, o.slug, o.organization_type, o.status, o.timezone,
+         o.logo_url, o.address, o.latitude, o.longitude, o.plan,
+         o.entrance_photo_url, o.declared_unit_count, o.created_at, o.updated_at,
+         (SELECT count(*) FROM moravoz_core.units u
+           WHERE u.tenant_id = o.id AND u.status = 'active') AS unit_count,
+         (SELECT count(*) FROM moravoz_core.organization_memberships m
+           WHERE m.tenant_id = o.id AND m.status = 'active'
+             AND m.role IN ('resident_owner', 'resident', 'dependent')) AS resident_count,
+         (SELECT count(*) FROM moravoz_core.gate_devices d
+           WHERE d.tenant_id = o.id AND d.status <> 'revoked') AS device_count,
+         (SELECT count(*) FROM moravoz_core.gate_devices d
+           WHERE d.tenant_id = o.id AND d.${ONLINE_DEVICE_CONDITION}) AS online_device_count
+    FROM moravoz_core.organizations o`;
+
+const GATE_DEVICE_SELECT = `
+  SELECT id, tenant_id, name, device_code, hardware_uid, device_type,
+         activation_type, relay_channel, pulse_duration_ms, wifi_ssid,
+         firmware_version, status, last_seen_at, created_at, updated_at
+    FROM moravoz_core.gate_devices`;
+
+/**
+ * Painel do proprietário (`/admin/*`).
+ *
+ * Todas as operações passam por `AuthSessionService.withOwnerValidatedSession`:
+ * só o token do dono (`role: 'global_admin'`, conta `active` +
+ * `is_global_admin`) entra, e tudo corre no pool dedicado
+ * `moravoz_global_admin` sob o escopo `global_admin` — o dono vê e gere
+ * TODOS os imóveis, e o RLS de `organizations`/`gate_devices` deixa o
+ * âmbito global passar em todos os tenants. Nenhum endpoint de tenant é
+ * tocado aqui, e nenhum papel de condomínio ganha acesso a outro
+ * condomínio.
+ *
+ * Cada escrita (criar/editar/remover imóvel ou módulo) regista uma
+ * entrada em `moravoz_core.admin_audit_log` NA MESMA transação — ou as
+ * duas coisas acontecem, ou nenhuma. A «remoção» é arquivamento
+ * (`organizations.status = 'archived'`) ou revogação
+ * (`gate_devices.status = 'revoked'`), porque as FKs `ON DELETE
+ * RESTRICT` impedem o apagamento físico (ver migration 0010).
+ */
+@Injectable()
+export class AdminService {
+  constructor(
+    private readonly databaseAccessService: DatabaseAccessService,
+    private readonly authSessionService: AuthSessionService,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // Organizações (imóveis)
+  // -------------------------------------------------------------------------
+
+  async listOrganizations(
+    rawToken: string,
+    type: unknown,
+    includeArchived: boolean,
+  ): Promise<readonly OrganizationView[]> {
+    return this.withOwner(rawToken, async (executor) => {
+      // O filtro só é validado DEPOIS da sessão do dono: um token de
+      // tenant (ou ausente) responde sempre 401, nunca 400.
+      let typeFilter: OrganizationType | null = null;
+      if (type !== undefined && type !== null && type !== '') {
+        if (!isOrganizationType(type)) {
+          throw new BadRequestException(
+            'O filtro "tipo" tem de ser "condominium", "residence" ou "seasonal_house".',
+          );
+        }
+        typeFilter = type;
+      }
+      const result = await executor.query<OrganizationRow>(
+        `-- admin:list-organizations
+         ${ORGANIZATION_SELECT}
+          WHERE ($1::text IS NULL OR o.organization_type = $1)
+            AND ($2::boolean OR o.status <> 'archived')
+          ORDER BY o.created_at DESC, o.id DESC`,
+        [typeFilter, includeArchived],
+      );
+      return result.rows.map(mapOrganizationRow);
+    });
+  }
+
+  async createOrganization(
+    rawToken: string,
+    body: unknown,
+  ): Promise<OrganizationView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      // O corpo só é validado DEPOIS da sessão do dono (401 primeiro).
+      const input = validateCreateOrganizationInput(body);
+      const slug = await this.reserveUniqueSlug(executor, input.name);
+      let inserted: OrganizationRow;
+      try {
+        const result = await executor.query<OrganizationRow>(
+          `-- admin:insert-organization
+           INSERT INTO moravoz_core.organizations
+             (name, slug, document_number, organization_type, status, timezone,
+              logo_url, address, latitude, longitude, plan,
+              entrance_photo_url, declared_unit_count)
+           VALUES ($1, $2, $3, $4, 'active', $5, $6, $7, $8, $9, $10, $11, $12)
+           RETURNING id, name, slug, organization_type, status, timezone,
+             logo_url, address, latitude, longitude, plan,
+             entrance_photo_url, declared_unit_count, created_at, updated_at`,
+          [
+            input.name,
+            slug,
+            input.documentNumber,
+            input.type,
+            input.timezone,
+            input.logoUrl,
+            input.address,
+            input.latitude,
+            input.longitude,
+            input.plan,
+            input.entrancePhotoUrl,
+            input.declaredUnitCount,
+          ],
+        );
+        inserted = result.rows[0] as OrganizationRow;
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new ConflictException(
+            'Já existe um imóvel com este identificador.',
+          );
+        }
+        throw error;
+      }
+      await this.insertAudit(executor, session, {
+        category: 'add',
+        action: 'organization_created',
+        entityType: 'organization',
+        entityId: inserted.id,
+        entityName: inserted.name,
+        details: this.describeCreatedOrganization(input),
+      });
+      return this.readOrganizationById(executor, inserted.id);
+    });
+  }
+
+  async getOrganization(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<OrganizationView> {
+    return this.withOwner(rawToken, async (executor) =>
+      this.readOrganizationById(executor, organizationId),
+    );
+  }
+
+  async updateOrganization(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<OrganizationView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const patch = validateUpdateOrganizationInput(body);
+      const current = await this.readOrganizationById(executor, organizationId);
+      if (current.status === 'archived') {
+        throw new NotFoundException('Imóvel não encontrado.');
+      }
+      const merged: CreateOrganizationInput & { status: string } = {
+        name: patch.name ?? current.name,
+        type: current.type,
+        plan: patch.plan ?? current.plan,
+        logoUrl: patch.logoUrl !== undefined ? patch.logoUrl : current.logoUrl,
+        address: patch.address !== undefined ? patch.address : current.address,
+        latitude: patch.latitude !== undefined ? patch.latitude : current.latitude,
+        longitude:
+          patch.longitude !== undefined ? patch.longitude : current.longitude,
+        entrancePhotoUrl:
+          patch.entrancePhotoUrl !== undefined
+            ? patch.entrancePhotoUrl
+            : current.entrancePhotoUrl,
+        declaredUnitCount:
+          patch.declaredUnitCount !== undefined
+            ? patch.declaredUnitCount
+            : current.declaredUnitCount,
+        documentNumber: null,
+        timezone: current.timezone,
+        status: patch.status ?? current.status,
+      };
+      if ((merged.latitude === null) !== (merged.longitude === null)) {
+        throw new BadRequestException(
+          'A latitude e a longitude têm de ser informadas juntas.',
+        );
+      }
+      await executor.query(
+        `-- admin:update-organization
+         UPDATE moravoz_core.organizations
+            SET name = $2, plan = $3, logo_url = $4, address = $5,
+                latitude = $6, longitude = $7, entrance_photo_url = $8,
+                declared_unit_count = $9, status = $10
+          WHERE id = $1`,
+        [
+          organizationId,
+          merged.name,
+          merged.plan,
+          merged.logoUrl,
+          merged.address,
+          merged.latitude,
+          merged.longitude,
+          merged.entrancePhotoUrl,
+          merged.declaredUnitCount,
+          merged.status,
+        ],
+      );
+      const changes = this.describeOrganizationChanges(current, merged);
+      if (changes.length > 0) {
+        await this.insertAudit(executor, session, {
+          category: 'edit',
+          action: 'organization_updated',
+          entityType: 'organization',
+          entityId: organizationId,
+          entityName: merged.name,
+          details: changes.join('; '),
+        });
+      }
+      return this.readOrganizationById(executor, organizationId);
+    });
+  }
+
+  async removeOrganization(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<OrganizationView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const current = await this.readOrganizationById(executor, organizationId);
+      const removed = await executor.query(
+        `-- admin:archive-organization
+         UPDATE moravoz_core.organizations
+            SET status = 'archived'
+          WHERE id = $1 AND status <> 'archived'
+          RETURNING id`,
+        [organizationId],
+      );
+      if (removed.rowCount !== 1) {
+        throw new NotFoundException('Imóvel não encontrado.');
+      }
+      await this.insertAudit(executor, session, {
+        category: 'remove',
+        action: 'organization_removed',
+        entityType: 'organization',
+        entityId: organizationId,
+        entityName: current.name,
+        details:
+          `${ORGANIZATION_TYPE_LABELS[current.type]} removido` +
+          (current.unitCount > 0 || current.residentCount > 0
+            ? ` com as suas ${current.unitCount} unidades e ${current.residentCount} moradores`
+            : ''),
+      });
+      return this.readOrganizationById(executor, organizationId);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Módulos do portão
+  // -------------------------------------------------------------------------
+
+  async listGateDevices(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<readonly GateDeviceView[]> {
+    return this.withOwner(rawToken, async (executor) => {
+      await this.requireActiveOrganization(executor, organizationId);
+      const result = await executor.query<GateDeviceRow>(
+        `-- admin:list-gate-devices
+         ${GATE_DEVICE_SELECT}
+          WHERE tenant_id = $1 AND status <> 'revoked'
+          ORDER BY created_at DESC, id DESC`,
+        [organizationId],
+      );
+      return result.rows.map(mapGateDeviceRow);
+    });
+  }
+
+  async createGateDevice(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<GateDeviceView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const input = validateCreateGateDeviceInput(body);
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      const existingUid = await executor.query(
+        `-- admin:check-device-hardware-uid
+         SELECT 1 FROM moravoz_core.gate_devices WHERE hardware_uid = $1`,
+        [input.hardwareUid],
+      );
+      if (existingUid.rowCount !== 0) {
+        throw new ConflictException(
+          'Já existe um módulo com este identificador de hardware.',
+        );
+      }
+      const deviceCode = await this.reserveUniqueDeviceCode(
+        executor,
+        organizationId,
+        input.deviceCode,
+      );
+      const mqttClientId = `mv.${organizationId.slice(0, 8)}.${deviceCode}`;
+      const mqttTopicPrefix = `moravoz/${organizationId}/devices/${deviceCode}`;
+      let inserted: GateDeviceRow;
+      try {
+        const result = await executor.query<GateDeviceRow>(
+          `-- admin:insert-gate-device
+           INSERT INTO moravoz_core.gate_devices
+             (tenant_id, name, device_code, hardware_uid, device_type,
+              activation_type, relay_channel, pulse_duration_ms,
+              mqtt_client_id, mqtt_topic_prefix, firmware_version,
+              wifi_ssid, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'provisioning')
+           RETURNING id, tenant_id, name, device_code, hardware_uid, device_type,
+             activation_type, relay_channel, pulse_duration_ms, wifi_ssid,
+             firmware_version, status, last_seen_at, created_at, updated_at`,
+          [
+            organizationId,
+            input.name,
+            deviceCode,
+            input.hardwareUid,
+            input.deviceType,
+            input.activationType,
+            input.relayChannel,
+            input.pulseDurationMs,
+            mqttClientId,
+            mqttTopicPrefix,
+            input.firmwareVersion,
+            input.wifiSsid,
+          ],
+        );
+        inserted = result.rows[0] as GateDeviceRow;
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new ConflictException(
+            'Já existe um módulo com este código ou identificador neste imóvel.',
+          );
+        }
+        throw error;
+      }
+      await this.insertAudit(executor, session, {
+        category: 'add',
+        action: 'gate_device_created',
+        entityType: 'gate_device',
+        entityId: inserted.id,
+        entityName: inserted.name,
+        details:
+          `${org.name} · ${ACTIVATION_TYPE_LABELS[input.activationType]} · ` +
+          `pulso ${input.pulseDurationMs} ms · ${deviceCode}`,
+      });
+      return mapGateDeviceRow(inserted);
+    });
+  }
+
+  async updateGateDevice(
+    rawToken: string,
+    organizationId: string,
+    deviceId: string,
+    body: unknown,
+  ): Promise<GateDeviceView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const patch = validateUpdateGateDeviceInput(body);
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      const current = await this.readGateDeviceById(
+        executor,
+        organizationId,
+        deviceId,
+      );
+      const merged = {
+        name: patch.name ?? current.name,
+        activationType: patch.activationType ?? current.activationType,
+        relayChannel: patch.relayChannel ?? current.relayChannel,
+        pulseDurationMs: patch.pulseDurationMs ?? current.pulseDurationMs,
+        wifiSsid: patch.wifiSsid !== undefined ? patch.wifiSsid : current.wifiSsid,
+        firmwareVersion:
+          patch.firmwareVersion !== undefined
+            ? patch.firmwareVersion
+            : current.firmwareVersion,
+        status: patch.status ?? current.status,
+      };
+      await executor.query(
+        `-- admin:update-gate-device
+         UPDATE moravoz_core.gate_devices
+            SET name = $3, activation_type = $4, relay_channel = $5,
+                pulse_duration_ms = $6, wifi_ssid = $7,
+                firmware_version = $8, status = $9
+          WHERE tenant_id = $1 AND id = $2`,
+        [
+          organizationId,
+          deviceId,
+          merged.name,
+          merged.activationType,
+          merged.relayChannel,
+          merged.pulseDurationMs,
+          merged.wifiSsid,
+          merged.firmwareVersion,
+          merged.status,
+        ],
+      );
+      const changes: string[] = [];
+      if (merged.name !== current.name) {
+        changes.push(`Nome: ${current.name} → ${merged.name}`);
+      }
+      if (merged.activationType !== current.activationType) {
+        changes.push(
+          `Acionamento: ${ACTIVATION_TYPE_LABELS[current.activationType]} → ${ACTIVATION_TYPE_LABELS[merged.activationType]}`,
+        );
+      }
+      if (merged.pulseDurationMs !== current.pulseDurationMs) {
+        changes.push(
+          `Pulso: ${current.pulseDurationMs} ms → ${merged.pulseDurationMs} ms`,
+        );
+      }
+      if (merged.status !== current.status) {
+        changes.push(
+          `Estado: ${merged.status === 'disabled' ? 'desativado' : merged.status}`,
+        );
+      }
+      if (changes.length > 0) {
+        await this.insertAudit(executor, session, {
+          category: 'edit',
+          action: 'gate_device_updated',
+          entityType: 'gate_device',
+          entityId: deviceId,
+          entityName: merged.name,
+          details: `${org.name} · ${changes.join('; ')}`,
+        });
+      }
+      return this.readGateDeviceById(executor, organizationId, deviceId);
+    });
+  }
+
+  async removeGateDevice(
+    rawToken: string,
+    organizationId: string,
+    deviceId: string,
+  ): Promise<GateDeviceView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      const current = await this.readGateDeviceById(
+        executor,
+        organizationId,
+        deviceId,
+      );
+      const removed = await executor.query(
+        `-- admin:revoke-gate-device
+         UPDATE moravoz_core.gate_devices
+            SET status = 'revoked'
+          WHERE tenant_id = $1 AND id = $2 AND status <> 'revoked'
+          RETURNING id`,
+        [organizationId, deviceId],
+      );
+      if (removed.rowCount !== 1) {
+        throw new NotFoundException('Módulo não encontrado.');
+      }
+      await this.insertAudit(executor, session, {
+        category: 'remove',
+        action: 'gate_device_removed',
+        entityType: 'gate_device',
+        entityId: deviceId,
+        entityName: current.name,
+        details: `${org.name} · ${current.name} · ${current.deviceCode}`,
+      });
+      // O módulo revogado já não aparece nas listas; devolve-se a
+      // última visão conhecida, com o estado revogado.
+      return { ...current, status: 'revoked', online: false };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Relatório (auditoria) e resumo
+  // -------------------------------------------------------------------------
+
+  async listAuditLog(
+    rawToken: string,
+    category: unknown,
+    limit: unknown,
+  ): Promise<readonly AdminAuditLogEntry[]> {
+    return this.withOwner(rawToken, async (executor) => {
+      let categoryFilter: AuditCategory | null = null;
+      if (category !== undefined && category !== null && category !== '') {
+        if (!isAuditCategory(category)) {
+          throw new BadRequestException(
+            'O filtro "categoria" tem de ser "add", "edit" ou "remove".',
+          );
+        }
+        categoryFilter = category;
+      }
+      const parsedLimit =
+        limit === undefined || limit === null || limit === ''
+          ? 50
+          : Number(limit);
+      const safeLimit =
+        Number.isInteger(parsedLimit) && parsedLimit >= 1
+          ? Math.min(parsedLimit, 200)
+          : 50;
+      const result = await executor.query<AuditLogRow>(
+        `-- admin:list-audit-log
+         SELECT id, category, action, entity_type, entity_id, entity_name,
+                details, actor_user_id, actor_name, actor_role, created_at
+           FROM moravoz_core.admin_audit_log
+          WHERE ($1::text IS NULL OR category = $1)
+          ORDER BY created_at DESC, id DESC
+          LIMIT $2`,
+        [categoryFilter, safeLimit],
+      );
+      return result.rows.map(mapAuditLogRow);
+    });
+  }
+
+  async getSummary(rawToken: string): Promise<AdminSummary> {
+    return this.withOwner(rawToken, async (executor) => {
+      const result = await executor.query<{
+        condominiums: number | string;
+        residences: number | string;
+        seasonal_houses: number | string;
+        devices_online: number | string;
+        devices_total: number | string;
+        audit_events_today: number | string;
+      }>(
+        `-- admin:summary
+         SELECT
+           (SELECT count(*) FROM moravoz_core.organizations
+             WHERE organization_type = 'condominium' AND status <> 'archived') AS condominiums,
+           (SELECT count(*) FROM moravoz_core.organizations
+             WHERE organization_type = 'residence' AND status <> 'archived') AS residences,
+           (SELECT count(*) FROM moravoz_core.organizations
+             WHERE organization_type = 'seasonal_house' AND status <> 'archived') AS seasonal_houses,
+           (SELECT count(*) FROM moravoz_core.gate_devices
+             WHERE ${ONLINE_DEVICE_CONDITION}) AS devices_online,
+           (SELECT count(*) FROM moravoz_core.gate_devices
+             WHERE status <> 'revoked') AS devices_total,
+           (SELECT count(*) FROM moravoz_core.admin_audit_log
+             WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'America/Sao_Paulo')
+               AT TIME ZONE 'America/Sao_Paulo') AS audit_events_today`,
+      );
+      const row = result.rows[0] as {
+        condominiums: number | string;
+        residences: number | string;
+        seasonal_houses: number | string;
+        devices_online: number | string;
+        devices_total: number | string;
+        audit_events_today: number | string;
+      };
+      const condominiums = toCount(row.condominiums);
+      const residences = toCount(row.residences);
+      const seasonalHouses = toCount(row.seasonal_houses);
+      const devicesOnline = toCount(row.devices_online);
+      const devicesTotal = toCount(row.devices_total);
+      return {
+        condominiums,
+        residences,
+        seasonalHouses,
+        totalOrganizations: condominiums + residences + seasonalHouses,
+        devicesOnline,
+        devicesOffline: Math.max(0, devicesTotal - devicesOnline),
+        devicesTotal,
+        auditEventsToday: toCount(row.audit_events_today),
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Apoio interno
+  // -------------------------------------------------------------------------
+
+  private async withOwner<T>(
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      session: VerifiedOwnerSession,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      operation,
+    );
+  }
+
+  private async readOrganizationById(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<OrganizationView> {
+    const result = await executor.query<OrganizationRow>(
+      `-- admin:get-organization
+       ${ORGANIZATION_SELECT}
+        WHERE o.id = $1`,
+      [organizationId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new NotFoundException('Imóvel não encontrado.');
+    }
+    return mapOrganizationRow(row);
+  }
+
+  /**
+   * O imóvel tem de existir e não estar arquivado para gerir módulos
+   * ou ser editado. Devolve id/nome/slug para as mensagens de auditoria.
+   */
+  private async requireActiveOrganization(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<{ id: string; name: string; slug: string }> {
+    const result = await executor.query<{
+      id: string;
+      name: string;
+      slug: string;
+      status: string;
+    }>(
+      `-- admin:require-active-organization
+       SELECT id, name, slug, status
+         FROM moravoz_core.organizations
+        WHERE id = $1`,
+      [organizationId],
+    );
+    const row = result.rows[0];
+    if (!row || row.status === 'archived') {
+      throw new NotFoundException('Imóvel não encontrado.');
+    }
+    return { id: row.id, name: row.name, slug: row.slug };
+  }
+
+  private async readGateDeviceById(
+    executor: QueryExecutor,
+    organizationId: string,
+    deviceId: string,
+  ): Promise<GateDeviceView> {
+    const result = await executor.query<GateDeviceRow>(
+      `-- admin:get-gate-device
+       ${GATE_DEVICE_SELECT}
+        WHERE tenant_id = $1 AND id = $2 AND status <> 'revoked'`,
+      [organizationId, deviceId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new NotFoundException('Módulo não encontrado.');
+    }
+    return mapGateDeviceRow(row);
+  }
+
+  private async reserveUniqueSlug(
+    executor: QueryExecutor,
+    name: string,
+  ): Promise<string> {
+    const base = slugifyOrganizationName(name);
+    let candidate = base;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const existing = await executor.query(
+        `-- admin:check-organization-slug
+         SELECT 1 FROM moravoz_core.organizations WHERE slug = $1`,
+        [candidate],
+      );
+      if (existing.rowCount === 0) {
+        return candidate;
+      }
+      candidate = `${base}-${attempt + 2}`;
+    }
+    throw new ConflictException(
+      'Não foi possível gerar um identificador único para este imóvel.',
+    );
+  }
+
+  private async reserveUniqueDeviceCode(
+    executor: QueryExecutor,
+    organizationId: string,
+    requested: string | null,
+  ): Promise<string> {
+    if (requested !== null) {
+      const existing = await executor.query(
+        `-- admin:check-device-code
+         SELECT 1 FROM moravoz_core.gate_devices
+          WHERE tenant_id = $1 AND device_code = $2`,
+        [organizationId, requested],
+      );
+      if (existing.rowCount !== 0) {
+        throw new ConflictException(
+          'Já existe um módulo com este código neste imóvel.',
+        );
+      }
+      return requested;
+    }
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const candidate = `MV-ESP32-${String(randomInt(1000, 10000))}`;
+      const existing = await executor.query(
+        `-- admin:check-device-code
+         SELECT 1 FROM moravoz_core.gate_devices
+          WHERE tenant_id = $1 AND device_code = $2`,
+        [organizationId, candidate],
+      );
+      if (existing.rowCount === 0) {
+        return candidate;
+      }
+    }
+    throw new ConflictException(
+      'Não foi possível gerar um código único para este módulo.',
+    );
+  }
+
+  private describeCreatedOrganization(input: CreateOrganizationInput): string {
+    const parts: string[] = [
+      ORGANIZATION_TYPE_LABELS[input.type],
+      `plano ${PLAN_LABELS[input.plan]}`,
+    ];
+    if (input.address) {
+      parts.push(input.address);
+    }
+    if (input.declaredUnitCount !== null) {
+      parts.push(
+        `${input.declaredUnitCount} ${input.declaredUnitCount === 1 ? 'unidade' : 'unidades'}`,
+      );
+    }
+    return parts.join(' · ');
+  }
+
+  private describeOrganizationChanges(
+    current: OrganizationView,
+    merged: {
+      name: string;
+      plan: Plan;
+      logoUrl: string | null;
+      address: string | null;
+      latitude: number | null;
+      longitude: number | null;
+      entrancePhotoUrl: string | null;
+      declaredUnitCount: number | null;
+      status: string;
+    },
+  ): string[] {
+    const changes: string[] = [];
+    if (merged.name !== current.name) {
+      changes.push(`Nome: ${current.name} → ${merged.name}`);
+    }
+    if (merged.plan !== current.plan) {
+      changes.push(
+        `Plano: ${PLAN_LABELS[current.plan]} → ${PLAN_LABELS[merged.plan]}`,
+      );
+    }
+    if (merged.address !== current.address) {
+      changes.push(
+        merged.address
+          ? `Endereço: ${merged.address}`
+          : 'Endereço removido',
+      );
+    }
+    if (
+      merged.latitude !== current.latitude ||
+      merged.longitude !== current.longitude
+    ) {
+      changes.push(
+        merged.latitude !== null && merged.longitude !== null
+          ? `GPS: ${merged.latitude}, ${merged.longitude}`
+          : 'GPS removido',
+      );
+    }
+    if (merged.declaredUnitCount !== current.declaredUnitCount) {
+      changes.push(
+        `Nº de unidades: ${current.declaredUnitCount ?? '—'} → ${merged.declaredUnitCount ?? '—'}`,
+      );
+    }
+    if (merged.logoUrl !== current.logoUrl) {
+      changes.push('Logótipo alterado');
+    }
+    if (merged.entrancePhotoUrl !== current.entrancePhotoUrl) {
+      changes.push('Foto da entrada alterada');
+    }
+    if (merged.status !== current.status) {
+      changes.push(
+        `Estado: ${merged.status === 'suspended' ? 'suspenso' : merged.status}`,
+      );
+    }
+    return changes;
+  }
+
+  /**
+   * Regista a ação no Relatório, na mesma transação da escrita que a
+   * causou. O nome do ator é lido da conta (snapshot para o relatório).
+   */
+  private async insertAudit(
+    executor: QueryExecutor,
+    session: VerifiedOwnerSession,
+    entry: AuditInsert,
+  ): Promise<void> {
+    const actor = await executor.query<{ full_name?: unknown }>(
+      `-- admin:actor-name
+       SELECT full_name FROM moravoz_core.users WHERE id = $1`,
+      [session.userId],
+    );
+    const actorName =
+      typeof actor.rows[0]?.full_name === 'string' &&
+      actor.rows[0].full_name.trim().length > 0
+        ? actor.rows[0].full_name.trim()
+        : 'Administrador global';
+    await executor.query(
+      `-- admin:insert-audit-log
+       INSERT INTO moravoz_core.admin_audit_log
+         (actor_user_id, actor_name, actor_role, category, action,
+          entity_type, entity_id, entity_name, details)
+       VALUES ($1, $2, 'global_admin', $3, $4, $5, $6, $7, $8)`,
+      [
+        session.userId,
+        actorName,
+        entry.category,
+        entry.action,
+        entry.entityType,
+        entry.entityId,
+        entry.entityName,
+        entry.details,
+      ],
+    );
+  }
+}

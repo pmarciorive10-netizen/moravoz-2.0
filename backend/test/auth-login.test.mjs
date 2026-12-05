@@ -303,8 +303,14 @@ test('1. Hash de senha scrypt: formato, round-trip e rejeição de adulteração
   const hash2 = await hashPassword(PASSWORD);
   assert.notEqual(hash, hash2);
   assert.equal(await verifyPassword(PASSWORD, hash2), true);
-  // Hash adulterado (um caractere do hash trocado) é rejeitado
-  const tampered = `${hash.slice(0, -1)}${hash.endsWith('A') ? 'B' : 'A'}`;
+  // Hash adulterado (um caractere do meio trocado) é rejeitado.
+  // Nota: trocar o ÚLTIMO caractere era flaky — o último char base64url
+  // da chave derivada (64 bytes) carrega bits de padding, por isso a
+  // troca nem sempre alterava os bytes decodificados e a verificação
+  // por vezes continuava a aceitar. Um char do meio é sempre
+  // significativo e a adulteração é determinística.
+  const mid = Math.floor(hash.length / 2);
+  const tampered = `${hash.slice(0, mid)}${hash[mid] === 'A' ? 'B' : 'A'}${hash.slice(mid + 1)}`;
   assert.equal(await verifyPassword(PASSWORD, tampered), false);
 });
 

@@ -53,9 +53,23 @@ notificação nenhuma nem abria a tela da chamada.
      grande falhar num aparelho, a notificação é mostrada de novo sem
      ele (a notificação nunca se perde por causa do ícone).
    - Tocar no corpo da notificação lança o app; o App lê a chamada
-     em `getInitialPushCall()` e mostra-a quando o socket de
-     sinalização ligar (o toque por socket já passou quando o app
-     estava fechado).
+     em `getInitialPushCall()` e mostra-a logo — mesmo antes do
+     socket ligar. A subscrição dos eventos do push e esta leitura
+     acontecem no arranque, antes de qualquer trabalho de sessão ou
+     de rede: antes, só aconteciam depois de `refreshStoredSession()`
+     (um pedido sem timeout ao backend gratuito, que dorme e demora
+     ~60 s a acordar), e um toque na notificação nesse intervalo
+     perdia-se — o app abria na tela inicial e só um segundo toque
+     abria a tela da chamada. A tela também se mostra durante o
+     carregamento (`loading`); tocar em Atender antes do socket
+     ligar põe o atendimento em fila até à ligação.
+   - **Permissão de ecrã inteiro (Android 14+):** sem ela, a
+     notificação não abre o app em ecrã inteiro com o aparelho
+     bloqueado e é mostrada contraída na cortina, sem os botões
+     Atender/Recusar visíveis. O app deteta-a em nativo (ver
+     `services/full-screen-intent.ts` e `CallKeepAliveModule.kt`) e
+     mostra um aviso na tela inicial com o caminho para as
+     Definições — o Notifee 9.1.8 não expõe este estado.
    - **"Atender" na notificação:** lança o app com `autoAccept`
      (`pressAction.id === 'answer-call'` no `getInitialNotification`
      ou no evento `ACTION_PRESS` em primeiro plano); o App mostra a

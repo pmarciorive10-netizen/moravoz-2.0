@@ -14,11 +14,15 @@ import {
   InvalidAuthTokenError,
 } from './auth.errors';
 import {
-  isMembershipRole,
+  GLOBAL_ADMIN_ROLE,
+  isAuthRole,
+  isGlobalAdminRole,
+  type AnyVerifiedAuthSession,
   type AuthTokenVerifier,
   type SignAuthTokenInput,
   type SignAuthTokenOverrides,
   type VerifiedAuthSession,
+  type VerifiedOwnerSession,
 } from './auth.types';
 import { base64UrlDecode, base64UrlEncode } from './auth.utils';
 
@@ -77,14 +81,29 @@ export class AuthTokenService implements AuthTokenVerifier {
     }
 
     const userId = normalizeUuid(input.userId, 'sub');
-    const tenantId = normalizeUuid(input.tenantId, 'tenant_id');
-    if (!isMembershipRole(input.role)) {
+    if (!isAuthRole(input.role)) {
       throw new InvalidAuthTokenError('Papel (role) inválido para emissão de token.');
+    }
+    // Proprietário: sem tenant e sem unidade — a claim `tenant_id` nem
+    // sequer é emitida. Vínculo de tenant: `tenantId` UUID obrigatório.
+    const isOwner = isGlobalAdminRole(input.role);
+    const tenantId = isOwner
+      ? null
+      : normalizeUuid(input.tenantId, 'tenant_id');
+    if (isOwner && input.tenantId !== null) {
+      throw new InvalidAuthTokenError(
+        'Token do proprietário não pode carregar tenant_id.',
+      );
     }
     const unitId =
       input.unitId === undefined || input.unitId === null
         ? null
         : normalizeUuid(input.unitId, 'unit_id');
+    if (isOwner && unitId !== null) {
+      throw new InvalidAuthTokenError(
+        'Token do proprietário não pode carregar unit_id.',
+      );
+    }
 
     const issuedAt = overrides.issuedAtSeconds ?? Math.floor(Date.now() / 1000);
     const ttlSeconds = overrides.ttlSeconds ?? authJwt.ttlSeconds;
@@ -100,7 +119,6 @@ export class AuthTokenService implements AuthTokenVerifier {
     const header = { ...JWT_HEADER, kid: publicJwk['kid'] as string };
     const payload: Record<string, unknown> = {
       sub: userId,
-      tenant_id: tenantId,
       role: input.role,
       iss: authJwt.issuer,
       aud: authJwt.audience,
@@ -109,6 +127,11 @@ export class AuthTokenService implements AuthTokenVerifier {
       exp: issuedAt + ttlSeconds,
       jti,
     };
+    // Só o vínculo de tenant carrega `tenant_id`/`unit_id`: o token do
+    // proprietário omite ambas as claims (ausência = sem tenant).
+    if (tenantId !== null) {
+      payload['tenant_id'] = tenantId;
+    }
     if (unitId !== null) {
       payload['unit_id'] = unitId;
     }
@@ -124,7 +147,7 @@ export class AuthTokenService implements AuthTokenVerifier {
     return `${signingInput}.${base64UrlEncode(signature)}`;
   }
 
-  verifyAuthToken(rawToken: string): VerifiedAuthSession {
+  verifyAuthToken(rawToken: string): AnyVerifiedAuthSession {
     const authJwt = this.configService.authJwt;
     if (!authJwt.verificationEnabled || !authJwt.publicJwk) {
       throw new AuthConfigurationError(
@@ -226,27 +249,61 @@ export class AuthTokenService implements AuthTokenVerifier {
     }
 
     const userId = normalizeUuid(payload['sub'], 'sub');
-    const tenantId = normalizeUuid(payload['tenant_id'], 'tenant_id');
-    if (!isMembershipRole(payload['role'])) {
+    if (!isAuthRole(payload['role'])) {
       throw new InvalidAuthTokenError('Papel (role) do token inválido.');
+    }
+    const isOwner = isGlobalAdminRole(payload['role']);
+    // `tenant_id` ausente/`null` <=> proprietário; presente <=> vínculo
+    // de tenant. Qualquer mistura (dono com tenant, morador sem tenant)
+    // é rejeitada — um token nunca pode ser as duas coisas.
+    const tenantClaim = payload['tenant_id'];
+    const tenantId =
+      tenantClaim === undefined || tenantClaim === null
+        ? null
+        : normalizeUuid(tenantClaim, 'tenant_id');
+    if (isOwner && tenantId !== null) {
+      throw new InvalidAuthTokenError(
+        'Token do proprietário não pode carregar tenant_id.',
+      );
+    }
+    if (!isOwner && tenantId === null) {
+      throw new InvalidAuthTokenError('Claim tenant_id ausente ou inválida.');
     }
     const unitId =
       payload['unit_id'] === undefined || payload['unit_id'] === null
         ? null
         : normalizeUuid(payload['unit_id'], 'unit_id');
+    if (isOwner && unitId !== null) {
+      throw new InvalidAuthTokenError(
+        'Token do proprietário não pode carregar unit_id.',
+      );
+    }
 
-    return Object.freeze({
+    const base = {
       userId,
-      tenantId,
-      role: payload['role'],
-      unitId,
       issuer: authJwt.issuer,
       audience: authJwt.audience,
       issuedAt: iat,
       expiresAt: exp,
       jti,
       kid,
+    };
+    if (isOwner) {
+      const ownerSession: VerifiedOwnerSession = Object.freeze({
+        ...base,
+        tenantId: null,
+        role: GLOBAL_ADMIN_ROLE,
+        unitId: null,
+      });
+      return ownerSession;
+    }
+    const tenantSession: VerifiedAuthSession = Object.freeze({
+      ...base,
+      tenantId: tenantId as string,
+      role: payload['role'] as VerifiedAuthSession['role'],
+      unitId,
     });
+    return tenantSession;
   }
 
   private nextJti(issuedAtSeconds: number): number {

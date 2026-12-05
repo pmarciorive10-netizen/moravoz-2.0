@@ -8,6 +8,7 @@ import {
 import type { Server, Socket } from 'socket.io';
 import { AuthSessionService } from '../auth/auth-session.service';
 import { AuthTokenService } from '../auth/auth-token.service';
+import { InvalidAuthTokenError } from '../auth/auth.errors';
 import type { MembershipRole } from '../auth/auth.types';
 import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.service';
 import {
@@ -378,6 +379,14 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       rawToken,
       async () => true,
     );
+    // `withNeonValidatedSession` já rejeitou o token do proprietário;
+    // este teste é o estreitamento de tipo (e defesa em profundidade):
+    // a partir daqui a sessão é de tenant, com `tenantId` UUID.
+    if (session.tenantId === null) {
+      throw new InvalidAuthTokenError(
+        'Sessão do proprietário não dá acesso a dados de tenant.',
+      );
+    }
     socket.data = {
       kind: 'resident',
       userId: session.userId,

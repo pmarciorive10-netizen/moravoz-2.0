@@ -107,6 +107,20 @@ export const styles = StyleSheet.create({
     color: '#1E40AF',
     fontSize: 14,
   },
+  // Aviso (não é erro): ex. a permissão de ecrã inteiro por conceder.
+  warningBox: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 16,
+  },
+  warningText: {
+    color: '#92400E',
+    fontSize: 14,
+    marginBottom: 8,
+  },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',

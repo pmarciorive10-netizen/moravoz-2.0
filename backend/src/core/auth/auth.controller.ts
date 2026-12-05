@@ -33,7 +33,8 @@ interface LoginResponseBody {
   readonly expiresInSeconds: number;
   readonly user: {
     readonly id: string;
-    readonly tenantId: string;
+    /** `null` só para o proprietário (sem vínculo, âmbito global). */
+    readonly tenantId: string | null;
     readonly role: string;
     readonly unitId: string | null;
   };
@@ -46,7 +47,8 @@ interface RefreshResponseBody {
   readonly expiresInSeconds: number;
   readonly user: {
     readonly id: string;
-    readonly tenantId: string;
+    /** `null` só para o proprietário (sem vínculo, âmbito global). */
+    readonly tenantId: string | null;
     readonly role: string;
     readonly unitId: string | null;
   };
@@ -59,7 +61,9 @@ interface RefreshResponseBody {
  * emite o JWT Ed25519 SÓ depois dessa verificação. Falhas de credencial
  * respondem sempre 401 com a mesma mensagem genérica; vários vínculos
  * ativos sem `tenantId` respondem 409 com a lista de empresas para o
- * cliente escolher (a senha já foi verificada nesse caso).
+ * cliente escolher (a senha já foi verificada nesse caso). O
+ * proprietário (`users.is_global_admin`) entra sem vínculo: o token
+ * tem `role: 'global_admin'` e `user.tenantId: null`.
  *
  * `POST /auth/refresh` (público, sem guard): troca um refresh token
  * válido por um access token novo + um refresh token novo (rotação).
@@ -78,7 +82,9 @@ interface RefreshResponseBody {
  * (`validateSessionInDbNeon`), porque o schema `auth` do pg_session_jwt
  * pertence a `cloud_admin` e não pode ser concedido às roles de runtime
  * — ver `AuthSessionService`. Devolve apenas a visão pública da sessão
- * — nunca o token nem dados sensíveis.
+ * — nunca o token nem dados sensíveis. Para o proprietário, valida a
+ * conta (`active` + `is_global_admin`) pelo pool global e devolve
+ * `{tenantId: null, role: 'global_admin', unitId: null}`.
  */
 @Controller('auth')
 export class AuthController {

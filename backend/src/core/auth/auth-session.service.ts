@@ -10,6 +10,7 @@ import {
   toAuthSessionView,
   type AuthSessionView,
   type VerifiedAuthSession,
+  type VerifiedOwnerSession,
 } from './auth.types';
 
 /**
@@ -66,10 +67,41 @@ export class AuthSessionService {
    * (`app.current_tenant_id` / `app.current_access_scope`).
    * `withAuthenticatedOperation` continua disponível para Postgres
    * auto-hospedado, onde o GRANT sobre `auth` é possível.
+   *
+   * Proprietário (`role: 'global_admin'`, sem tenant): não há vínculo
+   * para confirmar — valida-se a conta no banco pelo pool global
+   * dedicado (`users` tem de estar `active` e continuar com
+   * `is_global_admin = TRUE`); a sessão fica sob o escopo
+   * `global_admin`, nunca sob um tenant.
    */
   async validateSessionInDbNeon(rawToken: string): Promise<AuthSessionView> {
-    return this.withNeonValidatedSession(rawToken, async (_executor, session) =>
-      toAuthSessionView(session),
+    const session = this.authTokenService.verifyAuthToken(rawToken);
+    if (session.role === 'global_admin') {
+      return this.tenantContextService.runWithVerifiedGlobalAdmin(
+        'validação da sessão do proprietário em GET /auth/me',
+        () =>
+          this.authContextService.runWithVerifiedAuthSession(session, () =>
+            this.databaseAccessService.withCredentialLookup(async (executor) => {
+              const result = await executor.query<{
+                is_global_admin?: unknown;
+                status?: unknown;
+              }>(
+                `SELECT is_global_admin, status
+                   FROM moravoz_core.users
+                  WHERE id = $1`,
+                [session.userId],
+              );
+              const row = result.rows[0];
+              if (!row || row.is_global_admin !== true || row.status !== 'active') {
+                throw new InvalidAuthTokenError();
+              }
+              return toAuthSessionView(session);
+            }),
+          ),
+      );
+    }
+    return this.withNeonValidatedSession(rawToken, async (_executor, tenantSession) =>
+      toAuthSessionView(tenantSession),
     );
   }
 
@@ -79,6 +111,12 @@ export class AuthSessionService {
    * Dentro da operação, a sessão verificada e o contexto de tenant
    * estão disponíveis — é o caminho que `GET /guest/visits` usa para
    * listar os pedidos do condomínio do utilizador autenticado.
+   *
+   * Só aceita sessões de tenant: o token do proprietário
+   * (`global_admin`, sem tenant) é rejeitado aqui — dados de tenant
+   * nunca são lidos com ele. O dono usa `GET /auth/me` e o painel,
+   * por endpoints próprios sob escopo global (`/admin/*`,
+   * `AuthSessionService.withOwnerValidatedSession`).
    */
   async withNeonValidatedSession<T>(
     rawToken: string,
@@ -88,6 +126,11 @@ export class AuthSessionService {
     ) => Promise<T>,
   ): Promise<T> {
     const session = this.authTokenService.verifyAuthToken(rawToken);
+    if (session.role === 'global_admin' || session.tenantId === null) {
+      throw new InvalidAuthTokenError(
+        'Sessão do proprietário não dá acesso a dados de tenant.',
+      );
+    }
     return this.tenantContextService.runWithVerifiedTenant(session.tenantId, () =>
       this.authContextService.runWithVerifiedAuthSession(session, () =>
         this.databaseAccessService.withTenantTransaction(async (executor) => {
@@ -113,6 +156,64 @@ export class AuthSessionService {
           return operation(executor, session);
         }),
       ),
+    );
+  }
+
+  /**
+   * Executa `operation` depois da validação da sessão do proprietário
+   * no banco, sob o escopo `global_admin` (o caminho que o painel do
+   * dono usa — `AdminService`).
+   *
+   * - Só aceita sessões `global_admin` (token de tenant é rejeitado
+   *   aqui, tal como o token do dono é rejeitado em
+   *   `withNeonValidatedSession`);
+   * - valida a conta no banco pelo pool global dedicado (`users` tem
+   *   de estar `active` e continuar com `is_global_admin = TRUE`);
+   * - corre a operação dentro de `withGlobalAdminTransaction` (pool
+   *   dedicado `moravoz_global_admin`, `app.current_access_scope =
+   *   'global_admin'`), por isso o RLS vê todas as organizações e
+   *   a tabela de auditoria — e nunca dados de tenant pelo pool comum.
+   */
+  async withOwnerValidatedSession<T>(
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      session: VerifiedOwnerSession,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const session = this.authTokenService.verifyAuthToken(rawToken);
+    if (session.role !== 'global_admin' || session.tenantId !== null) {
+      throw new InvalidAuthTokenError(
+        'Só a sessão do proprietário dá acesso ao painel do dono.',
+      );
+    }
+    return this.tenantContextService.runWithVerifiedGlobalAdmin(
+      'operação do painel do proprietário',
+      () =>
+        this.authContextService.runWithVerifiedAuthSession(session, () =>
+          this.databaseAccessService.withGlobalAdminTransaction(
+            async (executor) => {
+              const result = await executor.query<{
+                is_global_admin?: unknown;
+                status?: unknown;
+              }>(
+                `SELECT is_global_admin, status
+                   FROM moravoz_core.users
+                  WHERE id = $1`,
+                [session.userId],
+              );
+              const row = result.rows[0];
+              if (
+                !row ||
+                row.is_global_admin !== true ||
+                row.status !== 'active'
+              ) {
+                throw new InvalidAuthTokenError();
+              }
+              return operation(executor, session);
+            },
+          ),
+        ),
     );
   }
 

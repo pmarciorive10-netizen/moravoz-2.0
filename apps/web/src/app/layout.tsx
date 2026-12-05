@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import SiteChrome from '../components/site-chrome';
 import '../styles/globals.css';
 
 export const metadata: Metadata = {
@@ -14,25 +14,7 @@ export default function RootLayout({
   return (
     <html lang="pt-BR">
       <body>
-        <header className="site-header">
-          <div className="container">
-            <Link className="brand" href="/">
-              Mora<span>Voz</span>
-            </Link>
-            <nav className="site-nav" aria-label="Navegação principal">
-              <Link href="/">Início</Link>
-              <Link href="/login">Entrar</Link>
-              <Link href="/painel">Painel</Link>
-            </nav>
-          </div>
-        </header>
-        <main>{children}</main>
-        <footer className="site-footer">
-          <div className="container">
-            MoraVoz 2.0 — Ambiente de testes. Conectado ao backend de testes
-            do MoraVoz.
-          </div>
-        </footer>
+        <SiteChrome>{children}</SiteChrome>
       </body>
     </html>
   );

@@ -56,9 +56,9 @@ definido em `app.current_tenant_id`.
 | Claim | Origem / regra |
 |---|---|
 | `sub` | UUID do usuário (`moravoz_core.users.id`) |
-| `tenant_id` | UUID da organização |
-| `role` | um dos papéis de `organization_memberships` (`org_admin`, `syndic`, `doorman`, `technician`, `resident_owner`, `resident`, `dependent`) |
-| `unit_id` | opcional; obrigatório para papéis de moradia, ausente para gestão/operação |
+| `tenant_id` | UUID da organização — **ausente no token do proprietário** (sem vínculo; ver «Login do dono / proprietário») |
+| `role` | um dos papéis de `organization_memberships` (`org_admin`, `syndic`, `doorman`, `technician`, `resident_owner`, `resident`, `dependent`) — ou `'global_admin'`, só para o proprietário |
+| `unit_id` | opcional; obrigatório para papéis de moradia, ausente para gestão/operação — e sempre ausente no token do proprietário |
 | `iss` / `aud` | `AUTH_JWT_ISSUER` / `AUTH_JWT_AUDIENCE` (padrão `moravoz`) |
 | `iat` / `nbf` / `exp` | TTL curto (padrão 900 s) |
 | `jti` | inteiro estritamente crescente por processo (época em segundos + contador); o `pg_session_jwt` exige `jti` crescente dentro de cada sessão — como cada transação autenticada usa uma sessão limpa (`DISCARD ALL`), um `jti` por token é suficiente |
@@ -166,6 +166,114 @@ Em memória, por chave `e-mail|IP`: 5 falhas em 15 min -> 429, com
 atraso de 100 ms por falha; sucesso limpa o contador. O estado
 perde-se a cada reinício e não é partilhado entre réplicas — em
 produção, usar limite distribuído (ex.: Redis) + CAPTCHA/bloqueio.
+
+## Login do dono / proprietário (`is_global_admin`)
+
+Decisão do Marcio (04/12/2026): ele é o DONO (proprietário) da
+plataforma — regista e controla TODOS os condomínios e residências —
+e não um `org_admin` de um só condomínio. A conta dele
+(`p.marciorive10@gmail.com`) existe sem nenhum vínculo, e o login
+exigia um vínculo ativo, por isso era sempre recusada com 401. Esta
+secção documenta o caminho que faltava. Migration `0009`
+(`infrastructure/postgres/migrations/0009_owner_login.sql`).
+
+### Coluna e marcação
+
+- `moravoz_core.users.is_global_admin BOOLEAN NOT NULL DEFAULT FALSE`
+  — a marca do dono. Só a conta do Marcio recebe `TRUE`, por operação
+  manual auditável (UPDATE direto, como `moravoz_global_admin`); nunca
+  por seed, nunca por omissão, e nunca em mais nenhuma conta sem
+  decisão explícita do dono.
+- A coluna NÃO cria papel em `organization_memberships`: o dono
+  continua sem vínculo. Não existe (nem passa a existir) um papel
+  `'global_admin'` nessa tabela.
+- `moravoz_core.refresh_tokens.tenant_id` passou a NULLABLE na mesma
+  migration: a sessão de refresh do dono não tem condomínio
+  (`tenant_id IS NULL`). As políticas RLS da tabela usam
+  `can_access_tenant(tenant_id)`, que no escopo `global_admin` (o
+  único com privilégios na tabela) devolve TRUE mesmo com `tenant_id`
+  NULL — nada muda para as sessões de tenant.
+
+### Token do dono
+
+- Emissão (`AuthTokenService.signAuthToken`): `role: 'global_admin'`,
+  `tenantId: null`, `unitId` ausente — o token NÃO carrega a claim
+  `tenant_id` nem `unit_id`. A sessão verificada é
+  `VerifiedOwnerSession` (`tenantId: null`, `role: 'global_admin'`),
+  distinta de `VerifiedAuthSession` (tenant) — os serviços de dados de
+  tenant continuam a receber só sessões de tenant, por tipo.
+- Verificação: `tenant_id` ausente/`null` <=> proprietário; presente
+  <=> vínculo de tenant. Qualquer mistura é rejeitada — dono com
+  `tenant_id`/`unit_id`, ou morador sem `tenant_id` — tanto na emissão
+  como na verificação. Um token nunca pode ser as duas coisas.
+- `GET /auth/me` devolve
+  `{userId, tenantId: null, role: 'global_admin', unitId: null}`.
+
+### Login, refresh e logout do dono
+
+- `POST /auth/login`: e-mail/senha verificados como sempre (scrypt,
+  mesmo 401 genérico em qualquer falha, mesmo rate-limit). Conta
+  `active` + `is_global_admin = TRUE` entra SEM vínculo — sem seleção
+  de tenant, e um `tenantId` no corpo é ignorado. A precedência é do
+  dono: uma conta marcada entra sempre como proprietária, mesmo que
+  venha a ter vínculos. Utilizador normal sem vínculo continua 401, e
+  utilizador com vínculo continua exatamente igual.
+- `POST /auth/refresh`: o refresh token do dono (guardado com
+  `tenant_id` NULL) renova para um novo access token de proprietário.
+  A cada refresh confirma-se só a conta — `active` e
+  `is_global_admin = TRUE`; sem a marca (ou suspensa), é 401 e o
+  token é revogado. Rotação e deteção de reutilização (revoga a
+  família) iguais às de tenant.
+- `POST /auth/logout`: revoga a família (ou todas as sessões do dono)
+  com o predicado NULL-aware
+  `(tenant_id = $n OR ($n::uuid IS NULL AND tenant_id IS NULL))` —
+  `tenant_id = NULL` nunca encontraria a linha.
+- `GET /auth/me` do dono valida a conta no banco pelo pool global
+  dedicado (`users` tem de estar `active` e continuar com
+  `is_global_admin = TRUE`), sob o escopo `global_admin` — nunca sob
+  um tenant. Se a marca for retirada ou a conta suspensa depois do
+  login, o `/auth/me` seguinte recusa o token (o access token em si
+  continua válido até ao `exp`, como todos os outros).
+
+### O que o dono pode e NÃO pode fazer
+
+Pode:
+
+- `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout` e
+  `GET /auth/me` com a sessão de proprietário;
+- os endpoints do painel do proprietário (`/admin/*`, ver
+  `docs/architecture/admin-panel.md`): registo de condomínios,
+  residências e casas de temporada, gestão de módulos de portão e
+  relatório de auditoria — validados por
+  `AuthSessionService.withOwnerValidatedSession`, sob o escopo
+  `global_admin` e o pool dedicado `moravoz_global_admin`.
+
+NÃO pode — por desenho, fail-closed:
+
+- Ler, escrever ou listar dados de nenhum tenant com o token do dono:
+  `AuthSessionService.withNeonValidatedSession` e
+  `DatabaseAccessService.withAuthenticatedTenantTransaction` rejeitam
+  a sessão de proprietário antes de qualquer consulta
+  (`InvalidAuthTokenError` -> 401). Chamadas, portão, visitas de
+  convidados, push e sinalização WebRTC continuam a exigir sessão de
+  tenant com vínculo ativo — o dono não recebe chamadas nem abre
+  portões com este token.
+- O token do dono nunca passa por `auth.jwt_session_init()` nem por
+  `auth.session()`: não há `tenant_id` para o `pg_session_jwt`
+  devolver, e o caminho Neon (`validateSessionInDbNeon`) não usa a
+  extensão — a segunda camada de validação do dono é a consulta à
+  conta no banco, pelo pool global.
+
+### Testes
+
+`backend/test/auth-owner-login.test.mjs` (11 testes): emissão e
+verificação do token do dono, rejeição das misturas dono/tenant,
+login do dono sem vínculo (200 + refresh com `tenant_id` NULL), senha
+errada e conta suspensa (401 genérico), utilizador normal sem vínculo
+(401) e com vínculo (inalterado), `/auth/me` do dono e recusa após
+remoção da marca/suspensão, rejeição do token do dono em dados de
+tenant, refresh do dono (rotação, reutilização revoga a família,
+recusa sem a marca) e logout do dono (uma sessão e todas).
 
 ## Refresh token rotativo (sessão longa)
 

@@ -1,0 +1,1152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { generateKeyPairSync } from 'node:crypto';
+import { UnauthorizedException } from '@nestjs/common';
+
+import {
+  validateBackendEnv,
+} from '../dist/config/env.validation.js';
+import { AppConfigService } from '../dist/config/config.service.js';
+import { TenantContextService } from '../dist/core/tenancy/tenant-context.service.js';
+import { DatabaseAccessService } from '../dist/core/database/database-access.service.js';
+import { SanitizedLoggerService } from '../dist/shared/logging/sanitized-logger.service.js';
+import { AuthContextService } from '../dist/core/auth/auth-context.service.js';
+import { AuthSessionService } from '../dist/core/auth/auth-session.service.js';
+import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
+import { JwtAuthGuard } from '../dist/core/auth/auth.guard.js';
+import { InvalidAuthTokenError } from '../dist/core/auth/auth.errors.js';
+import { AdminService } from '../dist/core/admin/admin.service.js';
+import { AdminController } from '../dist/core/admin/admin.controller.js';
+
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const OWNER_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const OWNER_EMAIL = 'dono@moravoz.local';
+const EMAIL_A = 'teste@moravoz.local';
+
+function makeTestKeyPair(kid = 'test-kid-1') {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const publicJwk = { ...publicKey.export({ format: 'jwk' }), kid };
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  return { publicKey, privateKey, publicJwk, privatePem };
+}
+
+function createBaseTestEnv(keyPair, overrides = {}) {
+  return {
+    NODE_ENV: 'test',
+    PORT: '3001',
+    CORS_ALLOWED_ORIGINS: 'https://admin.moravoz.local',
+    DATABASE_HOST: '127.0.0.1',
+    DATABASE_PORT: '1',
+    DATABASE_NAME: 'moravoz_test_db',
+    DATABASE_USER: 'moravoz_app',
+    DATABASE_PASSWORD: 'test-only-ephemeral-value',
+    DATABASE_SSL_MODE: 'disable',
+    DATABASE_POOL_MAX: '5',
+    AUTH_JWT_ISSUER: 'moravoz',
+    AUTH_JWT_AUDIENCE: 'moravoz',
+    AUTH_JWT_TTL_SECONDS: '900',
+    AUTH_JWT_PUBLIC_JWK: JSON.stringify(keyPair.publicJwk),
+    AUTH_JWT_PRIVATE_KEY_PEM: keyPair.privatePem,
+    ...overrides,
+  };
+}
+
+function makeUsers() {
+  return [
+    {
+      id: OWNER_ID,
+      full_name: 'Dono Teste',
+      email: OWNER_EMAIL,
+      status: 'active',
+      is_global_admin: true,
+    },
+    {
+      id: USER_A,
+      full_name: 'Utilizador Teste',
+      email: EMAIL_A,
+      status: 'active',
+      is_global_admin: false,
+    },
+  ];
+}
+
+/**
+ * Pool em memória que simula o pool DEDICADO `moravoz_global_admin`
+ * para o painel do dono: organizações, módulos, auditoria, unidades
+ * e vínculos (só para as contagens). As consultas do `AdminService`
+ * trazem marcadores `-- admin:<nome>`; o fake casa por marcador e
+ * devolve linhas no mesmo formato do PostgreSQL (contagens como
+ * número, datas ISO).
+ */
+function createFakeGlobalAdminPool(users, store) {
+  let idCounter = 0;
+  const nextId = () => {
+    idCounter += 1;
+    return `00000000-0000-4000-8000-${String(idCounter).padStart(12, '0')}`;
+  };
+  let seq = 0;
+  const nowIso = () => {
+    seq += 1;
+    return new Date(Date.now() + seq).toISOString();
+  };
+
+  function countsFor(orgId) {
+    const unitCount = store.units.filter(
+      (u) => u.tenant_id === orgId && u.status === 'active',
+    ).length;
+    const residentCount = store.memberships.filter(
+      (m) =>
+        m.tenant_id === orgId &&
+        m.status === 'active' &&
+        ['resident_owner', 'resident', 'dependent'].includes(m.role),
+    ).length;
+    const devices = store.devices.filter((d) => d.tenant_id === orgId);
+    const deviceCount = devices.filter((d) => d.status !== 'revoked').length;
+    const onlineDeviceCount = devices.filter(
+      (d) =>
+        d.status === 'active' &&
+        d.last_seen_at !== null &&
+        Date.now() - new Date(d.last_seen_at).getTime() < 5 * 60 * 1000,
+    ).length;
+    return { unitCount, residentCount, deviceCount, onlineDeviceCount };
+  }
+
+  function orgRow(org) {
+    const { unitCount, residentCount, deviceCount, onlineDeviceCount } =
+      countsFor(org.id);
+    // O PostgreSQL devolve os aliases das contagens em snake_case.
+    return {
+      ...org,
+      unit_count: unitCount,
+      resident_count: residentCount,
+      device_count: deviceCount,
+      online_device_count: onlineDeviceCount,
+    };
+  }
+
+  function deviceRow(device) {
+    return { ...device };
+  }
+
+  function auditRow(entry) {
+    return { ...entry };
+  }
+
+  function makeClient() {
+    const state = { scope: '' };
+    return {
+      isBroken: () => false,
+      async query(text, params = []) {
+        if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+          return { rows: [], rowCount: 0 };
+        }
+        if (text === 'DISCARD ALL') {
+          state.scope = '';
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.startsWith('SELECT set_config($1, $2, true)')) {
+          const [k1, v1, k2, v2] = params;
+          if (k1 === 'app.current_access_scope') state.scope = v1;
+          if (k2 === 'app.current_access_scope') state.scope = v2;
+          return { rows: [{ set_config: v1 }], rowCount: 1 };
+        }
+        if (state.scope !== 'global_admin') {
+          return { rows: [], rowCount: 0 };
+        }
+
+        // Nome do ator (snapshot para a auditoria).
+        if (text.includes('admin:actor-name')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          return {
+            rows: user ? [{ full_name: user.full_name }] : [],
+            rowCount: user ? 1 : 0,
+          };
+        }
+        // Validação da conta do dono (is_global_admin + active).
+        if (text.includes('FROM moravoz_core.users')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          if (!user) {
+            return { rows: [], rowCount: 0 };
+          }
+          return {
+            rows: [
+              {
+                id: user.id,
+                full_name: user.full_name,
+                is_global_admin: user.is_global_admin,
+                status: user.status,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+
+        if (text.includes('admin:list-organizations')) {
+          const [typeFilter, includeArchived] = params;
+          const rows = store.organizations
+            .filter(
+              (o) =>
+                (typeFilter === null || o.organization_type === typeFilter) &&
+                (includeArchived === true || o.status !== 'archived'),
+            )
+            .sort((a, b) => b.seq - a.seq)
+            .map(orgRow);
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:get-organization')) {
+          const [id] = params;
+          const org = store.organizations.find((o) => o.id === id);
+          if (!org) {
+            return { rows: [], rowCount: 0 };
+          }
+          return { rows: [orgRow(org)], rowCount: 1 };
+        }
+        if (text.includes('admin:check-organization-slug')) {
+          const [slug] = params;
+          const found = store.organizations.some((o) => o.slug === slug);
+          return { rows: found ? [{ '1': 1 }] : [], rowCount: found ? 1 : 0 };
+        }
+        if (text.includes('admin:insert-organization')) {
+          const [
+            name,
+            slug,
+            document_number,
+            organization_type,
+            timezone,
+            logo_url,
+            address,
+            latitude,
+            longitude,
+            plan,
+            entrance_photo_url,
+            declared_unit_count,
+          ] = params;
+          const stamp = nowIso();
+          const org = {
+            id: nextId(),
+            seq,
+            name,
+            slug,
+            document_number,
+            organization_type,
+            status: 'active',
+            timezone,
+            logo_url,
+            address,
+            latitude,
+            longitude,
+            plan,
+            entrance_photo_url,
+            declared_unit_count,
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          store.organizations.push(org);
+          return { rows: [{ ...org }], rowCount: 1 };
+        }
+        if (text.includes('admin:update-organization')) {
+          const [
+            id,
+            name,
+            plan,
+            logo_url,
+            address,
+            latitude,
+            longitude,
+            entrance_photo_url,
+            declared_unit_count,
+            status,
+          ] = params;
+          const org = store.organizations.find((o) => o.id === id);
+          if (!org) {
+            return { rows: [], rowCount: 0 };
+          }
+          Object.assign(org, {
+            name,
+            plan,
+            logo_url,
+            address,
+            latitude,
+            longitude,
+            entrance_photo_url,
+            declared_unit_count,
+            status,
+            updated_at: nowIso(),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes('admin:archive-organization')) {
+          const [id] = params;
+          const org = store.organizations.find((o) => o.id === id);
+          if (!org || org.status === 'archived') {
+            return { rows: [], rowCount: 0 };
+          }
+          org.status = 'archived';
+          org.updated_at = nowIso();
+          return { rows: [{ id }], rowCount: 1 };
+        }
+        if (text.includes('admin:require-active-organization')) {
+          const [id] = params;
+          const org = store.organizations.find((o) => o.id === id);
+          if (!org) {
+            return { rows: [], rowCount: 0 };
+          }
+          return {
+            rows: [
+              { id: org.id, name: org.name, slug: org.slug, status: org.status },
+            ],
+            rowCount: 1,
+          };
+        }
+
+        if (text.includes('admin:list-gate-devices')) {
+          const [orgId] = params;
+          const rows = store.devices
+            .filter((d) => d.tenant_id === orgId && d.status !== 'revoked')
+            .sort((a, b) => b.seq - a.seq)
+            .map(deviceRow);
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:check-device-hardware-uid')) {
+          const [uid] = params;
+          const found = store.devices.some((d) => d.hardware_uid === uid);
+          return { rows: found ? [{ '1': 1 }] : [], rowCount: found ? 1 : 0 };
+        }
+        if (text.includes('admin:check-device-code')) {
+          const [orgId, code] = params;
+          const found = store.devices.some(
+            (d) => d.tenant_id === orgId && d.device_code === code,
+          );
+          return { rows: found ? [{ '1': 1 }] : [], rowCount: found ? 1 : 0 };
+        }
+        if (text.includes('admin:insert-gate-device')) {
+          const [
+            tenant_id,
+            name,
+            device_code,
+            hardware_uid,
+            device_type,
+            activation_type,
+            relay_channel,
+            pulse_duration_ms,
+            mqtt_client_id,
+            mqtt_topic_prefix,
+            firmware_version,
+            wifi_ssid,
+          ] = params;
+          const stamp = nowIso();
+          const device = {
+            id: nextId(),
+            seq,
+            tenant_id,
+            name,
+            device_code,
+            hardware_uid,
+            device_type,
+            activation_type,
+            relay_channel,
+            pulse_duration_ms,
+            mqtt_client_id,
+            mqtt_topic_prefix,
+            firmware_version,
+            wifi_ssid,
+            status: 'provisioning',
+            last_seen_at: null,
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          store.devices.push(device);
+          return { rows: [deviceRow(device)], rowCount: 1 };
+        }
+        if (text.includes('admin:get-gate-device')) {
+          const [orgId, deviceId] = params;
+          const device = store.devices.find(
+            (d) =>
+              d.tenant_id === orgId &&
+              d.id === deviceId &&
+              d.status !== 'revoked',
+          );
+          if (!device) {
+            return { rows: [], rowCount: 0 };
+          }
+          return { rows: [deviceRow(device)], rowCount: 1 };
+        }
+        if (text.includes('admin:update-gate-device')) {
+          const [
+            orgId,
+            deviceId,
+            name,
+            activation_type,
+            relay_channel,
+            pulse_duration_ms,
+            wifi_ssid,
+            firmware_version,
+            status,
+          ] = params;
+          const device = store.devices.find(
+            (d) => d.tenant_id === orgId && d.id === deviceId,
+          );
+          if (!device) {
+            return { rows: [], rowCount: 0 };
+          }
+          Object.assign(device, {
+            name,
+            activation_type,
+            relay_channel,
+            pulse_duration_ms,
+            wifi_ssid,
+            firmware_version,
+            status,
+            updated_at: nowIso(),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes('admin:revoke-gate-device')) {
+          const [orgId, deviceId] = params;
+          const device = store.devices.find(
+            (d) => d.tenant_id === orgId && d.id === deviceId,
+          );
+          if (!device || device.status === 'revoked') {
+            return { rows: [], rowCount: 0 };
+          }
+          device.status = 'revoked';
+          device.updated_at = nowIso();
+          return { rows: [{ id: deviceId }], rowCount: 1 };
+        }
+
+        if (text.includes('admin:insert-audit-log')) {
+          const [
+            actor_user_id,
+            actor_name,
+            category,
+            action,
+            entity_type,
+            entity_id,
+            entity_name,
+            details,
+          ] = params;
+          const entry = {
+            id: nextId(),
+            seq,
+            actor_user_id,
+            actor_name,
+            actor_role: 'global_admin',
+            category,
+            action,
+            entity_type,
+            entity_id,
+            entity_name,
+            details,
+            created_at: nowIso(),
+          };
+          store.audit.push(entry);
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes('admin:list-audit-log')) {
+          const [category, limit] = params;
+          const rows = store.audit
+            .filter((e) => category === null || e.category === category)
+            .sort((a, b) => b.seq - a.seq)
+            .slice(0, limit)
+            .map(auditRow);
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:summary')) {
+          const active = store.organizations.filter((o) => o.status !== 'archived');
+          const condominiums = active.filter(
+            (o) => o.organization_type === 'condominium',
+          ).length;
+          const residences = active.filter(
+            (o) => o.organization_type === 'residence',
+          ).length;
+          const seasonalHouses = active.filter(
+            (o) => o.organization_type === 'seasonal_house',
+          ).length;
+          const devicesTotal = store.devices.filter(
+            (d) => d.status !== 'revoked',
+          ).length;
+          const devicesOnline = store.devices.filter(
+            (d) =>
+              d.status === 'active' &&
+              d.last_seen_at !== null &&
+              Date.now() - new Date(d.last_seen_at).getTime() < 5 * 60 * 1000,
+          ).length;
+          const today = new Date();
+          const auditEventsToday = store.audit.filter((e) => {
+            const at = new Date(e.created_at);
+            return (
+              at.getFullYear() === today.getFullYear() &&
+              at.getMonth() === today.getMonth() &&
+              at.getDate() === today.getDate()
+            );
+          }).length;
+          return {
+            rows: [
+              {
+                condominiums,
+                residences,
+                seasonal_houses: seasonalHouses,
+                devices_online: devicesOnline,
+                devices_total: devicesTotal,
+                audit_events_today: auditEventsToday,
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release() {},
+    };
+  }
+
+  return {
+    isConfigured: () => true,
+    async checkHealth() {
+      return { status: 'up', latencyMs: 1 };
+    },
+    async connect() {
+      return makeClient();
+    },
+  };
+}
+
+function createForbiddenAppPool() {
+  return {
+    isConfigured: () => true,
+    async checkHealth() {
+      return { status: 'up', latencyMs: 1 };
+    },
+    async connect() {
+      throw new Error('o painel do dono nunca deve usar o pool comum moravoz_app');
+    },
+  };
+}
+
+function emptyStore() {
+  return {
+    organizations: [],
+    devices: [],
+    audit: [],
+    units: [],
+    memberships: [],
+  };
+}
+
+async function makeAdminStack(users, store) {
+  const keyPair = makeTestKeyPair();
+  const config = validateBackendEnv(createBaseTestEnv(keyPair));
+  const configService = new AppConfigService(config);
+  const tokenService = new AuthTokenService(configService);
+  const tenantContext = new TenantContextService();
+  const logger = new SanitizedLoggerService(tenantContext);
+  const authContext = new AuthContextService();
+  const appPool = createForbiddenAppPool();
+  const globalAdminPool = createFakeGlobalAdminPool(users, store);
+  const dbAccess = new DatabaseAccessService(
+    appPool,
+    tenantContext,
+    logger,
+    globalAdminPool,
+  );
+  const authSessionService = new AuthSessionService(
+    tokenService,
+    dbAccess,
+    authContext,
+    tenantContext,
+  );
+  const adminService = new AdminService(dbAccess, authSessionService);
+  const controller = new AdminController(adminService);
+  const guard = new JwtAuthGuard(tokenService);
+  return { tokenService, authSessionService, adminService, controller, guard, store };
+}
+
+function ownerToken(tokenService) {
+  return tokenService.signAuthToken({
+    userId: OWNER_ID,
+    tenantId: null,
+    role: 'global_admin',
+  });
+}
+
+function tenantToken(tokenService) {
+  return tokenService.signAuthToken({
+    userId: USER_A,
+    tenantId: TENANT_A,
+    role: 'syndic',
+  });
+}
+
+function fakeHttpRequest(token) {
+  return {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    authSession: undefined,
+    authToken: token,
+  };
+}
+
+function fakeExecutionContext(request) {
+  return {
+    switchToHttp: () => ({ getRequest: () => request }),
+  };
+}
+
+const CONDO_BODY = {
+  name: 'Residencial Vista Alegre',
+  type: 'condominium',
+  plan: 'professional',
+  address: 'Av. das Nações, 1450 · São Paulo, SP',
+  latitude: -23.5614,
+  longitude: -46.6559,
+  declaredUnitCount: 48,
+  logoUrl: 'https://exemplo.local/logo.png',
+  entrancePhotoUrl: 'https://exemplo.local/entrada.jpg',
+};
+
+test('1. Dono lista organizações vazias; resumo zerado', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+
+  const list = await adminService.listOrganizations(ownerToken(tokenService));
+  assert.deepEqual(list, []);
+
+  const summary = await adminService.getSummary(ownerToken(tokenService));
+  assert.deepEqual(summary, {
+    condominiums: 0,
+    residences: 0,
+    seasonalHouses: 0,
+    totalOrganizations: 0,
+    devicesOnline: 0,
+    devicesOffline: 0,
+    devicesTotal: 0,
+    auditEventsToday: 0,
+  });
+});
+
+test('2. Dono cria condomínio: slug, contagens e auditoria', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const created = await adminService.createOrganization(token, CONDO_BODY);
+  assert.equal(created.name, 'Residencial Vista Alegre');
+  assert.equal(created.slug, 'residencial-vista-alegre');
+  assert.equal(created.type, 'condominium');
+  assert.equal(created.plan, 'professional');
+  assert.equal(created.status, 'active');
+  assert.equal(created.address, 'Av. das Nações, 1450 · São Paulo, SP');
+  assert.equal(created.latitude, -23.5614);
+  assert.equal(created.longitude, -46.6559);
+  assert.equal(created.declaredUnitCount, 48);
+  assert.equal(created.unitCount, 0);
+  assert.equal(created.residentCount, 0);
+  assert.equal(created.deviceCount, 0);
+  assert.ok(created.id);
+  assert.ok(created.createdAt);
+
+  // O mesmo nome duas vezes gera slug com sufixo, não erro.
+  const second = await adminService.createOrganization(token, {
+    ...CONDO_BODY,
+    address: 'Outro endereço',
+  });
+  assert.equal(second.slug, 'residencial-vista-alegre-2');
+
+  const events = await adminService.listAuditLog(token);
+  assert.equal(events.length, 2);
+  assert.equal(events[0].category, 'add');
+  assert.equal(events[0].action, 'organization_created');
+  assert.equal(events[0].entityType, 'organization');
+  assert.equal(events[0].entityName, 'Residencial Vista Alegre');
+  assert.equal(events[0].actorName, 'Dono Teste');
+  assert.equal(events[0].actorRole, 'global_admin');
+  assert.match(events[0].details, /Condomínio/);
+  assert.match(events[0].details, /Profissional/);
+
+  const summary = await adminService.getSummary(token);
+  assert.equal(summary.condominiums, 2);
+  assert.equal(summary.auditEventsToday, 2);
+});
+
+test('3. Tipos de imóvel: residência e casa de temporada, filtro por tipo', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  await adminService.createOrganization(token, CONDO_BODY);
+  const house = await adminService.createOrganization(token, {
+    name: 'Casa da Família Duarte',
+    type: 'residence',
+    plan: 'basic',
+    address: 'Rua das Hortênsias, 88 · Campos do Jordão, SP',
+    declaredUnitCount: 1,
+  });
+  assert.equal(house.slug, 'casa-da-familia-duarte');
+  assert.equal(house.type, 'residence');
+  const seasonal = await adminService.createOrganization(token, {
+    name: 'Casa Praia Azul',
+    type: 'seasonal_house',
+    plan: 'basic',
+    address: 'Av. Beira-Mar, 2200 · Ubatuba, SP',
+    declaredUnitCount: 1,
+  });
+  assert.equal(seasonal.type, 'seasonal_house');
+
+  const all = await adminService.listOrganizations(token);
+  assert.equal(all.length, 3);
+  const condos = await adminService.listOrganizations(token, 'condominium');
+  assert.equal(condos.length, 1);
+  assert.equal(condos[0].type, 'condominium');
+  const houses = await adminService.listOrganizations(token, 'residence');
+  assert.equal(houses.length, 1);
+  assert.equal(houses[0].name, 'Casa da Família Duarte');
+  const seasonalList = await adminService.listOrganizations(token, 'seasonal_house');
+  assert.equal(seasonalList.length, 1);
+
+  const summary = await adminService.getSummary(token);
+  assert.deepEqual(
+    {
+      condominiums: summary.condominiums,
+      residences: summary.residences,
+      seasonalHouses: summary.seasonalHouses,
+      totalOrganizations: summary.totalOrganizations,
+    },
+    { condominiums: 1, residences: 1, seasonalHouses: 1, totalOrganizations: 3 },
+  );
+});
+
+test('4. Criação inválida: tipo, plano, GPS incompleto e nome curto dão 400', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const cases = [
+    [{ ...CONDO_BODY, type: 'enterprise' }, 'tipo enterprise não é do painel'],
+    [{ ...CONDO_BODY, plan: 'gold' }, 'plano inválido'],
+    [{ ...CONDO_BODY, latitude: -23.5, longitude: null }, 'GPS incompleto'],
+    [{ ...CONDO_BODY, latitude: 91, longitude: -46 }, 'latitude fora do intervalo'],
+    [{ ...CONDO_BODY, name: 'A' }, 'nome curto'],
+    [{ ...CONDO_BODY, declaredUnitCount: 0 }, 'nº de unidades inválido'],
+    [null, 'corpo ausente'],
+  ];
+  for (const [body, label] of cases) {
+    await assert.rejects(
+      () => adminService.createOrganization(token, body),
+      (error) => {
+        assert.equal(error.status, 400, label);
+        return true;
+      },
+      label,
+    );
+  }
+  assert.equal(store.organizations.length, 0);
+  assert.equal(store.audit.length, 0);
+});
+
+test('5. Editar imóvel: plano muda e auditoria regista a alteração', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const created = await adminService.createOrganization(token, CONDO_BODY);
+  const updated = await adminService.updateOrganization(token, created.id, {
+    plan: 'business',
+    address: 'Rua dos Ipês, 320 · Campinas, SP',
+  });
+  assert.equal(updated.plan, 'business');
+  assert.equal(updated.address, 'Rua dos Ipês, 320 · Campinas, SP');
+  assert.equal(updated.name, 'Residencial Vista Alegre');
+
+  const edits = await adminService.listAuditLog(token, 'edit');
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].action, 'organization_updated');
+  assert.match(edits[0].details, /Plano: Profissional → Empresarial/);
+  assert.match(edits[0].details, /Endereço/);
+
+  // Corpo vazio: 400; imóvel inexistente: 404.
+  await assert.rejects(
+    () => adminService.updateOrganization(token, created.id, {}),
+    (error) => error.status === 400,
+  );
+  await assert.rejects(
+    () =>
+      adminService.updateOrganization(token, '00000000-0000-4000-8000-000000000099', {
+        plan: 'basic',
+      }),
+    (error) => error.status === 404,
+  );
+});
+
+test('6. Remover imóvel: arquiva, some da lista, fica no Relatório', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const created = await adminService.createOrganization(token, CONDO_BODY);
+  const removed = await adminService.removeOrganization(token, created.id);
+  assert.equal(removed.status, 'archived');
+
+  const list = await adminService.listOrganizations(token);
+  assert.equal(list.length, 0);
+  const withArchived = await adminService.listOrganizations(token, undefined, true);
+  assert.equal(withArchived.length, 1);
+  assert.equal(withArchived[0].status, 'archived');
+  const detail = await adminService.getOrganization(token, created.id);
+  assert.equal(detail.status, 'archived');
+
+  const removals = await adminService.listAuditLog(token, 'remove');
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0].action, 'organization_removed');
+  assert.match(removals[0].details, /Condomínio removido/);
+
+  await assert.rejects(
+    () => adminService.removeOrganization(token, created.id),
+    (error) => error.status === 404,
+    'segunda remoção é 404',
+  );
+});
+
+test('7. Módulos: criar (código gerado), listar, online/offline honesto', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const org = await adminService.createOrganization(token, CONDO_BODY);
+  const device = await adminService.createGateDevice(token, org.id, {
+    name: 'Portão principal · ESP32',
+    hardwareUid: 'AA:BB:CC:DD:EE:01',
+    activationType: 'dry_contact_pulse',
+    pulseDurationMs: 1000,
+    wifiSsid: 'VistaAlegre-Portaria',
+  });
+  assert.match(device.deviceCode, /^MV-ESP32-\d{4}$/);
+  assert.equal(device.status, 'provisioning');
+  assert.equal(device.online, false);
+  assert.equal(device.activationType, 'dry_contact_pulse');
+  assert.equal(device.pulseDurationMs, 1000);
+  assert.equal(device.wifiSsid, 'VistaAlegre-Portaria');
+  assert.equal(device.organizationId, org.id);
+
+  const devices = await adminService.listGateDevices(token, org.id);
+  assert.equal(devices.length, 1);
+
+  const orgAfter = await adminService.getOrganization(token, org.id);
+  assert.equal(orgAfter.deviceCount, 1);
+  assert.equal(orgAfter.onlineDeviceCount, 0);
+
+  // Sem hardware ligado, o módulo fica offline; com last_seen recente
+  // e estado active, passa a online.
+  await adminService.updateGateDevice(token, org.id, device.id, {
+    status: 'active',
+  });
+  const stored = store.devices.find((d) => d.id === device.id);
+  stored.last_seen_at = new Date().toISOString();
+  const online = await adminService.listGateDevices(token, org.id);
+  assert.equal(online[0].online, true);
+  const orgOnline = await adminService.getOrganization(token, org.id);
+  assert.equal(orgOnline.onlineDeviceCount, 1);
+
+  const summary = await adminService.getSummary(token);
+  assert.equal(summary.devicesTotal, 1);
+  assert.equal(summary.devicesOnline, 1);
+  assert.equal(summary.devicesOffline, 0);
+});
+
+test('8. Módulos: hardware duplicado e código duplicado dão 409; tipo inválido dá 400', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const org = await adminService.createOrganization(token, CONDO_BODY);
+  await adminService.createGateDevice(token, org.id, {
+    name: 'Portão principal',
+    hardwareUid: 'AA:BB:CC:DD:EE:01',
+    deviceCode: 'MV-ESP32-0142',
+    activationType: 'dry_contact_pulse',
+  });
+
+  await assert.rejects(
+    () =>
+      adminService.createGateDevice(token, org.id, {
+        name: 'Outro portão',
+        hardwareUid: 'AA:BB:CC:DD:EE:01',
+        activationType: 'ppa_motor',
+      }),
+    (error) => error.status === 409,
+    'hardware_uid duplicado',
+  );
+  await assert.rejects(
+    () =>
+      adminService.createGateDevice(token, org.id, {
+        name: 'Outro portão',
+        hardwareUid: 'AA:BB:CC:DD:EE:02',
+        deviceCode: 'MV-ESP32-0142',
+        activationType: 'ppa_motor',
+      }),
+    (error) => error.status === 409,
+    'device_code duplicado no imóvel',
+  );
+  await assert.rejects(
+    () =>
+      adminService.createGateDevice(token, org.id, {
+        name: 'Outro portão',
+        hardwareUid: 'AA:BB:CC:DD:EE:03',
+        activationType: 'raio_laser',
+      }),
+    (error) => error.status === 400,
+    'tipo de acionamento inválido',
+  );
+  await assert.rejects(
+    () =>
+      adminService.createGateDevice(token, org.id, {
+        name: 'Outro portão',
+        hardwareUid: 'AA:BB:CC:DD:EE:03',
+        activationType: 'ppa_motor',
+        pulseDurationMs: 50,
+      }),
+    (error) => error.status === 400,
+    'pulso fora do intervalo',
+  );
+  assert.equal(store.devices.length, 1);
+});
+
+test('9. Módulos: editar e remover (revogar) com auditoria', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const org = await adminService.createOrganization(token, CONDO_BODY);
+  const device = await adminService.createGateDevice(token, org.id, {
+    name: 'Portão de serviço · ESP32',
+    hardwareUid: 'AA:BB:CC:DD:EE:09',
+    deviceCode: 'MV-ESP32-0151',
+    activationType: 'dry_contact_pulse',
+    pulseDurationMs: 1000,
+  });
+
+  const updated = await adminService.updateGateDevice(token, org.id, device.id, {
+    activationType: 'ppa_motor',
+    pulseDurationMs: 3000,
+    status: 'disabled',
+  });
+  assert.equal(updated.activationType, 'ppa_motor');
+  assert.equal(updated.pulseDurationMs, 3000);
+  assert.equal(updated.status, 'disabled');
+
+  const edits = await adminService.listAuditLog(token, 'edit');
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].action, 'gate_device_updated');
+  assert.match(edits[0].details, /Motor PPA/);
+
+  const removed = await adminService.removeGateDevice(token, org.id, device.id);
+  assert.equal(removed.status, 'revoked');
+  assert.equal(removed.online, false);
+  assert.deepEqual(await adminService.listGateDevices(token, org.id), []);
+  const orgAfter = await adminService.getOrganization(token, org.id);
+  assert.equal(orgAfter.deviceCount, 0);
+
+  const removals = await adminService.listAuditLog(token, 'remove');
+  assert.equal(removals.length, 1);
+  assert.equal(removals[0].action, 'gate_device_removed');
+  assert.match(removals[0].details, /MV-ESP32-0151/);
+
+  await assert.rejects(
+    () => adminService.removeGateDevice(token, org.id, device.id),
+    (error) => error.status === 404,
+    'segunda remoção do módulo é 404',
+  );
+  await assert.rejects(
+    () => adminService.listGateDevices(token, '00000000-0000-4000-8000-000000000099'),
+    (error) => error.status === 404,
+    'imóvel inexistente é 404',
+  );
+});
+
+test('10. Relatório: filtro por categoria e limite', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const org = await adminService.createOrganization(token, CONDO_BODY);
+  await adminService.updateOrganization(token, org.id, { plan: 'business' });
+  await adminService.createGateDevice(token, org.id, {
+    name: 'Portão principal',
+    hardwareUid: 'AA:BB:CC:DD:EE:01',
+    activationType: 'active_pulse',
+  });
+  await adminService.removeOrganization(token, org.id);
+
+  const all = await adminService.listAuditLog(token);
+  assert.equal(all.length, 4);
+  // Mais recente primeiro: a remoção é o primeiro evento.
+  assert.equal(all[0].category, 'remove');
+
+  const adds = await adminService.listAuditLog(token, 'add');
+  assert.equal(adds.length, 2);
+  assert.ok(adds.every((e) => e.category === 'add'));
+  const limited = await adminService.listAuditLog(token, undefined, 2);
+  assert.equal(limited.length, 2);
+
+  await assert.rejects(
+    () => adminService.listAuditLog(token, 'bogus'),
+    (error) => error.status === 400,
+  );
+});
+
+test('11. Token de tenant NÃO abre o painel do dono', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+
+  const tenant = tenantToken(tokenService);
+  await assert.rejects(
+    () => adminService.listOrganizations(tenant),
+    InvalidAuthTokenError,
+  );
+  await assert.rejects(
+    () => adminService.createOrganization(tenant, CONDO_BODY),
+    InvalidAuthTokenError,
+  );
+  await assert.rejects(
+    () => adminService.getSummary(tenant),
+    InvalidAuthTokenError,
+  );
+  await assert.rejects(
+    () => adminService.listAuditLog(tenant),
+    InvalidAuthTokenError,
+  );
+  // Mesmo com corpo inválido, o token de tenant responde 401 (a
+  // sessão é validada antes do corpo).
+  await assert.rejects(
+    () =>
+      adminService.createOrganization(tenant, {
+        name: 'X',
+        type: 'enterprise',
+      }),
+    InvalidAuthTokenError,
+    'corpo inválido com token de tenant continua 401',
+  );
+  await assert.rejects(
+    () => adminService.listOrganizations(tenant, 'enterprise'),
+    InvalidAuthTokenError,
+    'filtro inválido com token de tenant continua 401',
+  );
+  assert.equal(store.organizations.length, 0);
+  assert.equal(store.audit.length, 0);
+});
+
+test('12. Sem token: guard e controller respondem 401', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, controller, guard } = await makeAdminStack(users, store);
+
+  // Guard JWT sem Authorization: 401.
+  assert.throws(
+    () => guard.canActivate(fakeExecutionContext(fakeHttpRequest(null))),
+    (error) => {
+      assert.ok(error instanceof UnauthorizedException);
+      assert.equal(error.status, 401);
+      return true;
+    },
+  );
+  // Guard com token de tenant válido passa (a rejeição é do serviço).
+  assert.equal(
+    guard.canActivate(
+      fakeExecutionContext(fakeHttpRequest(tenantToken(tokenService))),
+    ),
+    true,
+  );
+  // Controller sem token: 401 antes de chegar ao serviço.
+  await assert.rejects(
+    () => controller.listOrganizations(fakeHttpRequest(null), undefined, undefined),
+    (error) => {
+      assert.ok(error instanceof UnauthorizedException);
+      assert.equal(error.status, 401);
+      return true;
+    },
+  );
+  // Controller com token do dono funciona end-to-end (HTTP).
+  const created = await controller.createOrganization(
+    fakeHttpRequest(ownerToken(tokenService)),
+    CONDO_BODY,
+  );
+  assert.equal(created.slug, 'residencial-vista-alegre');
+  const listed = await controller.listOrganizations(
+    fakeHttpRequest(ownerToken(tokenService)),
+    undefined,
+    undefined,
+  );
+  assert.equal(listed.organizations.length, 1);
+});
+
+test('13. Dono sem a marca (ou suspenso) perde o painel', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  assert.equal((await adminService.listOrganizations(token)).length, 0);
+
+  users[0].is_global_admin = false;
+  await assert.rejects(
+    () => adminService.listOrganizations(token),
+    InvalidAuthTokenError,
+    'marca retirada depois do login',
+  );
+  users[0].is_global_admin = true;
+
+  users[0].status = 'suspended';
+  await assert.rejects(
+    () => adminService.listOrganizations(token),
+    InvalidAuthTokenError,
+    'conta suspensa depois do login',
+  );
+  users[0].status = 'active';
+
+  // Token forjado com role global_admin para um utilizador comum: 401.
+  const forged = tokenService.signAuthToken({
+    userId: USER_A,
+    tenantId: null,
+    role: 'global_admin',
+  });
+  await assert.rejects(
+    () => adminService.listOrganizations(forged),
+    InvalidAuthTokenError,
+  );
+});
+
+test('14. Contagens do resumo usam unidades e moradores reais', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const org = await adminService.createOrganization(token, CONDO_BODY);
+  store.units.push(
+    { tenant_id: org.id, status: 'active' },
+    { tenant_id: org.id, status: 'active' },
+    { tenant_id: org.id, status: 'inactive' },
+  );
+  store.memberships.push(
+    { tenant_id: org.id, role: 'resident', status: 'active' },
+    { tenant_id: org.id, role: 'resident_owner', status: 'active' },
+    { tenant_id: org.id, role: 'syndic', status: 'active' },
+    { tenant_id: org.id, role: 'resident', status: 'revoked' },
+  );
+  const detail = await adminService.getOrganization(token, org.id);
+  assert.equal(detail.unitCount, 2);
+  assert.equal(detail.residentCount, 2);
+});

@@ -15,7 +15,9 @@ import { LoginRateLimiter } from './login-rate-limiter';
 import { RefreshTokenService } from './refresh-token.service';
 import { verifyPassword } from './password-hash';
 import {
+  GLOBAL_ADMIN_ROLE,
   isMembershipRole,
+  type AuthRole,
   type MembershipRole,
 } from './auth.types';
 
@@ -37,8 +39,9 @@ export interface LoginSuccess {
   /** Refresh token opaco (ausente quando o registo na base falhou — ver abaixo). */
   readonly refreshToken?: string;
   readonly userId: string;
-  readonly tenantId: TenantId;
-  readonly role: MembershipRole;
+  /** `null` só para o proprietário (sem vínculo, âmbito global). */
+  readonly tenantId: TenantId | null;
+  readonly role: AuthRole;
   readonly unitId: string | null;
   readonly expiresInSeconds: number;
 }
@@ -98,6 +101,8 @@ export function validateLoginInput(body: unknown): LoginInput {
 
 interface CredentialLookup {
   readonly userId: string;
+  /** TRUE só para o proprietário (`users.is_global_admin`). */
+  readonly isGlobalAdmin: boolean;
   readonly memberships: readonly LoginMembershipChoice[];
 }
 
@@ -105,6 +110,7 @@ interface UserRow {
   readonly id: unknown;
   readonly password_hash: unknown;
   readonly status: unknown;
+  readonly is_global_admin: unknown;
 }
 
 interface MembershipRow {
@@ -127,11 +133,19 @@ interface MembershipRow {
  *    causa do RLS). A consulta é parametrizada por e-mail; a senha é
  *    verificada em Node (`verifyPassword`, scrypt), nunca em SQL.
  * 3. O usuário tem de estar `active` e ter pelo menos um vínculo ativo
- *    (membership `active` + organização `active`).
- * 4. Seleção do tenant: `tenantId` no corpo tem de ser um vínculo ativo
- *    do usuário; sem ele, 1 vínculo -> usado; vários vínculos -> 409
- *    com a lista de `{tenantId, role, unitId}` (sem token) para o cliente
- *    escolher; 0 vínculos -> 401 genérico.
+ *    (membership `active` + organização `active`) — EXCETO o
+ *    proprietário (`users.is_global_admin = TRUE`), que entra SEM
+ *    vínculo: o token emitido tem `role: 'global_admin'`, sem
+ *    `tenant_id` nem `unit_id`, e o refresh token fica guardado com
+ *    `tenant_id` NULL. Um `tenantId` no corpo é ignorado no login do
+ *    dono (ele não pertence a nenhum condomínio). A precedência é do
+ *    dono: uma conta marcada como proprietária entra sempre como
+ *    proprietária, mesmo que venha a ter vínculos.
+ * 4. Seleção do tenant (só para utilizadores com vínculo): `tenantId`
+ *    no corpo tem de ser um vínculo ativo do usuário; sem ele,
+ *    1 vínculo -> usado; vários vínculos -> 409 com a lista de
+ *    `{tenantId, role, unitId}` (sem token) para o cliente escolher;
+ *    0 vínculos -> 401 genérico.
  * 5. Só depois da verificação, o token é assinado (`AuthTokenService`,
  *    TTL 900 s), emite-se um refresh token opaco (`RefreshTokenService`,
  *    sem expiração por tempo — a sessão só termina no logout, na
@@ -173,6 +187,17 @@ export class AuthLoginService {
         throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
       }
 
+      if (lookup.isGlobalAdmin) {
+        // Proprietário: sem vínculo, sem seleção de tenant.
+        return this.issueSession(
+          lookup.userId,
+          null,
+          GLOBAL_ADMIN_ROLE,
+          null,
+          rateLimitKey,
+        );
+      }
+
       const chosen = this.selectMembership(lookup, input.tenantId);
       if (chosen === 'NOT_FOUND') {
         // tenantId pedido não é um vínculo ativo do usuário.
@@ -189,68 +214,13 @@ export class AuthLoginService {
         };
       }
 
-      let token: string;
-      try {
-        token = this.authTokenService.signAuthToken({
-          userId: lookup.userId,
-          tenantId: chosen.tenantId,
-          role: chosen.role,
-          unitId: chosen.unitId,
-        });
-      } catch (error) {
-        if (error instanceof AuthConfigurationError) {
-          throw new ServiceUnavailableException(
-            'Login temporariamente indisponível. Tente novamente mais tarde.',
-          );
-        }
-        throw error;
-      }
-
-      // last_login_at + registo do refresh token: escrita separada,
-      // após a emissão (ver doc acima). Uma falha aqui não invalida o
-      // login: regista-se e segue-se — mas sem refresh token guardado,
-      // o cliente fica só com o access token de 15 min (como antes
-      // deste recurso) e volta ao login quando ele expirar.
-      const issuedRefresh = this.refreshTokenService.createRefreshToken();
-      let refreshStored = false;
-      try {
-        await this.databaseAccessService.withCredentialLookup(
-          async (executor) => {
-            await executor.query(
-              'UPDATE moravoz_core.users SET last_login_at = now() WHERE id = $1',
-              [lookup.userId],
-            );
-            await executor.query(
-              `INSERT INTO moravoz_core.refresh_tokens
-                 (tenant_id, user_id, token_hash, family_id)
-               VALUES ($1, $2, $3, $4)`,
-              [
-                chosen.tenantId,
-                lookup.userId,
-                issuedRefresh.tokenHash,
-                issuedRefresh.familyId,
-              ],
-            );
-            refreshStored = true;
-          },
-        );
-      } catch {
-        this.logger.warn(
-          'AuthLoginService',
-          'Falha ao atualizar last_login_at / registar refresh token após login com sucesso',
-        );
-      }
-
-      this.rateLimiter.registerSuccess(rateLimitKey);
-      return {
-        token,
-        ...(refreshStored ? { refreshToken: issuedRefresh.token } : {}),
-        userId: lookup.userId,
-        tenantId: chosen.tenantId,
-        role: chosen.role,
-        unitId: chosen.unitId,
-        expiresInSeconds: this.configService.authJwt.ttlSeconds,
-      };
+      return this.issueSession(
+        lookup.userId,
+        chosen.tenantId,
+        chosen.role,
+        chosen.unitId,
+        rateLimitKey,
+      );
     } catch (error) {
       if (
         error instanceof UnauthorizedException ||
@@ -276,6 +246,101 @@ export class AuthLoginService {
   }
 
   /**
+   * Emite o access token + refresh token de uma sessão já verificada.
+   * Duas sobrecargas, sem meio-termo: vínculo de tenant (tenantId UUID
+   * + papel de membership) ou proprietário (tenantId `null` +
+   * `'global_admin'`). O refresh token do dono fica guardado com
+   * `tenant_id` NULL (migration 0009).
+   *
+   * `last_login_at` + registo do refresh token: escrita separada, após
+   * a emissão (ver doc da classe). Uma falha aqui não invalida o login:
+   * regista-se e segue-se — mas sem refresh token guardado, o cliente
+   * fica só com o access token de 15 min (como antes deste recurso) e
+   * volta ao login quando ele expirar.
+   */
+  private async issueSession(
+    userId: string,
+    tenantId: TenantId,
+    role: MembershipRole,
+    unitId: string | null,
+    rateLimitKey: string,
+  ): Promise<LoginSuccess>;
+  private async issueSession(
+    userId: string,
+    tenantId: null,
+    role: typeof GLOBAL_ADMIN_ROLE,
+    unitId: null,
+    rateLimitKey: string,
+  ): Promise<LoginSuccess>;
+  private async issueSession(
+    userId: string,
+    tenantId: TenantId | null,
+    role: AuthRole,
+    unitId: string | null,
+    rateLimitKey: string,
+  ): Promise<LoginSuccess> {
+    let token: string;
+    try {
+      token =
+        tenantId === null
+          ? this.authTokenService.signAuthToken({
+              userId,
+              tenantId: null,
+              role: GLOBAL_ADMIN_ROLE,
+            })
+          : this.authTokenService.signAuthToken({
+              userId,
+              tenantId,
+              role: role as MembershipRole,
+              unitId,
+            });
+    } catch (error) {
+      if (error instanceof AuthConfigurationError) {
+        throw new ServiceUnavailableException(
+          'Login temporariamente indisponível. Tente novamente mais tarde.',
+        );
+      }
+      throw error;
+    }
+
+    const issuedRefresh = this.refreshTokenService.createRefreshToken();
+    let refreshStored = false;
+    try {
+      await this.databaseAccessService.withCredentialLookup(
+        async (executor) => {
+          await executor.query(
+            'UPDATE moravoz_core.users SET last_login_at = now() WHERE id = $1',
+            [userId],
+          );
+          await executor.query(
+            `INSERT INTO moravoz_core.refresh_tokens
+               (tenant_id, user_id, token_hash, family_id)
+             VALUES ($1, $2, $3, $4)`,
+            [tenantId, userId, issuedRefresh.tokenHash, issuedRefresh.familyId],
+          );
+          refreshStored = true;
+        },
+      );
+    } catch {
+      this.logger.warn(
+        'AuthLoginService',
+        'Falha ao atualizar last_login_at / registar refresh token após login com sucesso',
+      );
+    }
+
+    this.rateLimiter.registerSuccess(rateLimitKey);
+    return {
+      token,
+      ...(refreshStored ? { refreshToken: issuedRefresh.token } : {}),
+      userId,
+      tenantId,
+      role,
+      unitId,
+      expiresInSeconds: this.configService.authJwt.ttlSeconds,
+    };
+  }
+
+  /**
    * Verifica e-mail/senha/vínculos. Devolve `null` em QUALQUER falha
    * (usuário inexistente, senha errada, conta suspensa, sem vínculo
    * ativo) — o chamador responde sempre com o mesmo 401 genérico.
@@ -283,7 +348,7 @@ export class AuthLoginService {
   private async verifyCredentials(input: LoginInput): Promise<CredentialLookup | null> {
     return this.databaseAccessService.withCredentialLookup(async (executor) => {
       const userResult = await executor.query<UserRow>(
-        'SELECT id, email, password_hash, status FROM moravoz_core.users WHERE email = $1',
+        'SELECT id, email, password_hash, status, is_global_admin FROM moravoz_core.users WHERE email = $1',
         [input.email],
       );
       const userRow = userResult.rows[0];
@@ -300,6 +365,12 @@ export class AuthLoginService {
       );
       if (!passwordOk || userRow.status !== 'active') {
         return null;
+      }
+
+      // Proprietário: entra sem vínculo (os vínculos, se existirem, não
+      // são consultados — a conta entra sempre como proprietária).
+      if (userRow.is_global_admin === true) {
+        return { userId: userRow.id, isGlobalAdmin: true, memberships: [] };
       }
 
       const membershipResult = await executor.query<MembershipRow>(
@@ -333,7 +404,7 @@ export class AuthLoginService {
         return null;
       }
 
-      return { userId: userRow.id, memberships };
+      return { userId: userRow.id, isGlobalAdmin: false, memberships };
     });
   }
 

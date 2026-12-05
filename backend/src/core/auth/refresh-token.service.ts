@@ -15,7 +15,9 @@ import { AuthConfigurationError } from './auth.errors';
 import { AuthTokenService } from './auth-token.service';
 import { LoginRateLimiter } from './login-rate-limiter';
 import {
+  GLOBAL_ADMIN_ROLE,
   isMembershipRole,
+  type AuthRole,
   type MembershipRole,
 } from './auth.types';
 
@@ -37,8 +39,9 @@ export interface RefreshSuccess {
   readonly token: string;
   readonly refreshToken: string;
   readonly userId: string;
-  readonly tenantId: TenantId;
-  readonly role: MembershipRole;
+  /** `null` só para o proprietário (sem vínculo, âmbito global). */
+  readonly tenantId: TenantId | null;
+  readonly role: AuthRole;
   readonly unitId: string | null;
   readonly expiresInSeconds: number;
 }
@@ -102,6 +105,10 @@ interface MembershipRow {
   readonly unit_id: unknown;
 }
 
+interface OwnerRow {
+  readonly is_global_admin: unknown;
+}
+
 /**
  * Refresh token opaco e rotativo (sessão longa).
  *
@@ -132,6 +139,9 @@ interface MembershipRow {
  *      (logout) -> só 401.
  *   4. Vínculo ativo (usuário + membership + organização `active`)
  *      para o condomínio do token; sem ele, revoga-se o token e é 401.
+ *      Sessão do proprietário (`tenant_id` NULL): verifica-se só a
+ *      conta — `active` e `is_global_admin = TRUE` — e o novo access
+ *      token volta a ser de proprietário (sem tenant).
  *   5. Assina-se o novo access token com as claims ATUAIS do vínculo
  *      (papel/unidade de hoje, não as do login).
  *   6. Rotação atómica: o token apresentado é revogado (com o hash
@@ -177,7 +187,7 @@ export class RefreshTokenService {
    */
   async storeRefreshToken(
     userId: string,
-    tenantId: TenantId,
+    tenantId: TenantId | null,
     issued: RefreshTokenIssued,
   ): Promise<void> {
     await this.databaseAccessService.withRefreshTokenOperation(
@@ -234,10 +244,37 @@ export class RefreshTokenService {
             }
             if (
               typeof row.user_id !== 'string' ||
-              typeof row.tenant_id !== 'string' ||
+              (typeof row.tenant_id !== 'string' && row.tenant_id !== null) ||
               typeof row.family_id !== 'string'
             ) {
               return { status: 'not_found' as const };
+            }
+            if (row.tenant_id === null) {
+              // Sessão do proprietário (migration 0009): sem tenant —
+              // o refresh só vale enquanto a conta estiver `active` e
+              // continuar marcada como dona. Sem vínculo a verificar.
+              const owner = await executor.query<OwnerRow>(
+                `SELECT u.is_global_admin AS is_global_admin
+                   FROM moravoz_core.users u
+                  WHERE u.id = $1
+                    AND u.status = 'active'`,
+                [row.user_id],
+              );
+              if (owner.rows[0]?.is_global_admin !== true) {
+                return {
+                  status: 'no_membership' as const,
+                  tokenId: typeof row.id === 'string' ? row.id : null,
+                };
+              }
+              return {
+                status: 'ok' as const,
+                tokenId: typeof row.id === 'string' ? row.id : null,
+                userId: row.user_id,
+                tenantId: null,
+                familyId: row.family_id,
+                role: GLOBAL_ADMIN_ROLE,
+                unitId: null,
+              };
             }
             const membership = await executor.query<MembershipRow>(
               `SELECT m.role AS role, m.unit_id AS unit_id
@@ -308,14 +345,22 @@ export class RefreshTokenService {
 
       // 5. Assina o novo access token com as claims atuais do vínculo
       // (antes de escrever: se a assinatura falhar, nada foi rodado).
+      // Sessão do dono: novo token de proprietário (sem tenant).
       let accessToken: string;
       try {
-        accessToken = this.authTokenService.signAuthToken({
-          userId: lookup.userId,
-          tenantId: lookup.tenantId,
-          role: lookup.role,
-          unitId: lookup.unitId,
-        });
+        accessToken =
+          lookup.tenantId === null
+            ? this.authTokenService.signAuthToken({
+                userId: lookup.userId,
+                tenantId: null,
+                role: GLOBAL_ADMIN_ROLE,
+              })
+            : this.authTokenService.signAuthToken({
+                userId: lookup.userId,
+                tenantId: lookup.tenantId,
+                role: lookup.role as MembershipRole,
+                unitId: lookup.unitId,
+              });
       } catch (error) {
         if (error instanceof AuthConfigurationError) {
           throw new ServiceUnavailableException(
@@ -399,7 +444,7 @@ export class RefreshTokenService {
   async revokeRefreshToken(
     presentedToken: string,
     userId: string,
-    tenantId: TenantId,
+    tenantId: TenantId | null,
   ): Promise<boolean> {
     try {
       const tokenHash = hashRefreshToken(presentedToken);
@@ -411,7 +456,7 @@ export class RefreshTokenService {
                   SET revoked_at = now(), updated_at = now()
                 WHERE token_hash = $1
                   AND user_id = $2
-                  AND tenant_id = $3
+                  AND (tenant_id = $3 OR ($3::uuid IS NULL AND tenant_id IS NULL))
                   AND revoked_at IS NULL`,
               [tokenHash, userId, tenantId],
             );
@@ -437,7 +482,7 @@ export class RefreshTokenService {
    * (todos os aparelhos): revoga todos os tokens ativos. Devolve
    * quantos foram revogados.
    */
-  async revokeAllForUser(userId: string, tenantId: TenantId): Promise<number> {
+  async revokeAllForUser(userId: string, tenantId: TenantId | null): Promise<number> {
     try {
       const revoked =
         await this.databaseAccessService.withRefreshTokenOperation(
@@ -446,7 +491,7 @@ export class RefreshTokenService {
               `UPDATE moravoz_core.refresh_tokens
                   SET revoked_at = now(), updated_at = now()
                 WHERE user_id = $1
-                  AND tenant_id = $2
+                  AND (tenant_id = $2 OR ($2::uuid IS NULL AND tenant_id IS NULL))
                   AND revoked_at IS NULL`,
               [userId, tenantId],
             );

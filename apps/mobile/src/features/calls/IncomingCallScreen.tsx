@@ -17,6 +17,11 @@ interface IncomingCallScreenProps {
   readonly call: IncomingCallEvent;
   readonly accepting: boolean;
   readonly error: string | null;
+  /**
+   * Estado transitório (ex.: "A ligar ao servidor de chamadas…"
+   * quando o morador tocou em Atender antes do socket ligar).
+   */
+  readonly status?: string | null;
   readonly onAccept: () => void;
   readonly onDecline: () => void;
 }
@@ -25,6 +30,7 @@ export function IncomingCallScreen({
   call,
   accepting,
   error,
+  status,
   onAccept,
   onDecline,
 }: IncomingCallScreenProps) {
@@ -48,6 +54,9 @@ export function IncomingCallScreen({
         ) : null}
         {accepting ? (
           <Text style={styles.incomingStatus}>Atendendo…</Text>
+        ) : null}
+        {!accepting && status ? (
+          <Text style={styles.incomingStatus}>{status}</Text>
         ) : null}
       </View>
       <View style={styles.incomingActionsRow}>

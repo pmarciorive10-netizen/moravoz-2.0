@@ -6,13 +6,13 @@ import {
 } from '@nestjs/common';
 import { AuthError } from './auth.errors';
 import { AuthTokenService } from './auth-token.service';
-import type { VerifiedAuthSession } from './auth.types';
+import type { AnyVerifiedAuthSession } from './auth.types';
 import { extractBearerToken } from './auth.utils';
 
 /** Requisição HTTP após passagem pelo `JwtAuthGuard`. */
 export interface AuthenticatedRequest {
   readonly headers: Record<string, string | string[] | undefined>;
-  authSession?: VerifiedAuthSession;
+  authSession?: AnyVerifiedAuthSession;
   authToken?: string;
 }
 

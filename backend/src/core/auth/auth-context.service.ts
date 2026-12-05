@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
 import { InvalidAuthTokenError } from './auth.errors';
-import type { VerifiedAuthSession } from './auth.types';
+import type { AnyVerifiedAuthSession } from './auth.types';
 
 /**
  * Contexto de autenticação da requisição (AsyncLocalStorage), análogo ao
@@ -17,10 +17,10 @@ import type { VerifiedAuthSession } from './auth.types';
  */
 @Injectable()
 export class AuthContextService {
-  private readonly storage = new AsyncLocalStorage<VerifiedAuthSession | null>();
+  private readonly storage = new AsyncLocalStorage<AnyVerifiedAuthSession | null>();
 
   runWithVerifiedAuthSession<T>(
-    session: VerifiedAuthSession,
+    session: AnyVerifiedAuthSession,
     callback: () => T,
   ): T {
     const active = this.storage.getStore();
@@ -39,11 +39,11 @@ export class AuthContextService {
     return this.storage.run(Object.freeze({ ...session }), callback);
   }
 
-  getCurrentAuthSession(): VerifiedAuthSession | undefined {
+  getCurrentAuthSession(): AnyVerifiedAuthSession | undefined {
     return this.storage.getStore() ?? undefined;
   }
 
-  requireAuthSession(): VerifiedAuthSession {
+  requireAuthSession(): AnyVerifiedAuthSession {
     const session = this.storage.getStore();
     if (!session) {
       throw new InvalidAuthTokenError('Sessão autenticada verificada ausente.');

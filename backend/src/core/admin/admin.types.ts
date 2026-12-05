@@ -1,0 +1,543 @@
+import { BadRequestException } from '@nestjs/common';
+
+/**
+ * Tipos de imóvel do painel do proprietário (`organizations.organization_type`).
+ * Só estes três são usados pelo painel; os outros três valores do CHECK
+ * (`residential_complex`, `commercial_building`, `enterprise`) são herança
+ * da migration 0001 e não aparecem no cadastro do dono.
+ */
+export const ORGANIZATION_TYPES = [
+  'condominium',
+  'residence',
+  'seasonal_house',
+] as const;
+
+export type OrganizationType = (typeof ORGANIZATION_TYPES)[number];
+
+export const ORGANIZATION_TYPE_LABELS: Record<OrganizationType, string> = {
+  condominium: 'Condomínio',
+  residence: 'Residência',
+  seasonal_house: 'Casa de temporada',
+};
+
+export function isOrganizationType(value: unknown): value is OrganizationType {
+  return (
+    typeof value === 'string' &&
+    (ORGANIZATION_TYPES as readonly string[]).includes(value)
+  );
+}
+
+/** Planos comerciais (`organizations.plan`). Limites e preços ainda por formalizar. */
+export const PLANS = ['basic', 'professional', 'business'] as const;
+
+export type Plan = (typeof PLANS)[number];
+
+export const PLAN_LABELS: Record<Plan, string> = {
+  basic: 'Básico',
+  professional: 'Profissional',
+  business: 'Empresarial',
+};
+
+export function isPlan(value: unknown): value is Plan {
+  return (
+    typeof value === 'string' && (PLANS as readonly string[]).includes(value)
+  );
+}
+
+/** Tipos de acionamento do portão (`gate_devices.activation_type`). */
+export const ACTIVATION_TYPES = [
+  'dry_contact_pulse',
+  'active_pulse',
+  'ppa_motor',
+] as const;
+
+export type ActivationType = (typeof ACTIVATION_TYPES)[number];
+
+export const ACTIVATION_TYPE_LABELS: Record<ActivationType, string> = {
+  dry_contact_pulse: 'Pulso contato seco',
+  active_pulse: 'Pulso ativo · eletroímã',
+  ppa_motor: 'Motor PPA',
+};
+
+export function isActivationType(value: unknown): value is ActivationType {
+  return (
+    typeof value === 'string' &&
+    (ACTIVATION_TYPES as readonly string[]).includes(value)
+  );
+}
+
+/** Tipos de hardware (`gate_devices.device_type`, valores da 0001). */
+export const DEVICE_TYPES = [
+  'esp32_relay',
+  'esp32_intercom_bridge',
+  'access_controller',
+] as const;
+
+export type DeviceType = (typeof DEVICE_TYPES)[number];
+
+export function isDeviceType(value: unknown): value is DeviceType {
+  return (
+    typeof value === 'string' &&
+    (DEVICE_TYPES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * Estados de módulo que o dono pode definir por PATCH. `revoked` NÃO
+ * está aqui: a remoção é `DELETE /admin/.../devices/:id`, que revoga.
+ */
+export const EDITABLE_DEVICE_STATUSES = [
+  'provisioning',
+  'active',
+  'maintenance',
+  'disabled',
+] as const;
+
+export type EditableDeviceStatus = (typeof EDITABLE_DEVICE_STATUSES)[number];
+
+export function isEditableDeviceStatus(
+  value: unknown,
+): value is EditableDeviceStatus {
+  return (
+    typeof value === 'string' &&
+    (EDITABLE_DEVICE_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+/** Categorias do Relatório (`admin_audit_log.category`). */
+export const AUDIT_CATEGORIES = ['add', 'edit', 'remove'] as const;
+
+export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
+
+export function isAuditCategory(value: unknown): value is AuditCategory {
+  return (
+    typeof value === 'string' &&
+    (AUDIT_CATEGORIES as readonly string[]).includes(value)
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Vistas públicas (o que a API devolve)
+// ---------------------------------------------------------------------------
+
+export interface OrganizationView {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly type: OrganizationType;
+  readonly status: string;
+  readonly timezone: string;
+  readonly logoUrl: string | null;
+  readonly address: string | null;
+  readonly latitude: number | null;
+  readonly longitude: number | null;
+  readonly plan: Plan;
+  readonly entrancePhotoUrl: string | null;
+  readonly declaredUnitCount: number | null;
+  /** Nº real de unidades registadas (`units`); `null` quando não há nenhuma. */
+  readonly unitCount: number;
+  readonly residentCount: number;
+  readonly deviceCount: number;
+  readonly onlineDeviceCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface GateDeviceView {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly hardwareUid: string;
+  readonly deviceType: DeviceType;
+  readonly activationType: ActivationType;
+  readonly relayChannel: number;
+  readonly pulseDurationMs: number;
+  readonly wifiSsid: string | null;
+  readonly firmwareVersion: string | null;
+  readonly status: string;
+  /**
+   * Online = `status = 'active'` E visto nos últimos 5 minutos
+   * (`last_seen_at`). Sem hardware ligado, os módulos ficam offline —
+   * a resposta diz isso com honestidade, nunca inventa online.
+   */
+  readonly online: boolean;
+  readonly lastSeenAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AdminAuditLogEntry {
+  readonly id: string;
+  readonly category: AuditCategory;
+  readonly action: string;
+  readonly entityType: 'organization' | 'gate_device';
+  readonly entityId: string | null;
+  readonly entityName: string;
+  readonly details: string | null;
+  readonly actorUserId: string;
+  readonly actorName: string;
+  readonly actorRole: string;
+  readonly createdAt: string;
+}
+
+export interface AdminSummary {
+  readonly condominiums: number;
+  readonly residences: number;
+  readonly seasonalHouses: number;
+  readonly totalOrganizations: number;
+  readonly devicesOnline: number;
+  readonly devicesOffline: number;
+  readonly devicesTotal: number;
+  /** Eventos de auditoria do dia de hoje (America/Sao_Paulo). */
+  readonly auditEventsToday: number;
+}
+
+// ---------------------------------------------------------------------------
+// Entradas validadas
+// ---------------------------------------------------------------------------
+
+export interface CreateOrganizationInput {
+  readonly name: string;
+  readonly type: OrganizationType;
+  readonly plan: Plan;
+  readonly logoUrl: string | null;
+  readonly address: string | null;
+  readonly latitude: number | null;
+  readonly longitude: number | null;
+  readonly entrancePhotoUrl: string | null;
+  readonly declaredUnitCount: number | null;
+  readonly documentNumber: string | null;
+  readonly timezone: string;
+}
+
+export interface UpdateOrganizationInput {
+  readonly name?: string;
+  readonly plan?: Plan;
+  readonly logoUrl?: string | null;
+  readonly address?: string | null;
+  readonly latitude?: number | null;
+  readonly longitude?: number | null;
+  readonly entrancePhotoUrl?: string | null;
+  readonly declaredUnitCount?: number | null;
+  readonly status?: 'active' | 'suspended';
+}
+
+export interface CreateGateDeviceInput {
+  readonly name: string;
+  readonly deviceCode: string | null;
+  readonly hardwareUid: string;
+  readonly deviceType: DeviceType;
+  readonly activationType: ActivationType;
+  readonly relayChannel: number;
+  readonly pulseDurationMs: number;
+  readonly wifiSsid: string | null;
+  readonly firmwareVersion: string | null;
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+export interface UpdateGateDeviceInput {
+  readonly name?: string;
+  readonly activationType?: ActivationType;
+  readonly relayChannel?: number;
+  readonly pulseDurationMs?: number;
+  readonly wifiSsid?: string | null;
+  readonly firmwareVersion?: string | null;
+  readonly status?: EditableDeviceStatus;
+}
+
+// ---------------------------------------------------------------------------
+// Validação de entrada (400 com mensagem legível; nunca vaza SQL)
+// ---------------------------------------------------------------------------
+
+function badRequest(message: string): BadRequestException {
+  return new BadRequestException(message);
+}
+
+function optionalTrimmedString(
+  value: unknown,
+  field: string,
+  maxLength: number,
+): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw badRequest(`O campo "${field}" tem de ser texto.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length > maxLength) {
+    throw badRequest(`O campo "${field}" é demasiado longo (máx. ${maxLength}).`);
+  }
+  return trimmed;
+}
+
+function requiredTrimmedString(
+  value: unknown,
+  field: string,
+  minLength: number,
+  maxLength: number,
+): string {
+  if (typeof value !== 'string') {
+    throw badRequest(`O campo "${field}" é obrigatório.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length < minLength || trimmed.length > maxLength) {
+    throw badRequest(
+      `O campo "${field}" tem de ter entre ${minLength} e ${maxLength} caracteres.`,
+    );
+  }
+  return trimmed;
+}
+
+function optionalNumber(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+): number | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw badRequest(`O campo "${field}" tem de ser um número entre ${min} e ${max}.`);
+  }
+  return parsed;
+}
+
+function optionalInteger(
+  value: unknown,
+  field: string,
+  min: number,
+  max: number,
+): number | null {
+  if (value === undefined || value === null || value === '') {
+    return null;
+  }
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw badRequest(`O campo "${field}" tem de ser um inteiro entre ${min} e ${max}.`);
+  }
+  return parsed;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Identificador legível do imóvel a partir do nome (para a coluna
+ * `slug`, única). Remove acentos, passa a minúsculas e troca o resto
+ * por hífens, no mesmo formato do CHECK da 0001.
+ */
+export function slugifyOrganizationName(name: string): string {
+  const slug = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80)
+    .replace(/-+$/g, '');
+  if (slug.length < 2) {
+    throw badRequest(
+      'O nome do imóvel tem de ter pelo menos 2 letras ou números para gerar um identificador.',
+    );
+  }
+  return slug;
+}
+
+export function validateCreateOrganizationInput(
+  body: unknown,
+): CreateOrganizationInput {
+  if (!isRecord(body)) {
+    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const name = requiredTrimmedString(body.name, 'nome', 2, 160);
+  if (!isOrganizationType(body.type)) {
+    throw badRequest(
+      'O campo "tipo" tem de ser "condominium", "residence" ou "seasonal_house".',
+    );
+  }
+  let plan: Plan = 'basic';
+  if (body.plan !== undefined && body.plan !== null) {
+    if (!isPlan(body.plan)) {
+      throw badRequest('O campo "plano" tem de ser "basic", "professional" ou "business".');
+    }
+    plan = body.plan;
+  }
+  const latitude = optionalNumber(body.latitude, 'latitude', -90, 90);
+  const longitude = optionalNumber(body.longitude, 'longitude', -180, 180);
+  if ((latitude === null) !== (longitude === null)) {
+    throw badRequest('A latitude e a longitude têm de ser informadas juntas.');
+  }
+  const documentNumber = optionalTrimmedString(body.documentNumber, 'documento', 32);
+  if (
+    documentNumber !== null &&
+    !/^[0-9A-Za-z.-]{8,32}$/.test(documentNumber)
+  ) {
+    throw badRequest('O campo "documento" tem de ter 8 a 32 caracteres (letras, números, "." ou "-").');
+  }
+  const timezone = optionalTrimmedString(body.timezone, 'fuso horário', 64) ?? 'America/Sao_Paulo';
+  return {
+    name,
+    type: body.type,
+    plan,
+    logoUrl: optionalTrimmedString(body.logoUrl, 'logótipo', 500),
+    address: optionalTrimmedString(body.address, 'endereço', 500),
+    latitude,
+    longitude,
+    entrancePhotoUrl: optionalTrimmedString(body.entrancePhotoUrl, 'foto da entrada', 500),
+    declaredUnitCount: optionalInteger(body.declaredUnitCount, 'nº de unidades', 1, 100000),
+    documentNumber,
+    timezone,
+  };
+}
+
+export function validateUpdateOrganizationInput(
+  body: unknown,
+): UpdateOrganizationInput {
+  if (!isRecord(body)) {
+    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const patch: Mutable<UpdateOrganizationInput> = {};
+  if (body.name !== undefined) {
+    patch.name = requiredTrimmedString(body.name, 'nome', 2, 160);
+  }
+  if (body.plan !== undefined) {
+    if (!isPlan(body.plan)) {
+      throw badRequest('O campo "plano" tem de ser "basic", "professional" ou "business".');
+    }
+    patch.plan = body.plan;
+  }
+  if (body.logoUrl !== undefined) {
+    patch.logoUrl = optionalTrimmedString(body.logoUrl, 'logótipo', 500);
+  }
+  if (body.address !== undefined) {
+    patch.address = optionalTrimmedString(body.address, 'endereço', 500);
+  }
+  if (body.latitude !== undefined) {
+    patch.latitude = optionalNumber(body.latitude, 'latitude', -90, 90);
+  }
+  if (body.longitude !== undefined) {
+    patch.longitude = optionalNumber(body.longitude, 'longitude', -180, 180);
+  }
+  if (body.entrancePhotoUrl !== undefined) {
+    patch.entrancePhotoUrl = optionalTrimmedString(body.entrancePhotoUrl, 'foto da entrada', 500);
+  }
+  if (body.declaredUnitCount !== undefined) {
+    patch.declaredUnitCount = optionalInteger(body.declaredUnitCount, 'nº de unidades', 1, 100000);
+  }
+  if (body.status !== undefined) {
+    if (body.status !== 'active' && body.status !== 'suspended') {
+      throw badRequest('O campo "estado" tem de ser "active" ou "suspended".');
+    }
+    patch.status = body.status;
+  }
+  if (Object.keys(patch).length === 0) {
+    throw badRequest('Nada para atualizar: indique pelo menos um campo.');
+  }
+  return patch;
+}
+
+export function validateCreateGateDeviceInput(
+  body: unknown,
+): CreateGateDeviceInput {
+  if (!isRecord(body)) {
+    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const name = requiredTrimmedString(body.name, 'nome', 2, 120);
+  const hardwareUid = requiredTrimmedString(body.hardwareUid, 'identificador do hardware', 6, 64);
+  if (!/^[A-Za-z0-9:_-]{6,64}$/.test(hardwareUid)) {
+    throw badRequest(
+      'O campo "identificador do hardware" só aceita letras, números, ":" "_" e "-" (6 a 64 caracteres).',
+    );
+  }
+  let deviceCode: string | null = null;
+  if (body.deviceCode !== undefined && body.deviceCode !== null && String(body.deviceCode).trim() !== '') {
+    deviceCode = requiredTrimmedString(body.deviceCode, 'código do módulo', 3, 64);
+    if (!/^[a-zA-Z0-9._-]{3,64}$/.test(deviceCode)) {
+      throw badRequest(
+        'O campo "código do módulo" só aceita letras, números, "." "_" e "-" (3 a 64 caracteres).',
+      );
+    }
+  }
+  if (!isActivationType(body.activationType)) {
+    throw badRequest(
+      'O campo "tipo de acionamento" tem de ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
+    );
+  }
+  let deviceType: DeviceType = 'esp32_relay';
+  if (body.deviceType !== undefined && body.deviceType !== null) {
+    if (!isDeviceType(body.deviceType)) {
+      throw badRequest(
+        'O campo "tipo de módulo" tem de ser "esp32_relay", "esp32_intercom_bridge" ou "access_controller".',
+      );
+    }
+    deviceType = body.deviceType;
+  }
+  const relayChannel = optionalInteger(body.relayChannel, 'canal do relé', 1, 16) ?? 1;
+  const pulseDurationMs =
+    optionalInteger(body.pulseDurationMs, 'duração do pulso (ms)', 100, 15000) ?? 1000;
+  return {
+    name,
+    deviceCode,
+    hardwareUid,
+    deviceType,
+    activationType: body.activationType,
+    relayChannel,
+    pulseDurationMs,
+    wifiSsid: optionalTrimmedString(body.wifiSsid, 'rede Wi-Fi', 64),
+    firmwareVersion: optionalTrimmedString(body.firmwareVersion, 'versão do firmware', 40),
+  };
+}
+
+export function validateUpdateGateDeviceInput(
+  body: unknown,
+): UpdateGateDeviceInput {
+  if (!isRecord(body)) {
+    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const patch: Mutable<UpdateGateDeviceInput> = {};
+  if (body.name !== undefined) {
+    patch.name = requiredTrimmedString(body.name, 'nome', 2, 120);
+  }
+  if (body.activationType !== undefined) {
+    if (!isActivationType(body.activationType)) {
+      throw badRequest(
+        'O campo "tipo de acionamento" tem de ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
+      );
+    }
+    patch.activationType = body.activationType;
+  }
+  if (body.relayChannel !== undefined) {
+    patch.relayChannel = optionalInteger(body.relayChannel, 'canal do relé', 1, 16) ?? 1;
+  }
+  if (body.pulseDurationMs !== undefined) {
+    patch.pulseDurationMs =
+      optionalInteger(body.pulseDurationMs, 'duração do pulso (ms)', 100, 15000) ?? 1000;
+  }
+  if (body.wifiSsid !== undefined) {
+    patch.wifiSsid = optionalTrimmedString(body.wifiSsid, 'rede Wi-Fi', 64);
+  }
+  if (body.firmwareVersion !== undefined) {
+    patch.firmwareVersion = optionalTrimmedString(body.firmwareVersion, 'versão do firmware', 40);
+  }
+  if (body.status !== undefined) {
+    if (!isEditableDeviceStatus(body.status)) {
+      throw badRequest(
+        'O campo "estado" tem de ser "provisioning", "active", "maintenance" ou "disabled".',
+      );
+    }
+    patch.status = body.status;
+  }
+  if (Object.keys(patch).length === 0) {
+    throw badRequest('Nada para atualizar: indique pelo menos um campo.');
+  }
+  return patch;
+}

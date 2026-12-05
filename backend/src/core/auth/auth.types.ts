@@ -25,15 +25,42 @@ export function isMembershipRole(value: unknown): value is MembershipRole {
 }
 
 /**
+ * Papel do proprietário (administrador global MoraVoz). NÃO é um papel
+ * de `organization_memberships`: o dono não tem vínculo com nenhuma
+ * organização. Um token com este papel tem `tenant_id` ausente e
+ * `unit_id` ausente, e só serve para `POST /auth/login`,
+ * `POST /auth/refresh`, `POST /auth/logout` e `GET /auth/me` — nenhum
+ * endpoint de dados de tenant o aceita (ver `AuthSessionService`).
+ */
+export const GLOBAL_ADMIN_ROLE = 'global_admin' as const;
+
+export type GlobalAdminRole = typeof GLOBAL_ADMIN_ROLE;
+
+/** Qualquer papel que um token JWT pode carregar. */
+export type AuthRole = MembershipRole | GlobalAdminRole;
+
+export function isAuthRole(value: unknown): value is AuthRole {
+  return isMembershipRole(value) || value === GLOBAL_ADMIN_ROLE;
+}
+
+export function isGlobalAdminRole(value: unknown): value is GlobalAdminRole {
+  return value === GLOBAL_ADMIN_ROLE;
+}
+
+/**
  * Sessão de autenticação verificada (assinatura + claims) de um token JWT
- * Ed25519. É o contrato entre a verificação local (AuthTokenService), a
- * verificação no banco (pg_session_jwt) e o contexto da requisição.
+ * Ed25519 de um utilizador COM vínculo. É o contrato entre a verificação
+ * local (AuthTokenService), a verificação no banco (pg_session_jwt) e o
+ * contexto da requisição.
  *
  * - `userId`    <- claim `sub` (UUID do usuário em `moravoz_core.users.id`)
  * - `tenantId`  <- claim `tenant_id` (UUID da organização)
  * - `role`      <- claim `role` (papel do vínculo ativo)
  * - `unitId`    <- claim `unit_id` (opcional; obrigatório para papéis de moradia)
  * - `jti`       <- inteiro crescente exigido por `auth.jwt_session_init()`
+ *
+ * A sessão do proprietário é `VerifiedOwnerSession` (abaixo): nunca tem
+ * `tenantId` nem `unitId`, e nunca entra num contexto de tenant.
  */
 export interface VerifiedAuthSession {
   readonly userId: string;
@@ -48,15 +75,49 @@ export interface VerifiedAuthSession {
   readonly kid: string;
 }
 
+/**
+ * Sessão verificada do proprietário (`role: 'global_admin'`,
+ * `users.is_global_admin = TRUE`). Sem vínculo e sem tenant: `tenantId`
+ * e `unitId` são sempre `null`, e o token NÃO carrega a claim
+ * `tenant_id`. Só é aceite em `GET /auth/me` (validação no banco pelo
+ * pool global), `POST /auth/refresh`, `POST /auth/logout` e nos
+ * endpoints do painel do dono (`/admin/*`, validados por
+ * `AuthSessionService.withOwnerValidatedSession`) — qualquer operação
+ * de dados de tenant rejeita-a (fail-closed).
+ */
+export interface VerifiedOwnerSession {
+  readonly userId: string;
+  readonly tenantId: null;
+  readonly role: GlobalAdminRole;
+  readonly unitId: null;
+  readonly issuer: string;
+  readonly audience: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+  readonly jti: number;
+  readonly kid: string;
+}
+
+/** Qualquer sessão verificada (tenant ou proprietário). */
+export type AnyVerifiedAuthSession = VerifiedAuthSession | VerifiedOwnerSession;
+
+export function isOwnerSession(
+  session: AnyVerifiedAuthSession,
+): session is VerifiedOwnerSession {
+  return session.role === GLOBAL_ADMIN_ROLE;
+}
+
 /** Visão pública e segura de uma sessão (o que `GET /auth/me` devolve). */
 export interface AuthSessionView {
   readonly userId: string;
-  readonly tenantId: TenantId;
-  readonly role: MembershipRole;
+  readonly tenantId: TenantId | null;
+  readonly role: AuthRole;
   readonly unitId: string | null;
 }
 
-export function toAuthSessionView(session: VerifiedAuthSession): AuthSessionView {
+export function toAuthSessionView(
+  session: AnyVerifiedAuthSession,
+): AuthSessionView {
   return {
     userId: session.userId,
     tenantId: session.tenantId,
@@ -74,15 +135,29 @@ export function toAuthSessionView(session: VerifiedAuthSession): AuthSessionView
  * contrato estrutural).
  */
 export interface AuthTokenVerifier {
-  verifyAuthToken(rawToken: string): VerifiedAuthSession;
+  verifyAuthToken(rawToken: string): AnyVerifiedAuthSession;
 }
 
-export interface SignAuthTokenInput {
-  readonly userId: string;
-  readonly tenantId: TenantId;
-  readonly role: MembershipRole;
-  readonly unitId?: string | null;
-}
+/**
+ * Entrada de emissão de token. Dois casos, sem meio-termo:
+ * - vínculo de tenant: `tenantId` UUID + papel de membership;
+ * - proprietário: `tenantId: null` + `role: 'global_admin'` (+ `unitId`
+ *   ausente/`null`). Qualquer outra combinação é rejeitada na emissão
+ *   e na verificação.
+ */
+export type SignAuthTokenInput =
+  | {
+      readonly userId: string;
+      readonly tenantId: TenantId;
+      readonly role: MembershipRole;
+      readonly unitId?: string | null;
+    }
+  | {
+      readonly userId: string;
+      readonly tenantId: null;
+      readonly role: GlobalAdminRole;
+      readonly unitId?: null;
+    };
 
 /** Substituições determinísticas para testes (nunca usar em produção). */
 export interface SignAuthTokenOverrides {

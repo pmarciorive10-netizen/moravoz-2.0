@@ -10,9 +10,16 @@
 // sinalização (`/calls`) com o JWT e aguarda o evento `incoming-call`.
 // Com o app fechado ou em segundo plano, a chamada chega por push FCM
 // (ver services/push-notifications.ts): a notificação de chamada abre
-// o app na tela de chamada recebida. A tela de chamada recebida toca
-// o toque padrão do sistema em repetição com vibração (ver
-// services/ringtone.ts) até atender, recusar ou a chamada expirar.
+// o app na tela de chamada recebida. A subscrição do push e a leitura
+// da chamada que lançou o app acontecem logo no arranque, antes da
+// sessão — senão um toque na notificação durante a renovação da
+// sessão (o backend gratuito demora ~60 s a acordar) perdia-se e o
+// app abria na tela inicial. A tela de chamada recebida aparece mal
+// a chamada é conhecida, mesmo antes do socket ligar; tocar em
+// Atender antes disso põe o atendimento em fila até à ligação. A
+// tela de chamada recebida toca o toque padrão do sistema em
+// repetição com vibração (ver services/ringtone.ts) até atender,
+// recusar ou a chamada expirar.
 //
 // A mídia é WebRTC direta (P2P) com o navegador do visitante. O
 // visitante é quem inicia a oferta SDP (depois de receber
@@ -118,6 +125,10 @@ export function App() {
   const [incomingCall, setIncomingCall] = useState<IncomingCallEvent | null>(null);
   const [activeCall, setActiveCall] = useState<IncomingCallEvent | null>(null);
   const [accepting, setAccepting] = useState(false);
+  // Atender tocado antes do socket ligar (arranque a frio): fica em
+  // fila e corre sozinho quando a sinalização ligar (ver acceptCall
+  // e o efeito de auto-accept).
+  const [acceptQueued, setAcceptQueued] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
@@ -134,6 +145,9 @@ export function App() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<IncomingCallEvent | null>(null);
   const tokenRef = useRef<string | null>(null);
+  // Espelho da tela atual, para as entregas do push (que chegam fora
+  // do render) saberem se já podem mostrar a chamada recebida.
+  const screenRef = useRef<Screen>('loading');
   // Id do morador logado (de GET /auth/me): a chamada dirigida só
   // toca para o morador-alvo; enquanto a sessão ainda não chegou, o
   // toque mostra-se como antes (o banco bloqueia na mesma um
@@ -173,6 +187,7 @@ export function App() {
       activeCallRef.current = null;
       setActiveCall(null);
       setIncomingCall(null);
+      setAcceptQueued(false);
       cleanupCallMedia();
       setScreen('home');
     },
@@ -206,6 +221,7 @@ export function App() {
     activeCallRef.current = null;
     setActiveCall(null);
     setIncomingCall(null);
+    setAcceptQueued(false);
     pendingPushCallRef.current = null;
     pendingAutoAcceptRef.current = null;
     socketRefreshAttemptedRef.current = false;
@@ -221,7 +237,13 @@ export function App() {
    * morador não toca aqui; um toque que já está no ecrã não duplica
    * (dedupe por `callId` — o push e o socket podem entregar a mesma
    * chamada com o app aberto). A notificação de chamada (se houver)
-   * dá lugar à tela do app.
+   * dá lugar à tela do app. A tela mostra-se também durante o
+   * carregamento (`loading`): a chamada a frio tem de aparecer mal o
+   * app abre, sem esperar pela sessão ou pelo socket — antes, um
+   * toque entregue nessa altura guardava a chamada mas não mudava a
+   * tela, e o `setScreen('home')` do arranque deixava-a perdida.
+   * Sem sessão (tela de login) ou já em chamada, fica pendente para
+   * mostrar quando o morador entrar / o socket ligar.
    */
   const showIncomingCall = useCallback((event: IncomingCallEvent) => {
     if (
@@ -233,9 +255,17 @@ export function App() {
     }
     void cancelIncomingCallNotification(event.callId);
     setIncomingCall((current) => current ?? event);
-    setScreen((current) =>
-      current === 'home' || current === 'incoming' ? 'incoming' : current,
-    );
+    const currentScreen = screenRef.current;
+    if (
+      currentScreen === 'home' ||
+      currentScreen === 'incoming' ||
+      currentScreen === 'loading'
+    ) {
+      pendingPushCallRef.current = null;
+      setScreen('incoming');
+    } else if (!pendingPushCallRef.current) {
+      pendingPushCallRef.current = event;
+    }
   }, []);
 
   const connectCallSocket = useCallback(
@@ -291,6 +321,7 @@ export function App() {
           setIncomingCall((current) =>
             current && current.callId === event.callId ? null : current,
           );
+          setAcceptQueued(false);
           setScreen((current) => (current === 'incoming' ? 'home' : current));
         },
       );
@@ -348,6 +379,12 @@ export function App() {
     [endCallLocally, showIncomingCall],
   );
 
+  // Espelho da tela atual para as entregas do push, que chegam fora
+  // do render (ver showIncomingCall).
+  useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
+
   // Contexto enviado com o próximo relatório de crash (se houver).
   useEffect(() => {
     setCrashContext({ screen, inCall: activeCall !== null });
@@ -369,6 +406,33 @@ export function App() {
       }),
     [],
   );
+
+  // Chamadas push a frio: subscrever os eventos da notificação e ler
+  // a chamada que lançou o app ANTES de qualquer trabalho de sessão
+  // ou de rede. Antes, isto só acontecia depois de
+  // `refreshStoredSession()` — um pedido sem timeout ao backend
+  // gratuito, que dorme e demora ~60 s a acordar. Nesse intervalo,
+  // tocar na notificação não fazia nada (a subscrição ainda não
+  // existia) e o app abria na tela inicial; só o segundo toque, já
+  // com a subscrição ativa, abria a tela da chamada.
+  useEffect(() => {
+    const unsubscribe = subscribeToPushCalls((delivery) => {
+      if (delivery.autoAccept) {
+        pendingAutoAcceptRef.current = delivery.call.callId;
+      }
+      showIncomingCall(delivery.call);
+    });
+    void getInitialPushCall().then((delivery) => {
+      if (!delivery) {
+        return;
+      }
+      if (delivery.autoAccept) {
+        pendingAutoAcceptRef.current = delivery.call.callId;
+      }
+      showIncomingCall(delivery.call);
+    });
+    return unsubscribe;
+  }, [showIncomingCall]);
 
   useEffect(() => {
     let cancelled = false;
@@ -409,42 +473,24 @@ export function App() {
             // Sem sessão, o toque mostra-se como antes.
           });
         connectCallSocket(activeToken);
-        setScreen('home');
-        // Push das chamadas recebidas (app fechado/em segundo plano):
-        // regista o token FCM, subscreve as mensagens com o app aberto
-        // e lê a chamada que lançou o app a partir da notificação.
+        // Uma chamada a frio já pode estar na tela (ver o efeito de
+        // push acima): não a tapar com a tela inicial.
+        setScreen((current) => (current === 'incoming' ? 'incoming' : 'home'));
+        // Regista o token FCM do aparelho (a subscrição das chamadas
+        // push e a leitura da chamada inicial já foram feitas no
+        // efeito de push a frio, antes da sessão).
         void registerCurrentPushToken(activeToken);
-        subscribeToPushCalls((delivery) => {
-          if (delivery.autoAccept) {
-            pendingAutoAcceptRef.current = delivery.call.callId;
-          }
-          showIncomingCall(delivery.call);
-        });
-        void getInitialPushCall().then((delivery) => {
-          if (cancelled || !delivery) {
-            return;
-          }
-          const pending = delivery.call;
-          if (delivery.autoAccept) {
-            pendingAutoAcceptRef.current = pending.callId;
-          }
-          // O socket pode já estar ligado (arranque rápido): nesse
-          // caso mostra-se já; senão fica pendente até o `connect`.
-          if (socketRef.current?.connected) {
-            showIncomingCall(pending);
-          } else {
-            pendingPushCallRef.current = pending;
-          }
-        });
       } else {
         await clearSession();
-        setScreen('login');
+        // Uma chamada a frio já pode estar na tela: mantê-la e
+        // mostrá-la depois do login (ver onLoggedIn).
+        setScreen((current) => (current === 'incoming' ? 'incoming' : 'login'));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [connectCallSocket, showIncomingCall]);
+  }, [connectCallSocket]);
 
   useEffect(
     () => () => {
@@ -498,10 +544,18 @@ export function App() {
         // Sem sessão, o toque mostra-se como antes.
       });
     connectCallSocket(jwt);
-    setScreen('home');
-    // Push das chamadas recebidas (app fechado/em segundo plano).
+    // Uma chamada a frio já pode estar na tela: não a tapar.
+    setScreen((current) => (current === 'incoming' ? 'incoming' : 'home'));
+    // Push das chamadas recebidas (registo do token FCM). A
+    // subscrição e a leitura da chamada inicial já foram feitas no
+    // efeito de push a frio, antes da sessão — mas o app pode ter
+    // sido lançado pela notificação e o morador ter entrado só agora:
+    // reler a chamada inicial para a mostrar com o socket ligado.
     void registerCurrentPushToken(jwt);
-    subscribeToPushCalls((delivery) => {
+    void getInitialPushCall().then((delivery) => {
+      if (!delivery) {
+        return;
+      }
       if (delivery.autoAccept) {
         pendingAutoAcceptRef.current = delivery.call.callId;
       }
@@ -515,6 +569,16 @@ export function App() {
     if (!call || !socket) {
       return;
     }
+    // Socket ainda a ligar (arranque a frio): pôr o atendimento em
+    // fila para correr sozinho quando a sinalização ligar (o efeito
+    // de auto-accept dispara-o mal o socket ligue). Antes, o toque
+    // em Atender antes do socket ligar falhava em silêncio.
+    if (!socket.connected) {
+      pendingAutoAcceptRef.current = call.callId;
+      setAcceptQueued(true);
+      return;
+    }
+    setAcceptQueued(false);
     setCallError(null);
     setCallEndMessage(null);
     setGateResult(null);
@@ -567,6 +631,7 @@ export function App() {
   function declineCall() {
     const call = incomingCall;
     pendingAutoAcceptRef.current = null;
+    setAcceptQueued(false);
     if (call) {
       void cancelIncomingCallNotification(call.callId);
     }
@@ -645,6 +710,9 @@ export function App() {
         call={incomingCall}
         accepting={accepting}
         error={callError}
+        status={
+          acceptQueued ? 'A ligar ao servidor de chamadas…' : null
+        }
         onAccept={() => void acceptCall()}
         onDecline={declineCall}
       />

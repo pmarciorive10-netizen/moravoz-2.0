@@ -36,10 +36,16 @@ export type MembershipRole =
   | 'resident'
   | 'dependent';
 
+/** Papel do proprietário (sem vínculo, âmbito global). */
+export type GlobalAdminRole = 'global_admin';
+
+export type AnyRole = MembershipRole | GlobalAdminRole;
+
 export interface LoginUser {
   readonly id: string;
-  readonly tenantId: string;
-  readonly role: MembershipRole;
+  /** `null` só para o proprietário (sem vínculo, âmbito global). */
+  readonly tenantId: string | null;
+  readonly role: AnyRole;
   readonly unitId: string | null;
 }
 
@@ -73,8 +79,9 @@ export interface TenantSelectionBody {
 
 export interface SessionView {
   readonly userId: string;
-  readonly tenantId: string;
-  readonly role: MembershipRole;
+  /** `null` só para o proprietário (sem vínculo, âmbito global). */
+  readonly tenantId: string | null;
+  readonly role: AnyRole;
   readonly unitId: string | null;
 }
 
@@ -334,4 +341,313 @@ export async function listPendingVisits(
     }
     return (body as { visits: readonly PendingVisit[] }).visits;
   });
+}
+
+// ---------------------------------------------------------------------------
+// Painel do proprietário (`/admin/*`) — só com sessão `global_admin`
+// ---------------------------------------------------------------------------
+
+export type OrganizationType = 'condominium' | 'residence' | 'seasonal_house';
+export type Plan = 'basic' | 'professional' | 'business';
+export type ActivationType = 'dry_contact_pulse' | 'active_pulse' | 'ppa_motor';
+export type AuditCategory = 'add' | 'edit' | 'remove';
+
+export const ORGANIZATION_TYPE_LABELS: Record<OrganizationType, string> = {
+  condominium: 'Condomínio',
+  residence: 'Residência',
+  seasonal_house: 'Casa de temporada',
+};
+
+export const PLAN_LABELS: Record<Plan, string> = {
+  basic: 'Básico',
+  professional: 'Profissional',
+  business: 'Empresarial',
+};
+
+export const ACTIVATION_TYPE_LABELS: Record<ActivationType, string> = {
+  dry_contact_pulse: 'Pulso contato seco',
+  active_pulse: 'Pulso ativo · eletroímã',
+  ppa_motor: 'Motor PPA',
+};
+
+export interface Organization {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly type: OrganizationType;
+  readonly status: string;
+  readonly timezone: string;
+  readonly logoUrl: string | null;
+  readonly address: string | null;
+  readonly latitude: number | null;
+  readonly longitude: number | null;
+  readonly plan: Plan;
+  readonly entrancePhotoUrl: string | null;
+  readonly declaredUnitCount: number | null;
+  readonly unitCount: number;
+  readonly residentCount: number;
+  readonly deviceCount: number;
+  readonly onlineDeviceCount: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateOrganizationBody {
+  readonly name: string;
+  readonly type: OrganizationType;
+  readonly plan?: Plan;
+  readonly logoUrl?: string | null;
+  readonly address?: string | null;
+  readonly latitude?: number | null;
+  readonly longitude?: number | null;
+  readonly entrancePhotoUrl?: string | null;
+  readonly declaredUnitCount?: number | null;
+  readonly documentNumber?: string | null;
+}
+
+export interface UpdateOrganizationBody {
+  readonly name?: string;
+  readonly plan?: Plan;
+  readonly logoUrl?: string | null;
+  readonly address?: string | null;
+  readonly latitude?: number | null;
+  readonly longitude?: number | null;
+  readonly entrancePhotoUrl?: string | null;
+  readonly declaredUnitCount?: number | null;
+  readonly status?: 'active' | 'suspended';
+}
+
+export interface GateDevice {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly hardwareUid: string;
+  readonly deviceType: string;
+  readonly activationType: ActivationType;
+  readonly relayChannel: number;
+  readonly pulseDurationMs: number;
+  readonly wifiSsid: string | null;
+  readonly firmwareVersion: string | null;
+  readonly status: string;
+  readonly online: boolean;
+  readonly lastSeenAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateGateDeviceBody {
+  readonly name: string;
+  readonly deviceCode?: string | null;
+  readonly hardwareUid: string;
+  readonly activationType: ActivationType;
+  readonly deviceType?: string;
+  readonly relayChannel?: number;
+  readonly pulseDurationMs?: number;
+  readonly wifiSsid?: string | null;
+  readonly firmwareVersion?: string | null;
+}
+
+export interface UpdateGateDeviceBody {
+  readonly name?: string;
+  readonly activationType?: ActivationType;
+  readonly relayChannel?: number;
+  readonly pulseDurationMs?: number;
+  readonly wifiSsid?: string | null;
+  readonly firmwareVersion?: string | null;
+  readonly status?: 'provisioning' | 'active' | 'maintenance' | 'disabled';
+}
+
+export interface AuditLogEvent {
+  readonly id: string;
+  readonly category: AuditCategory;
+  readonly action: string;
+  readonly entityType: 'organization' | 'gate_device';
+  readonly entityId: string | null;
+  readonly entityName: string;
+  readonly details: string | null;
+  readonly actorUserId: string;
+  readonly actorName: string;
+  readonly actorRole: string;
+  readonly createdAt: string;
+}
+
+export interface AdminSummary {
+  readonly condominiums: number;
+  readonly residences: number;
+  readonly seasonalHouses: number;
+  readonly totalOrganizations: number;
+  readonly devicesOnline: number;
+  readonly devicesOffline: number;
+  readonly devicesTotal: number;
+  readonly auditEventsToday: number;
+}
+
+async function adminRequest<T>(
+  token: string,
+  path: string,
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  body?: unknown,
+): Promise<T> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const responseBody = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        responseBody,
+        `Pedido ao painel do proprietário falhou (HTTP ${res.status}).`,
+      );
+    }
+    return responseBody as T;
+  });
+}
+
+/** GET /admin/summary. Totais do painel do dono. */
+export async function getAdminSummary(token: string): Promise<AdminSummary> {
+  return adminRequest<AdminSummary>(token, '/admin/summary', 'GET');
+}
+
+/** GET /admin/organizations?type=…&includeArchived=…. */
+export async function listOrganizations(
+  token: string,
+  type?: OrganizationType,
+  includeArchived?: boolean,
+): Promise<readonly Organization[]> {
+  const query = new URLSearchParams();
+  if (type) query.set('type', type);
+  if (includeArchived) query.set('includeArchived', 'true');
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const body = await adminRequest<{ organizations: readonly Organization[] }>(
+    token,
+    `/admin/organizations${suffix}`,
+    'GET',
+  );
+  return body.organizations;
+}
+
+/** POST /admin/organizations. */
+export async function createOrganization(
+  token: string,
+  body: CreateOrganizationBody,
+): Promise<Organization> {
+  return adminRequest<Organization>(token, '/admin/organizations', 'POST', body);
+}
+
+/** GET /admin/organizations/:id. */
+export async function getOrganization(
+  token: string,
+  id: string,
+): Promise<Organization> {
+  return adminRequest<Organization>(
+    token,
+    `/admin/organizations/${encodeURIComponent(id)}`,
+    'GET',
+  );
+}
+
+/** PATCH /admin/organizations/:id. */
+export async function updateOrganization(
+  token: string,
+  id: string,
+  body: UpdateOrganizationBody,
+): Promise<Organization> {
+  return adminRequest<Organization>(
+    token,
+    `/admin/organizations/${encodeURIComponent(id)}`,
+    'PATCH',
+    body,
+  );
+}
+
+/** DELETE /admin/organizations/:id (arquiva; não apaga). */
+export async function deleteOrganization(
+  token: string,
+  id: string,
+): Promise<Organization> {
+  return adminRequest<Organization>(
+    token,
+    `/admin/organizations/${encodeURIComponent(id)}`,
+    'DELETE',
+  );
+}
+
+/** GET /admin/organizations/:id/devices. */
+export async function listGateDevices(
+  token: string,
+  organizationId: string,
+): Promise<readonly GateDevice[]> {
+  const body = await adminRequest<{ devices: readonly GateDevice[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/devices`,
+    'GET',
+  );
+  return body.devices;
+}
+
+/** POST /admin/organizations/:id/devices. */
+export async function createGateDevice(
+  token: string,
+  organizationId: string,
+  body: CreateGateDeviceBody,
+): Promise<GateDevice> {
+  return adminRequest<GateDevice>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/devices`,
+    'POST',
+    body,
+  );
+}
+
+/** PATCH /admin/organizations/:id/devices/:deviceId. */
+export async function updateGateDevice(
+  token: string,
+  organizationId: string,
+  deviceId: string,
+  body: UpdateGateDeviceBody,
+): Promise<GateDevice> {
+  return adminRequest<GateDevice>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/devices/${encodeURIComponent(deviceId)}`,
+    'PATCH',
+    body,
+  );
+}
+
+/** DELETE /admin/organizations/:id/devices/:deviceId (revoga; não apaga). */
+export async function deleteGateDevice(
+  token: string,
+  organizationId: string,
+  deviceId: string,
+): Promise<GateDevice> {
+  return adminRequest<GateDevice>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/devices/${encodeURIComponent(deviceId)}`,
+    'DELETE',
+  );
+}
+
+/** GET /admin/audit-log?category=…&limit=…. */
+export async function listAuditLog(
+  token: string,
+  category?: AuditCategory,
+  limit?: number,
+): Promise<readonly AuditLogEvent[]> {
+  const query = new URLSearchParams();
+  if (category) query.set('category', category);
+  if (limit !== undefined) query.set('limit', String(limit));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  const body = await adminRequest<{ events: readonly AuditLogEvent[] }>(
+    token,
+    `/admin/audit-log${suffix}`,
+    'GET',
+  );
+  return body.events;
 }

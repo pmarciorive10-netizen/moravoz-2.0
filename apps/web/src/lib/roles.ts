@@ -1,7 +1,8 @@
-import type { MembershipRole } from './api';
+import type { AnyRole, MembershipRole } from './api';
 
 /** Rótulos em pt-BR para os papéis de vínculo definidos no backend. */
-export const ROLE_LABELS: Record<MembershipRole, string> = {
+export const ROLE_LABELS: Record<AnyRole, string> = {
+  global_admin: 'Administrador global',
   org_admin: 'Administrador da organização',
   syndic: 'Síndico',
   doorman: 'Porteiro',
@@ -11,6 +12,8 @@ export const ROLE_LABELS: Record<MembershipRole, string> = {
   dependent: 'Dependente',
 };
 
-export function roleLabel(role: MembershipRole): string {
+export function roleLabel(role: AnyRole): string {
   return ROLE_LABELS[role] ?? role;
 }
+
+export type { MembershipRole };
