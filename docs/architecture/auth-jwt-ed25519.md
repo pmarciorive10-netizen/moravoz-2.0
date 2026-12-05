@@ -116,7 +116,7 @@ Content-Type: application/json
 
 | Caso | Resposta |
 |---|---|
-| Sucesso | `200` com `{token, tokenType: "Bearer", expiresInSeconds: 900, user: {id, tenantId, role, unitId}}` |
+| Sucesso | `200` com `{token, refreshToken, tokenType: "Bearer", expiresInSeconds: 900, user: {id, tenantId, role, unitId}}` — `refreshToken` é o refresh token opaco (ausente só quando o registo na base falhou; nesse caso o login continua válido só com o access token) |
 | Corpo malformado (e-mail inválido, senha ausente, `tenantId` não-UUID) | `400` |
 | E-mail inexistente, senha errada, conta suspensa, sem vínculo ativo, ou `tenantId` pedido sem vínculo ativo | `401` com a **mesma** mensagem genérica (`Credenciais inválidas.`) — sem enumeração de utilizador |
 | Vários vínculos ativos e nenhum `tenantId` pedido | `409` com `{message, memberships: [{tenantId, role, unitId}]}` (sem token) — o cliente escolhe e repete o login com `tenantId` |
@@ -166,6 +166,95 @@ Em memória, por chave `e-mail|IP`: 5 falhas em 15 min -> 429, com
 atraso de 100 ms por falha; sucesso limpa o contador. O estado
 perde-se a cada reinício e não é partilhado entre réplicas — em
 produção, usar limite distribuído (ex.: Redis) + CAPTCHA/bloqueio.
+
+## Refresh token rotativo (sessão longa)
+
+Decisão do Marcio (04/12/2026): o morador faz login UMA vez e só sai
+quando ele quiser — tocar em Sair. Por isso o refresh token NÃO tem
+expiração por tempo (a tabela nem sequer tem `expires_at`); o access
+token (JWT, 15 min) continua a expirar, e os clientes renovam-no
+sozinhos com o refresh token. Implementado em
+`backend/src/core/auth/refresh-token.service.ts`, tabela
+`moravoz_core.refresh_tokens` (migration `0008`).
+
+### Formato e armazenamento
+
+- Valor opaco: 32 bytes aleatórios (`crypto.randomBytes`) em base64url
+  (43 caracteres). Na base fica SÓ o hash SHA-256 hexadecimal
+  (`token_hash`, único, 64 caracteres) — o valor em claro nunca é
+  guardado, nunca sai em respostas nem vai para logs.
+- Uma família (`family_id`) = uma sessão (um login). Um utilizador pode
+  ter várias famílias ativas (vários aparelhos); cada login cria uma
+  família nova.
+- A tabela vive no pool administrativo global (`moravoz_global_admin`,
+  escopo `global_admin`): o refresh acontece sem sessão válida e o
+  login ainda não existe, por isso não há contexto de tenant. Só essa
+  role tem privilégios na tabela — `moravoz_app` não lê nem escreve.
+
+### Fluxo
+
+```http
+POST /auth/refresh
+Content-Type: application/json
+
+{"refreshToken": "<opaco>"}
+```
+
+| Caso | Resposta |
+|---|---|
+| Sucesso | `200` com `{token, refreshToken, tokenType: "Bearer", expiresInSeconds: 900, user: {id, tenantId, role, unitId}}` — o refresh token antigo fica revogado (com o hash do sucessor) e o novo pertence à mesma família |
+| Corpo malformado | `400` |
+| Token desconhecido, revogado, reutilizado ou vínculo suspenso | `401` com a **mesma** mensagem genérica (`Sessão expirada. Faça login novamente.`) — sem enumeração |
+| > 5 falhas por IP em 15 min | `429` (o mesmo limitador do login, chave `refresh-token\|IP`) |
+| Sem pool global dedicado, ou sem chave privada configurada | `503` (refresh indisponível — não é falha de credencial) |
+
+```http
+POST /auth/logout
+Authorization: Bearer <access token>
+Content-Type: application/json
+
+{"refreshToken": "<opaco, opcional>"}
+```
+
+- Com `refreshToken` no corpo, revoga só a família dessa sessão
+  (sair deste aparelho); sem ele, revoga TODAS as sessões do
+  utilizador neste condomínio. Responde sempre `200`
+  `{loggedOut: true}` (mesmo com token inexistente ou de outro
+  utilizador — sem revelar). `401` sem sessão válida; `503` quando a
+  revogação não pode ser feita (a sessão local é limpa na mesma, mas
+  o refresh token continua válido — o utilizador deve repetir o logout
+  com rede).
+
+### Rotação e deteção de reutilização
+
+- Cada refresh válido revoga o token apresentado (com
+  `replaced_by_token_hash` a apontar para o sucessor) e emite um novo
+  token da mesma família, na mesma transação; o access token novo é
+  assinado com as claims ATUAIS do vínculo (papel/unidade de hoje).
+- Reutilizar um token já rodado é sinal de roubo: revoga-se a FAMÍLIA
+  inteira (o token novo, entretanto emitido, morre também) e o
+  refresh responde 401. O utilizador legítimo tem de fazer login de
+  novo.
+- Os clientes TÊM de fazer o refresh em single-flight (uma só
+  tentativa de cada vez por sessão): dois refreshes concorrentes com
+  o mesmo token fariam o segundo cair na deteção de reutilização.
+  `apps/mobile` e `apps/web` já o fazem (`refreshStoredSession()` +
+  repetição do pedido original uma vez depois de um 401).
+
+### Quando é que uma sessão termina
+
+1. Logout (revoga a família da sessão, ou todas sem token no corpo);
+2. Reutilização de um token rodado (revoga a família toda);
+3. Suspensão do usuário, do vínculo ou da organização — verificada a
+   cada refresh; o token é revogado e o refresh responde 401.
+
+O access token continua a NÃO ser revogável antes do `exp`: o logout
+revoga o refresh token, e um access token que ainda estiver por aí
+morre sozinho ao fim de 15 minutos. O socket de sinalização do
+morador só valida o JWT no handshake — uma chamada ativa não morre
+quando o access token expira; só uma (re)ligação com token expirado
+falha, e o app renova a sessão e liga de novo (uma só tentativa por
+desligamento, para não entrar em ciclo).
 
 ### Seed de utilizador de teste
 
@@ -233,8 +322,10 @@ para Postgres auto-hospedado, onde o GRANT sobre `auth` é possível.
 ## O que ainda falta (Etapa 4.3)
 
 - Recuperação/redefinição de senha e confirmação de e-mail.
-- Revogação antes do `exp` (ex.: lista de `jti` revogados ou versão de
-  sessão por usuário) — hoje a revogação é via suspensão do vínculo
+- Revogação do access token antes do `exp` (ex.: lista de `jti`
+  revogados ou versão de sessão por usuário) — hoje só o refresh
+  token é revogável (logout); um access token emitido continua válido
+  até expirar (15 min), e a revogação passa pela suspensão do vínculo
   (o passo 5 do fluxo passa a rejeitar o token).
 - Rotação automática de chaves em produção e gestão do segredo
   (secret manager, não `.env` em disco).

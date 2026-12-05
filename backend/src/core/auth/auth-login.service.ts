@@ -12,6 +12,7 @@ import { AppConfigService } from '../../config/config.service';
 import { AuthConfigurationError } from './auth.errors';
 import { AuthTokenService } from './auth-token.service';
 import { LoginRateLimiter } from './login-rate-limiter';
+import { RefreshTokenService } from './refresh-token.service';
 import { verifyPassword } from './password-hash';
 import {
   isMembershipRole,
@@ -33,6 +34,8 @@ export interface LoginMembershipChoice {
 
 export interface LoginSuccess {
   readonly token: string;
+  /** Refresh token opaco (ausente quando o registo na base falhou — ver abaixo). */
+  readonly refreshToken?: string;
   readonly userId: string;
   readonly tenantId: TenantId;
   readonly role: MembershipRole;
@@ -130,10 +133,13 @@ interface MembershipRow {
  *    com a lista de `{tenantId, role, unitId}` (sem token) para o cliente
  *    escolher; 0 vínculos -> 401 genérico.
  * 5. Só depois da verificação, o token é assinado (`AuthTokenService`,
- *    TTL 900 s) e `users.last_login_at` é atualizado numa operação
- *    separada (o token não depende dessa escrita: se ela falhar, o
- *    login já emitido continua válido e a validação no primeiro uso
- *    volta a confirmar o vínculo no banco).
+ *    TTL 900 s), emite-se um refresh token opaco (`RefreshTokenService`,
+ *    sem expiração por tempo — a sessão só termina no logout, na
+ *    reutilização ou na suspensão) e `users.last_login_at` é atualizado
+ *    numa operação separada (o token não depende dessa escrita: se ela
+ *    falhar, o login já emitido continua válido — sem refresh token —
+ *    e a validação no primeiro uso volta a confirmar o vínculo no
+ *    banco).
  *
  * O token emitido aqui é depois validado no banco em cada uso
  * (`withAuthenticatedTenantTransaction`): um vínculo revogado entre o
@@ -147,6 +153,7 @@ export class AuthLoginService {
     private readonly rateLimiter: LoginRateLimiter,
     private readonly configService: AppConfigService,
     private readonly logger: SanitizedLoggerService,
+    private readonly refreshTokenService: RefreshTokenService,
   ) {}
 
   async login(input: LoginInput, clientKey = 'unknown'): Promise<LoginResult> {
@@ -199,8 +206,13 @@ export class AuthLoginService {
         throw error;
       }
 
-      // last_login_at: escrita separada, após a emissão (ver doc acima).
-      // Uma falha aqui não invalida o login: regista-se e segue-se.
+      // last_login_at + registo do refresh token: escrita separada,
+      // após a emissão (ver doc acima). Uma falha aqui não invalida o
+      // login: regista-se e segue-se — mas sem refresh token guardado,
+      // o cliente fica só com o access token de 15 min (como antes
+      // deste recurso) e volta ao login quando ele expirar.
+      const issuedRefresh = this.refreshTokenService.createRefreshToken();
+      let refreshStored = false;
       try {
         await this.databaseAccessService.withCredentialLookup(
           async (executor) => {
@@ -208,18 +220,31 @@ export class AuthLoginService {
               'UPDATE moravoz_core.users SET last_login_at = now() WHERE id = $1',
               [lookup.userId],
             );
+            await executor.query(
+              `INSERT INTO moravoz_core.refresh_tokens
+                 (tenant_id, user_id, token_hash, family_id)
+               VALUES ($1, $2, $3, $4)`,
+              [
+                chosen.tenantId,
+                lookup.userId,
+                issuedRefresh.tokenHash,
+                issuedRefresh.familyId,
+              ],
+            );
+            refreshStored = true;
           },
         );
       } catch {
         this.logger.warn(
           'AuthLoginService',
-          'Falha ao atualizar last_login_at após login com sucesso',
+          'Falha ao atualizar last_login_at / registar refresh token após login com sucesso',
         );
       }
 
       this.rateLimiter.registerSuccess(rateLimitKey);
       return {
         token,
+        ...(refreshStored ? { refreshToken: issuedRefresh.token } : {}),
         userId: lookup.userId,
         tenantId: chosen.tenantId,
         role: chosen.role,

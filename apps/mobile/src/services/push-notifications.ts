@@ -44,7 +44,7 @@ import notifee, {
   type Notification,
 } from '@notifee/react-native';
 import { declineCall, registerPushToken, unregisterPushToken } from './api';
-import { readToken, readTokenExpiresAt } from './auth-storage';
+import { readToken } from './auth-storage';
 import type { IncomingCallEvent } from './calls';
 
 /** Canal Android da notificação de chamada recebida. */
@@ -282,17 +282,18 @@ export async function displayIncomingCallNotification(
  * `POST /mobile/calls/:callId/decline`. Corre no handler em segundo
  * plano do Notifee (app fechado) e no evento de primeiro plano (app
  * aberto em segundo plano). Apaga sempre a notificação local, mesmo
- * quando a recusa falha — por exemplo, com o JWT expirado (15 min),
- * a chamada expira sozinha ao fim dos 60 s de toque (`missed`) e o
- * visitante vê "O morador não atendeu". Nunca lança.
+ * quando a recusa falha. O JWT expirado já não impede a recusa: o
+ * pedido renova a sessão com o refresh token antes de repetir (ver
+ * `services/api.ts`); só com o refresh inválido é que a chamada
+ * expira sozinha ao fim dos 60 s de toque (`missed`) e o visitante
+ * vê "O morador não atendeu". Nunca lança.
  */
 export async function declineCallFromNotification(
   call: IncomingCallEvent,
 ): Promise<void> {
   try {
     const jwt = await readToken();
-    const expiresAt = await readTokenExpiresAt();
-    if (jwt && (!expiresAt || expiresAt > Date.now())) {
+    if (jwt) {
       try {
         await declineCall(jwt, call.callId);
       } catch {

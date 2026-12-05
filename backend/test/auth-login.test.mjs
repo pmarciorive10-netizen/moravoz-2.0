@@ -21,6 +21,7 @@ import { GlobalHttpExceptionFilter } from '../dist/shared/filters/global-http-ex
 import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
 import { AuthLoginService, validateLoginInput } from '../dist/core/auth/auth-login.service.js';
 import { LoginRateLimiter } from '../dist/core/auth/login-rate-limiter.js';
+import { RefreshTokenService } from '../dist/core/auth/refresh-token.service.js';
 import {
   hashPassword,
   isSupportedPasswordHashFormat,
@@ -259,12 +260,20 @@ async function makeLoginStack(users, envOverrides = {}, limiterOverrides = {}) {
     limiterOverrides.windowMs ?? 15 * 60 * 1000,
     limiterOverrides.delayMs ?? 0,
   );
+  const refreshTokenService = new RefreshTokenService(
+    dbAccess,
+    tokenService,
+    limiter,
+    configService,
+    logger,
+  );
   const loginService = new AuthLoginService(
     dbAccess,
     tokenService,
     limiter,
     configService,
     logger,
+    refreshTokenService,
   );
   return {
     keyPair,
@@ -275,6 +284,7 @@ async function makeLoginStack(users, envOverrides = {}, limiterOverrides = {}) {
     dbAccess,
     limiter,
     loginService,
+    refreshTokenService,
     globalAdminPool,
   };
 }
@@ -517,12 +527,21 @@ test('8. Login: sem pool global dedicado, o login é 503 (não 401)', async () =
   const appPool = createForbiddenAppPool();
   // Sem 4.º argumento: pool global ausente -> withCredentialLookup recusa
   const dbAccess = new DatabaseAccessService(appPool, tenantContext, logger);
+  const limiter = LoginRateLimiter.withLimits(5, 15 * 60 * 1000, 0);
+  const refreshTokenService = new RefreshTokenService(
+    dbAccess,
+    tokenService,
+    limiter,
+    configService,
+    logger,
+  );
   const loginService = new AuthLoginService(
     dbAccess,
     tokenService,
-    LoginRateLimiter.withLimits(5, 15 * 60 * 1000, 0),
+    limiter,
     configService,
     logger,
+    refreshTokenService,
   );
 
   await assert.rejects(

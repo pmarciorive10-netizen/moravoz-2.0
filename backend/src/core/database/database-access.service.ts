@@ -232,6 +232,45 @@ export class DatabaseAccessService {
   }
 
   /**
+   * Executa uma operação de refresh token no pool administrativo
+   * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
+   * SEM token — o refresh acontece quando o access token já expirou
+   * e o logout revoga sem precisar de sessão válida.
+   *
+   * Mesmo padrão de `withCredentialLookup`: só o `RefreshTokenService`
+   * usa este método, apenas com consultas parametrizadas (hash SHA-256
+   * do token, família, utilizador/condomínio). O valor em claro do
+   * refresh token nunca chega ao banco — só o seu hash.
+   * Sem o pool global configurado, o refresh/logout ficam
+   * indisponíveis (fail-closed) e o cliente volta ao login.
+   */
+  async withRefreshTokenOperation<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Refresh indisponível: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação de refresh token iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
+  /**
    * Executa uma operação pública de convidados no pool administrativo
    * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
    * SEM token — o visitante ainda não tem nenhum dos dois.

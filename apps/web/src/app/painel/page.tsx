@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, getSession, listPendingVisits, openGate, type GateOpenResult, type PendingVisit, type SessionView } from '@/lib/api';
-import { clearSession, readToken, readTokenExpiresAt } from '@/lib/auth';
+import { ApiError, getSession, listPendingVisits, logoutFromServer, onAccessTokenRefreshed, openGate, type GateOpenResult, type PendingVisit, type SessionView } from '@/lib/api';
+import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 
 /**
@@ -55,6 +55,11 @@ export default function PainelPage() {
       router.replace('/login');
       return;
     }
+    // Quando o access token é renovado (401 + refresh), a hora de
+    // validade mostrada atualiza-se.
+    const unsubscribe = onAccessTokenRefreshed(() => {
+      setExpiresAt(readTokenExpiresAt());
+    });
     setExpiresAt(readTokenExpiresAt());
     getSession(token)
       .then(async (view) => {
@@ -82,9 +87,21 @@ export default function PainelPage() {
         setError('Não foi possível carregar os dados da sessão.');
       })
       .finally(() => setLoading(false));
+    return unsubscribe;
   }, [router]);
 
-  function onLogout() {
+  async function onLogout() {
+    // O logout no servidor revoga a sessão de refresh (só este
+    // navegador — o refresh token guardado vai no corpo). Best-effort:
+    // a sessão local é limpa na mesma, mesmo sem rede ou com 503.
+    const token = readToken();
+    if (token) {
+      try {
+        await logoutFromServer(token, readRefreshToken() ?? undefined);
+      } catch {
+        // O logout local nunca falha por isto.
+      }
+    }
     clearSession();
     router.push('/login');
   }

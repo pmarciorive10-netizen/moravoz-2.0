@@ -138,7 +138,10 @@ export function HomeScreen({
   }
 
   async function logout() {
-    await clearSession();
+    // O logout completo (revogação no servidor + limpeza da sessão
+    // local) é do `App.handleLogout`: aqui só se pede para sair, para
+    // o refresh token guardado ainda estar lá quando o servidor for
+    // chamado — limpar primeiro revogaria TODAS as sessões.
     onLogout();
   }
 

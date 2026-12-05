@@ -28,9 +28,18 @@ import {
   type MediaStream,
   type RTCPeerConnection,
 } from 'react-native-webrtc';
-import { ApiError, getSession, openGate, type GateOpenResult } from '../services/api';
+import {
+  ApiError,
+  getSession,
+  logoutFromServer,
+  onAccessTokenRefreshed,
+  openGate,
+  refreshStoredSession,
+  type GateOpenResult,
+} from '../services/api';
 import {
   clearSession,
+  readRefreshToken,
   readToken,
   readTokenExpiresAt,
 } from '../services/auth-storage';
@@ -138,6 +147,10 @@ export function App() {
   // chamada recebida aparecer, o app atende sozinho (auto-accept).
   // Guarda o callId; é limpo antes de atender, para correr uma só vez.
   const pendingAutoAcceptRef = useRef<string | null>(null);
+  // O socket foi desligado pelo servidor e já se tentou renovar a
+  // sessão para ligar de novo (uma só tentativa por desligamento:
+  // sem isto, um token recusado entraria em ciclo de renovação).
+  const socketRefreshAttemptedRef = useRef(false);
 
   const cleanupCallMedia = useCallback(() => {
     pcRef.current?.close();
@@ -168,11 +181,23 @@ export function App() {
 
   const handleLogout = useCallback(() => {
     const jwt = tokenRef.current;
-    if (jwt) {
-      // Apaga o token push no backend (best-effort): o aparelho
-      // deixa de receber as chamadas deste morador.
-      void unregisterCurrentPushToken(jwt);
-    }
+    // O logout no servidor revoga a sessão de refresh (só este
+    // aparelho — o refresh token guardado vai no corpo). Best-effort:
+    // a sessão local é limpa na mesma, mesmo sem rede ou com 503.
+    // O token push é apagado no backend para o aparelho deixar de
+    // receber as chamadas deste morador.
+    void (async () => {
+      if (jwt) {
+        try {
+          const storedRefresh = await readRefreshToken();
+          await logoutFromServer(jwt, storedRefresh ?? undefined);
+        } catch {
+          // O logout local nunca falha por isto.
+        }
+        void unregisterCurrentPushToken(jwt);
+      }
+      await clearSession();
+    })();
     stopCallKeepAlive();
     socketRef.current?.disconnect();
     socketRef.current = null;
@@ -183,6 +208,7 @@ export function App() {
     setIncomingCall(null);
     pendingPushCallRef.current = null;
     pendingAutoAcceptRef.current = null;
+    socketRefreshAttemptedRef.current = false;
     tokenRef.current = null;
     userIdRef.current = null;
     setToken(null);
@@ -220,6 +246,7 @@ export function App() {
       const socket = connectResidentCallSocket(jwt);
       socketRef.current = socket;
       socket.on('connect', () => {
+        socketRefreshAttemptedRef.current = false;
         setSignalingConnected(true);
         // O app foi lançado por uma notificação push (app fechado):
         // o toque por socket já passou, por isso mostra-se a chamada
@@ -230,7 +257,30 @@ export function App() {
           showIncomingCall(pending);
         }
       });
-      socket.on('disconnect', () => setSignalingConnected(false));
+      socket.on('disconnect', (reason: string) => {
+        setSignalingConnected(false);
+        // O servidor desliga o socket sem erro quando o token do
+        // handshake é inválido ou expirou (`io server disconnect`) —
+        // uma quebra de rede é outro motivo e o socket volta a ligar
+        // sozinho com o mesmo token. Só no primeiro caso vale a pena
+        // renovar a sessão (uma só tentativa) e ligar de novo com o
+        // token novo; se a renovação falhar, o próximo 401 de API
+        // leva ao login.
+        if (
+          reason === 'io server disconnect' &&
+          !socketRefreshAttemptedRef.current
+        ) {
+          socketRefreshAttemptedRef.current = true;
+          void refreshStoredSession()
+            .then((freshToken) => {
+              socket.auth = { token: freshToken };
+              socket.connect();
+            })
+            .catch(() => {
+              // Sessão morta: fica desligado até ao login.
+            });
+        }
+      });
       socket.on('incoming-call', (event: IncomingCallEvent) => {
         showIncomingCall(event);
       });
@@ -303,6 +353,23 @@ export function App() {
     setCrashContext({ screen, inCall: activeCall !== null });
   }, [screen, activeCall]);
 
+  // Quando o access token é renovado (por um 401 de API ou pelo
+  // arranque), o token em memória atualiza-se e o socket — se estiver
+  // desligado — liga-se de novo com o token novo.
+  useEffect(
+    () =>
+      onAccessTokenRefreshed((freshToken) => {
+        tokenRef.current = freshToken;
+        setToken(freshToken);
+        const socket = socketRef.current;
+        if (socket && !socket.connected) {
+          socket.auth = { token: freshToken };
+          socket.connect();
+        }
+      }),
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
     // Relatório de crash do arranque anterior (se o app fechou com
@@ -314,23 +381,39 @@ export function App() {
       if (cancelled) {
         return;
       }
+      // Access token expirado não é fim de sessão: o refresh token
+      // guardado renova-o (e guarda os tokens novos) antes de se
+      // decidir ir para o login.
+      let activeToken: string | null = null;
       if (saved && (!expiresAt || expiresAt > Date.now())) {
-        tokenRef.current = saved;
-        setToken(saved);
+        activeToken = saved;
+      } else if (saved) {
+        try {
+          activeToken = await refreshStoredSession();
+        } catch {
+          activeToken = null;
+        }
+        if (cancelled) {
+          return;
+        }
+      }
+      if (activeToken) {
+        tokenRef.current = activeToken;
+        setToken(activeToken);
         // Id do morador logado, para filtrar as chamadas dirigidas.
-        void getSession(saved)
+        void getSession(activeToken)
           .then((session) => {
             userIdRef.current = session.userId;
           })
           .catch(() => {
             // Sem sessão, o toque mostra-se como antes.
           });
-        connectCallSocket(saved);
+        connectCallSocket(activeToken);
         setScreen('home');
         // Push das chamadas recebidas (app fechado/em segundo plano):
         // regista o token FCM, subscreve as mensagens com o app aberto
         // e lê a chamada que lançou o app a partir da notificação.
-        void registerCurrentPushToken(saved);
+        void registerCurrentPushToken(activeToken);
         subscribeToPushCalls((delivery) => {
           if (delivery.autoAccept) {
             pendingAutoAcceptRef.current = delivery.call.callId;

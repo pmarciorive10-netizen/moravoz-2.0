@@ -12,6 +12,11 @@ import {
 import { JwtAuthGuard, type AuthenticatedRequest } from './auth.guard';
 import { AuthLoginService, validateLoginInput } from './auth-login.service';
 import { AuthSessionService } from './auth-session.service';
+import {
+  RefreshTokenService,
+  validateLogoutInput,
+  validateRefreshInput,
+} from './refresh-token.service';
 import type { AuthSessionView } from './auth.types';
 
 interface LoginRequestLike {
@@ -22,6 +27,21 @@ interface LoginRequestLike {
 
 interface LoginResponseBody {
   readonly token: string;
+  /** Refresh token opaco (ausente quando o registo na base falhou). */
+  readonly refreshToken?: string;
+  readonly tokenType: 'Bearer';
+  readonly expiresInSeconds: number;
+  readonly user: {
+    readonly id: string;
+    readonly tenantId: string;
+    readonly role: string;
+    readonly unitId: string | null;
+  };
+}
+
+interface RefreshResponseBody {
+  readonly token: string;
+  readonly refreshToken: string;
   readonly tokenType: 'Bearer';
   readonly expiresInSeconds: number;
   readonly user: {
@@ -41,6 +61,17 @@ interface LoginResponseBody {
  * ativos sem `tenantId` respondem 409 com a lista de empresas para o
  * cliente escolher (a senha já foi verificada nesse caso).
  *
+ * `POST /auth/refresh` (público, sem guard): troca um refresh token
+ * válido por um access token novo + um refresh token novo (rotação).
+ * O refresh token NÃO expira por tempo — a sessão só termina no
+ * logout, na reutilização ou na suspensão (ver `RefreshTokenService`).
+ * Falhas respondem sempre 401 com a mesma mensagem genérica.
+ *
+ * `POST /auth/logout` (guard): revoga a sessão de refresh — só a
+ * família do token enviado no corpo, ou todas as sessões do
+ * utilizador/condomínio quando o corpo não traz token. O access token
+ * continua válido até expirar (15 min) — não é revogável.
+ *
  * `GET /auth/me` é a prova end-to-end da integração: o guard verifica
  * o token localmente e o serviço volta a validá-lo no banco (vínculo
  * ativo + RLS) antes de responder. No Neon usa o caminho compatível
@@ -54,6 +85,7 @@ export class AuthController {
   constructor(
     private readonly authSessionService: AuthSessionService,
     private readonly authLoginService: AuthLoginService,
+    private readonly refreshTokenService: RefreshTokenService,
   ) {}
 
   @Post('login')
@@ -72,6 +104,7 @@ export class AuthController {
     }
     return {
       token: result.token,
+      ...(result.refreshToken ? { refreshToken: result.refreshToken } : {}),
       tokenType: 'Bearer',
       expiresInSeconds: result.expiresInSeconds,
       user: {
@@ -81,6 +114,58 @@ export class AuthController {
         unitId: result.unitId,
       },
     };
+  }
+
+  @Post('refresh')
+  @HttpCode(200)
+  async refresh(
+    @Req() request: LoginRequestLike,
+    @Body() body: unknown,
+  ): Promise<RefreshResponseBody> {
+    const input = validateRefreshInput(body);
+    const result = await this.refreshTokenService.refresh(
+      input.refreshToken,
+      clientIp(request),
+    );
+    return {
+      token: result.token,
+      refreshToken: result.refreshToken,
+      tokenType: 'Bearer',
+      expiresInSeconds: result.expiresInSeconds,
+      user: {
+        id: result.userId,
+        tenantId: result.tenantId,
+        role: result.role,
+        unitId: result.unitId,
+      },
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('logout')
+  @HttpCode(200)
+  async logout(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<{ loggedOut: boolean }> {
+    const session = request.authSession;
+    if (!session) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const input = validateLogoutInput(body);
+    if (input.refreshToken) {
+      await this.refreshTokenService.revokeRefreshToken(
+        input.refreshToken,
+        session.userId,
+        session.tenantId,
+      );
+    } else {
+      await this.refreshTokenService.revokeAllForUser(
+        session.userId,
+        session.tenantId,
+      );
+    }
+    return { loggedOut: true };
   }
 
   @UseGuards(JwtAuthGuard)

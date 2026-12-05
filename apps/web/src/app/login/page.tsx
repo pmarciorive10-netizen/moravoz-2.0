@@ -49,7 +49,7 @@ export default function LoginPage() {
         setError(null);
         return;
       }
-      saveSession(result.token, result.expiresInSeconds);
+      saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
       setChoices([]);
       router.push('/painel');
     } catch (err) {

@@ -6,6 +6,7 @@ import { JwtAuthGuard } from './auth.guard';
 import { AuthSessionService } from './auth-session.service';
 import { AuthTokenService } from './auth-token.service';
 import { LoginRateLimiter } from './login-rate-limiter';
+import { RefreshTokenService } from './refresh-token.service';
 
 /**
  * Autenticação JWT Ed25519 (pg_session_jwt) — Etapa 4.3 (parcial).
@@ -23,6 +24,7 @@ import { LoginRateLimiter } from './login-rate-limiter';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    RefreshTokenService,
     LoginRateLimiter,
     JwtAuthGuard,
   ],
@@ -31,6 +33,7 @@ import { LoginRateLimiter } from './login-rate-limiter';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    RefreshTokenService,
     JwtAuthGuard,
   ],
 })

@@ -62,7 +62,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         setChoices(result.memberships);
         return;
       }
-      await saveSession(result.token, result.expiresInSeconds);
+      await saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
       onLoggedIn(result.token, result.expiresInSeconds);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
