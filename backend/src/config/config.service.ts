@@ -5,6 +5,7 @@ import type {
   CorsConfig,
   DatabaseConfig,
   FirebaseConfig,
+  MqttConfig,
   NodeEnvironment,
   SafeAppConfigSummary,
 } from './app-config.interface';
@@ -54,6 +55,10 @@ export class AppConfigService {
     return this.config.firebase;
   }
 
+  get mqtt(): MqttConfig {
+    return this.config.mqtt;
+  }
+
   /**
    * Resumo técnico seguro para logs de inicialização, omitindo credenciais.
    */
@@ -82,6 +87,7 @@ export class AppConfigService {
       firebaseConfigured:
         this.config.firebase.serviceAccountJson !== null ||
         this.config.firebase.serviceAccountPath !== null,
+      mqttConfigured: this.config.mqtt.enabled,
     };
   }
 }

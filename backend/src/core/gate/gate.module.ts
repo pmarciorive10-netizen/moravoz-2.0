@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { GateAckService } from './gate-ack.service';
 import {
-  DisabledGateCommandPublisher,
+  GATE_COMMAND_ACK_HANDLER_TOKEN,
   GATE_COMMAND_PUBLISHER_TOKEN,
+  MqttGateCommandPublisher,
 } from './gate-command-publisher';
 import { GateController } from './gate.controller';
 import { GateService } from './gate.service';
@@ -12,25 +14,34 @@ import { GateService } from './gate.service';
  *
  * Importa o `AuthModule` para o guard JWT (`JwtAuthGuard`) e a
  * validação de sessão (`AuthSessionService`). O publicador de comandos
- * MQTT é a implementação desativada (`DisabledGateCommandPublisher`):
- * não há broker no ambiente de testes, por isso os comandos ficam
- * registados como `device_offline` e nenhum portão abre. Quando houver
- * um broker configurado, é aqui que entra o publicador MQTT real (ver
- * `gate-command-publisher.ts`).
+ * é o MQTT real (`MqttGateCommandPublisher`, pacote `mqtt`): com
+ * `MQTT_BROKER_URL` configurado publica o comando no tópico do
+ * módulo e subscreve os acks; sem broker fica desativado em modo
+ * fail-safe e os comandos ficam registados como `device_offline`.
+ * Os acks chegam ao `GateAckService`, que regista o estágio
+ * `device_ack` e atualiza `last_seen_at` do módulo (ver
+ * `docs/architecture/gate-hardware.md`).
  *
  * Exporta o `GateService` para o módulo de senhas de acesso
- * (`AccessCodeModule`), que despacha a abertura por senha pelo mesmo
- * caminho de `POST /gate/open`.
+ * (`AccessCodeModule`) e o de links de convidado (`GuestLinkModule`),
+ * que despacham a abertura pelo mesmo caminho de `POST /gate/open`.
  */
 @Module({
   imports: [AuthModule],
   controllers: [GateController],
   providers: [
     GateService,
-    DisabledGateCommandPublisher,
+    GateAckService,
+    MqttGateCommandPublisher,
     {
       provide: GATE_COMMAND_PUBLISHER_TOKEN,
-      useExisting: DisabledGateCommandPublisher,
+      useExisting: MqttGateCommandPublisher,
+    },
+    {
+      provide: GATE_COMMAND_ACK_HANDLER_TOKEN,
+      useFactory: (ackService: GateAckService) => (ack: Parameters<GateAckService['recordAck']>[0]) =>
+        ackService.recordAck(ack),
+      inject: [GateAckService],
     },
   ],
   exports: [GateService],

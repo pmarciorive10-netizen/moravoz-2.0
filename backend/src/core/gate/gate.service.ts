@@ -40,13 +40,15 @@ export interface GateOpenResult {
   readonly gateDeviceId: string;
   readonly deviceCode: string;
   /**
-   * Hoje é sempre `device_offline`: não há broker MQTT nem hardware
-   * ligado. `dispatched` só existe para quando houver um publicador
-   * real que confirme o envio ao broker.
+   * `dispatched` quando o broker MQTT confirma a receção do comando
+   * (PUBACK, QoS 1); `device_offline` nos outros casos — sem broker
+   * configurado (`result_code: 'device_offline_no_mqtt'`) ou com
+   * falha de publicação (`result_code: 'mqtt_publish_failed'`). Em
+   * nenhum dos casos se finge que o portão abriu.
    */
   readonly status: 'device_offline' | 'dispatched';
   readonly result: 'device_offline' | 'dispatched';
-  readonly resultCode: 'device_offline_no_mqtt' | null;
+  readonly resultCode: 'device_offline_no_mqtt' | 'mqtt_publish_failed' | null;
   readonly callSessionId: string | null;
   readonly message: string;
 }
@@ -56,6 +58,7 @@ interface GateDeviceRow {
   readonly device_code: string;
   readonly relay_channel: number;
   readonly pulse_duration_ms: number;
+  readonly mqtt_topic_prefix: string;
   readonly status: string;
 }
 
@@ -109,10 +112,12 @@ interface CallGateRow {
  *   dispositivo do condomínio quando o ponto não tem nenhum.
  * - Sem chamada, a origem é `web_admin` e usa-se o dispositivo
  *   indicado (`gateDeviceId`) ou o primeiro do condomínio.
- * - O comando é publicado pelo `GateCommandPublisher`. Hoje a única
- *   implementação é a desativada (sem broker MQTT): o comando fica
- *   registado na auditoria append-only como `device_offline`
- *   (`result_code: 'device_offline_no_mqtt'`) e NENHUM portão abre.
+ * - O comando é publicado pelo `GateCommandPublisher` (MQTT real
+ *   quando há broker configurado; sem broker, a implementação
+ *   desativada). Sem broker, o comando fica registado na auditoria
+ *   append-only como `device_offline` (`result_code:
+ *   'device_offline_no_mqtt'`) e NENHUM portão abre; com broker mas
+ *   falha de publicação, o `result_code` é `'mqtt_publish_failed'`.
  *   A resposta diz isso com clareza — nunca se devolve `dispatched`
  *   sem um broker confirmar o envio.
  */
@@ -294,13 +299,17 @@ export class GateService {
       deviceCode: input.device.device_code,
       relayChannel: input.device.relay_channel,
       pulseDurationMs: input.device.pulse_duration_ms,
+      topicPrefix: input.device.mqtt_topic_prefix,
     });
     // Sem broker, o resultado honesto é `device_offline`: o comando
-    // fica auditado, mas nada foi enviado ao dispositivo.
+    // fica auditado, mas nada foi enviado ao dispositivo. Com broker
+    // mas falha de publicação, o motivo fica no `result_code`.
     const result = publish.published ? 'dispatched' : 'device_offline';
     const resultCode = publish.published
       ? undefined
-      : 'device_offline_no_mqtt';
+      : publish.reason === 'publish_failed'
+        ? 'mqtt_publish_failed'
+        : 'device_offline_no_mqtt';
     await executor.query(
       `-- gate:insert-access-log
        INSERT INTO moravoz_core.gate_access_logs
@@ -334,7 +343,9 @@ export class GateService {
       callSessionId: input.callSessionId,
       message: publish.published
         ? 'Comando enviado ao dispositivo do portão.'
-        : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
+        : publish.reason === 'publish_failed'
+          ? 'Não foi possível enviar o comando ao dispositivo do portão: o comando foi registado na auditoria, mas o portão não abriu.'
+          : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
     };
   }
 
@@ -424,7 +435,7 @@ export class GateService {
   ): Promise<GateDeviceRow> {
     const first = await executor.query(
       `-- gate:first-device
-       SELECT id, device_code, relay_channel, pulse_duration_ms, status
+       SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
           AND status IN ('active', 'provisioning')
@@ -447,7 +458,7 @@ export class GateService {
     deviceId: string,
   ): Promise<GateDeviceRow | null> {
     const result = await executor.query(
-      `SELECT id, device_code, relay_channel, pulse_duration_ms, status
+      `SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
           AND id = $2`,

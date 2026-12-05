@@ -1,0 +1,14 @@
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/
+
+# Configuração local — TEM CREDENCIAIS (Wi-Fi, MQTT). Nunca comitar.
+# O projeto compila sem ele, com os placeholders de config.example.h.
+src/config.h
+
+# Certificados TLS locais (nunca comitar; o .gitignore da raiz já cobre
+# *.pem/*.key/*.crt, isto é só reforço dentro do projeto).
+*.pem
+*.key
+*.crt

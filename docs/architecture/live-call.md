@@ -90,13 +90,15 @@ Visitante (navegador, apps/guest)                Morador (celular, apps/mobile)
   (`result_code: device_offline_no_mqtt`) enquanto não houver broker
   MQTT nem dispositivo ligado. O comando fica registado; o portão não
   abre — nunca se finge o contrário.
-- **MQTT (futuro):** `core/gate/gate-command-publisher.ts` define a
-  interface `GateCommandPublisher` e a implementação atual
-  `DisabledGateCommandPublisher` (`{ published: false, reason:
-  'mqtt_not_configured' }`). O ponto de publicação futuro é
-  `moravoz/<tenantId>/commands/<deviceCode>`, QoS 1, com
-  `{ commandId, relayChannel, pulseDurationMs, issuedAt }`. **Não há
-  broker MQTT no ambiente de testes** e nenhum ESP32 está ligado.
+- **MQTT:** `core/gate/gate-command-publisher.ts` define a interface
+  `GateCommandPublisher` e o publicador real
+  `MqttGateCommandPublisher` (pacote `mqtt`): com `MQTT_BROKER_URL`
+  configurado publica em
+  `moravoz/<tenantId>/devices/<deviceCode>/commands`, QoS 1, com o
+  payload `{ command_id, action: 'open_gate', relay_channel, pulse_ms,
+  tenant_id, device_code, issued_at }`; sem broker fica desativado e
+  o resultado é `device_offline` (ver
+  [`gate-hardware.md`](./gate-hardware.md)).
 
 ## Página do visitante (`apps/guest`)
 

@@ -21,7 +21,10 @@ import type {
   GlobalAdminContext,
   TenantScopedContext,
 } from '../tenancy/tenant-context.interface';
-import { TenantContextService } from '../tenancy/tenant-context.service';
+import {
+  assertValidTenantId,
+  TenantContextService,
+} from '../tenancy/tenant-context.service';
 import type {
   DatabaseHealthStatus,
   DatabasePoolConnector,
@@ -395,6 +398,39 @@ export class DatabaseAccessService {
       this.globalAdminPoolConnector,
       'global_admin',
       '',
+      operation,
+    );
+  }
+
+  /**
+   * Executa uma operação de sistema de um tenant no pool comum
+   * (`moravoz_app`), SEM contexto de pedido nem token — para eventos
+   * de fundo que o servidor já validou (acks MQTT do portão).
+   *
+   * Segurança (mesmo padrão de `withCallSystemOperation`):
+   * - só o `GateAckService` usa este método;
+   * - o `tenantId` vem do tópico MQTT validado E do `command_dispatch`
+   *   existente para esse `(tenant_id, command_id)` — nunca de input
+   *   do utilizador;
+   * - o escopo é `tenant` (não `global_admin`): o RLS restringe a
+   *   operação a esse tenant, e as consultas são parametrizadas;
+   * - a operação nunca devolve dados de outros tenants.
+   * Sem pool comum, a operação falha (fail-closed) e o ack perde-se.
+   */
+  async withSystemTenantOperation<T>(
+    tenantId: string,
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    const normalizedTenantId = assertValidTenantId(tenantId);
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação de sistema de tenant iniciada (evento de fundo validado pelo servidor).',
+      { tenantId: normalizedTenantId },
+    );
+    return this.executeScopedTransaction(
+      this.poolConnector,
+      'tenant',
+      normalizedTenantId,
       operation,
     );
   }

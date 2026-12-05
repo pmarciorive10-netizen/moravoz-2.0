@@ -11,9 +11,19 @@ A comunicação entre o backend e os módulos futuros da plataforma utiliza **MQ
 
 ## Convenção Estrutural de Tópicos
 
+> **Atualizado (2026-12-05):** a forma abaixo era a convenção da Etapa
+> 1 e **nunca foi implementada**. A forma em vigor é a do documento
+> [Hardware do portão — broker MQTT, tópicos e payloads](./gate-hardware.md):
+> o prefixo por módulo é `moravoz/<tenantId>/devices/<deviceCode>`
+> (`gate_devices.mqtt_topic_prefix`, com CHECK no banco) e os canais
+> penduram dele — comandos em `<prefixo>/commands`, acks em
+> `<prefixo>/ack`. O resto deste documento (TLS obrigatório, sem
+> anónimo) mantém-se.
+
 ```text
+moravoz/<tenantId>/devices/<deviceId>/commands
+moravoz/<tenantId>/devices/<deviceId>/ack
 moravoz/<tenantId>/telemetry/<deviceId>
-moravoz/<tenantId>/commands/<deviceId>
 moravoz/<tenantId>/events/<deviceId>
 moravoz/<tenantId>/status/<deviceId>
 ```

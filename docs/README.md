@@ -11,6 +11,7 @@
 - [Modelo de Dados Principal (Etapa 4.1)](./architecture/core-domain-data-model.md)
 - [Modelo de Convites, QR Calls, Chamadas e Logs (Etapa 4.2)](./architecture/invites-qr-calls-data-model.md)
 - [Arquitetura MQTT com TLS](./architecture/mqtt-tls-architecture.md)
+- [Hardware do portão — broker MQTT, tópicos e payloads](./architecture/gate-hardware.md)
 
 ## Identidade Visual
 

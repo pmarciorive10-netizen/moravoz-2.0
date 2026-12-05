@@ -64,6 +64,35 @@ export interface FirebaseConfig {
   readonly serviceAccountPath: string | null;
 }
 
+export interface MqttConfig {
+  /**
+   * URL do broker MQTT (`mqtt://`, `mqtts://`, `ws://` ou `wss://`),
+   * ou `null` quando não configurado — nesse caso o publicador de
+   * comandos do portão fica desativado (fail-safe) e `POST /gate/open`
+   * responde honestamente `device_offline`, como antes. Nunca inclui
+   * credenciais no URL: user/password vão em `username`/`password`.
+   */
+  readonly brokerUrl: string | null;
+  /** Utilizador MQTT (opcional; sem broker, ignorado). */
+  readonly username: string | null;
+  /** Password MQTT (opcional; nunca vai para logs nem respostas). */
+  readonly password: string | null;
+  /**
+   * Prefixo do client id do backend (`<prefix>-<8 hex aleatórios>`,
+   * único por processo). Produção: `moravoz-prod-`; teste:
+   * `moravoz-test-`.
+   */
+  readonly clientIdPrefix: string;
+  /**
+   * Timeout (ms) para ligar ao broker e para a confirmação de cada
+   * publicação (PUBACK, QoS 1). Esgotado, o pedido responde
+   * `device_offline` com `result_code: 'mqtt_publish_failed'`.
+   */
+  readonly connectTimeoutMs: number;
+  /** Atalho: há broker configurado. */
+  readonly enabled: boolean;
+}
+
 export interface AppConfig {
   readonly nodeEnv: NodeEnvironment;
   readonly isProduction: boolean;
@@ -74,6 +103,7 @@ export interface AppConfig {
   readonly cors: CorsConfig;
   readonly authJwt: AuthJwtConfig;
   readonly firebase: FirebaseConfig;
+  readonly mqtt: MqttConfig;
 }
 
 export interface SafeAppConfigSummary {
@@ -98,4 +128,6 @@ export interface SafeAppConfigSummary {
     readonly verificationEnabled: boolean;
   };
   readonly firebaseConfigured: boolean;
+  /** Há broker MQTT configurado (sem revelar URL nem credenciais). */
+  readonly mqttConfigured: boolean;
 }

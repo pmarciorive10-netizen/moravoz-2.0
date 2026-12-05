@@ -11,10 +11,11 @@ import { GateService, type GateDeviceView, type GateOpenResult } from './gate.se
  * Com `callSessionId`, a origem é `call_session` e a chamada tem de
  * estar atendida por quem pede; sem ela, a origem é `web_admin`.
  *
- * Hoje não há broker MQTT nem hardware ligado: o resultado é sempre
- * `device_offline` — o comando fica registado, mas nenhum portão abre.
- * A resposta diz isso com clareza. Sem token responde 401; papel sem
- * permissão responde 403.
+ * Com broker MQTT configurado, o comando é publicado no tópico do
+ * módulo e o resultado é `dispatched`; sem broker (ou com falha de
+ * publicação), o resultado honesto é `device_offline` — o comando
+ * fica registado, mas nenhum portão abre. A resposta diz isso com
+ * clareza. Sem token responde 401; papel sem permissão responde 403.
  *
  * `GET /gate/devices` (autenticado, guard JWT): lista os módulos do
  * portão do condomínio com o estado online de cada um — só leitura,

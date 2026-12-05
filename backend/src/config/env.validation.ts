@@ -5,6 +5,7 @@ import type {
   AuthJwtConfig,
   DatabaseConfig,
   DatabaseSslMode,
+  MqttConfig,
   NodeEnvironment,
 } from './app-config.interface';
 
@@ -210,6 +211,87 @@ function parseAuthJwtConfig(env: NodeJS.ProcessEnv, issues: string[]): AuthJwtCo
 }
 
 /**
+ * Valida a configuração MQTT do portão (opcional e fail-safe).
+ *
+ * - Sem `MQTT_BROKER_URL`, o publicador fica desativado e `POST
+ *   /gate/open` responde `device_offline` como antes — o arranque
+ *   nunca falha por falta de broker.
+ * - Com broker, o URL tem de ser `mqtt://`, `mqtts://`, `ws://` ou
+ *   `wss://` (sem credenciais embutidas: user/password vão nas vars
+ *   próprias) e `MQTT_PASSWORD` exige `MQTT_USERNAME`.
+ * - Produção usa EMQX Cloud Serverless (`mqtts://`, porta 8883, SNI);
+ *   teste usa o broker público `mqtts://broker.emqx.io:8883` sem
+ *   autenticação — ver `docs/architecture/gate-hardware.md`. Nenhum
+ *   valor sensível aparece nas mensagens de erro.
+ */
+function parseMqttConfig(
+  env: NodeJS.ProcessEnv,
+  issues: string[],
+): MqttConfig {
+  const brokerUrl = env['MQTT_BROKER_URL']?.trim() || null;
+  const username = env['MQTT_USERNAME']?.trim() || null;
+  const password = env['MQTT_PASSWORD']?.trim() || null;
+  const clientIdPrefix =
+    env['MQTT_CLIENT_ID_PREFIX']?.trim() || 'moravoz-backend';
+  const connectTimeoutMs = readPositiveInt(
+    env,
+    'MQTT_CONNECT_TIMEOUT_MS',
+    5000,
+    1000,
+    30000,
+    issues,
+  );
+
+  if (brokerUrl) {
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(brokerUrl);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      issues.push('MQTT_BROKER_URL deve ser uma URL válida');
+    } else if (
+      parsed.protocol !== 'mqtt:' &&
+      parsed.protocol !== 'mqtts:' &&
+      parsed.protocol !== 'ws:' &&
+      parsed.protocol !== 'wss:'
+    ) {
+      issues.push(
+        'MQTT_BROKER_URL deve usar mqtt://, mqtts://, ws:// ou wss://',
+      );
+    } else {
+      if (parsed.username || parsed.password) {
+        issues.push(
+          'MQTT_BROKER_URL não pode conter credenciais (utilize MQTT_USERNAME e MQTT_PASSWORD)',
+        );
+      }
+      if (parsed.protocol === 'mqtts:' || parsed.protocol === 'wss:') {
+        // TLS com verificação de CA/hostname (mqtt.js: rejectUnauthorized
+        // por omissão); nada a validar aqui além do esquema.
+      }
+    }
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(clientIdPrefix)) {
+      issues.push(
+        'MQTT_CLIENT_ID_PREFIX deve ter 1 a 64 caracteres (letras, dígitos, ".", "_" ou "-")',
+      );
+    }
+  }
+  if (password && !username) {
+    issues.push('MQTT_PASSWORD exige MQTT_USERNAME');
+  }
+
+  return Object.freeze({
+    brokerUrl,
+    username,
+    password,
+    clientIdPrefix,
+    connectTimeoutMs,
+    enabled: brokerUrl !== null,
+  });
+}
+
+/**
  * Valida todas as variáveis de ambiente obrigatórias do backend.
  * Nunca inclui valores sensíveis (como DATABASE_PASSWORD ou GLOBAL_ADMIN_DATABASE_PASSWORD)
  * em mensagens de erro.
@@ -339,6 +421,8 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
   const firebaseServiceAccountPath =
     env['FIREBASE_SERVICE_ACCOUNT_PATH']?.trim() || null;
 
+  const mqtt = parseMqttConfig(env, issues);
+
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
   }
@@ -368,5 +452,6 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
       serviceAccountJson: firebaseServiceAccountJson,
       serviceAccountPath: firebaseServiceAccountPath,
     }),
+    mqtt,
   });
 }
