@@ -2,7 +2,15 @@
   "extends": "@moravoz/config/tsconfig/react-native.json",
   "compilerOptions": {
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      // Os tipos de @moravoz/shared-types vêm do código-fonte, não do
+      // dist: o job de CI do APK não compila o pacote partilhado antes
+      // do typecheck (o dist é gitignored e o package.json aponta os
+      // types para ./dist/index.d.ts). Sem isto, o typecheck falha com
+      // TS2307. O app só importa TYPES deste pacote (export type), por
+      // isso o Metro nunca o resolve em runtime — o bundle não depende
+      // do dist.
+      "@moravoz/shared-types": ["../../packages/shared-types/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx"],
