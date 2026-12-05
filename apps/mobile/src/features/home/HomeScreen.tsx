@@ -40,6 +40,7 @@ import {
   MORAVOZ_GRADIENT_BUTTON_URI,
   MORAVOZ_LOGO_ICON_URI,
 } from '../../assets/brand-images';
+import { GuestLinksSection } from './GuestLinksSection';
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -52,6 +53,15 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const GATE_ALLOWED_ROLES = ['resident_owner', 'resident', 'syndic', 'doorman'];
+
+// Papéis que criam links de convidado (resident, resident_owner,
+// org_admin, syndic): só esses veem a função Visitante.
+const GUEST_LINK_ALLOWED_ROLES = [
+  'resident',
+  'resident_owner',
+  'org_admin',
+  'syndic',
+];
 
 type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'mais';
 
@@ -156,6 +166,9 @@ export function HomeScreen({
   onLogout,
 }: HomeScreenProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('inicio');
+  // Tela de convidados aberta a partir do cartão Visitante (não é
+  // uma aba: sobrepõe o conteúdo da aba e volta com "Voltar").
+  const [guestLinksOpen, setGuestLinksOpen] = useState(false);
   const [session, setSession] = useState<SessionView | null>(null);
   const [visits, setVisits] = useState<readonly PendingVisit[]>([]);
   const [visitsError, setVisitsError] = useState<string | null>(null);
@@ -285,6 +298,9 @@ export function HomeScreen({
   const canOpenGate =
     session !== null && GATE_ALLOWED_ROLES.includes(session.role);
 
+  const canUseGuestLinks =
+    session !== null && GUEST_LINK_ALLOWED_ROLES.includes(session.role);
+
   // Estado do selo do Portão, sempre a partir da lista real de
   // módulos: online se algum estiver online, offline se há módulos
   // mas nenhum online, sem dispositivo se a lista está vazia.
@@ -329,6 +345,18 @@ export function HomeScreen({
         style={styles.homeBody}
         contentContainerStyle={styles.homeBodyContent}
       >
+        {guestLinksOpen ? (
+          <>
+            <Pressable
+              style={styles.buttonSecondary}
+              onPress={() => setGuestLinksOpen(false)}
+            >
+              <Text style={styles.buttonSecondaryText}>← Voltar</Text>
+            </Pressable>
+            <GuestLinksSection token={token} />
+          </>
+        ) : (
+          <>
         {activeTab === 'inicio' ? (
           <>
             {fullScreenIntentBlocked ? (
@@ -444,6 +472,24 @@ export function HomeScreen({
                   )}
                 </View>
 
+                {canUseGuestLinks ? (
+                  <View style={[styles.card, { marginTop: 16 }]}>
+                    <Text style={styles.homeGateTitle}>Visitante</Text>
+                    <Text style={styles.homeGateSubtitle}>
+                      Cria um link para o visitante abrir o portão sem
+                      chamada.
+                    </Text>
+                    <Pressable
+                      style={styles.buttonPrimary}
+                      onPress={() => setGuestLinksOpen(true)}
+                    >
+                      <Text style={styles.buttonPrimaryText}>
+                        Criar link de convidado
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+
                 <View style={styles.homeSectionHeader}>
                   <Text style={styles.homeSectionTitle}>
                     Visitas Recentes
@@ -550,6 +596,8 @@ export function HomeScreen({
             )}
           </>
         ) : null}
+          </>
+        )}
       </ScrollView>
 
       <View style={styles.homeTabBar}>
@@ -557,7 +605,10 @@ export function HomeScreen({
           <Pressable
             key={tab.id}
             style={styles.homeTabButton}
-            onPress={() => setActiveTab(tab.id)}
+            onPress={() => {
+              setGuestLinksOpen(false);
+              setActiveTab(tab.id);
+            }}
           >
             <Text
               style={[

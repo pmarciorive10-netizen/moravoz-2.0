@@ -242,16 +242,45 @@ export class GateService {
   }
 
   /**
+   * Despacha um comando de abertura por link de convidado
+   * (`POST /guest/links/:token/open`, origem `guest_link`).
+   *
+   * É o MESMO caminho de `openGate` — primeiro dispositivo do
+   * condomínio, publicação pelo `GateCommandPublisher` e registo em
+   * `gate_access_logs` — mas sem sessão nem ator: o visitante é
+   * anónimo e o link já foi validado pelo chamador
+   * (`GuestLinkService`). Sem dispositivo configurado, responde 409
+   * como `openGate`; sem hardware ligado, o resultado honesto é
+   * `device_offline`.
+   */
+  async dispatchGuestLinkCommand(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<GateOpenResult> {
+    const device = await this.resolveFirstDevice(executor, tenantId);
+    return this.dispatchCommand(executor, {
+      tenantId,
+      device,
+      triggerSource: 'guest_link',
+      triggeredByUserId: null,
+      triggeredByMembershipId: null,
+      callSessionId: null,
+      qrCallPointId: null,
+    });
+  }
+
+  /**
    * Publica o comando e regista o estágio `command_dispatch` na
-   * auditoria append-only. Partilhado por `openGate` e pela abertura
-   * por senha: a única diferença é a origem e o ator.
+   * auditoria append-only. Partilhado por `openGate`, pela abertura
+   * por senha e pela abertura por link: a única diferença é a origem
+   * e o ator.
    */
   private async dispatchCommand(
     executor: QueryExecutor,
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code';
+      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;

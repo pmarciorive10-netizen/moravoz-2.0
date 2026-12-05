@@ -582,3 +582,121 @@ export async function revokeAccessCode(
     return body as { revoked: boolean };
   });
 }
+
+// ---------------------------------------------------------------------------
+// Links de convidado (GET/POST/DELETE /mobile/guest-links). Papéis:
+// resident, resident_owner, org_admin, syndic. A URL completa só vem
+// na resposta do POST — nunca é guardada localmente, vive só no
+// estado do ecrã até o utilizador sair (como as senhas dos
+// access-codes).
+// ---------------------------------------------------------------------------
+
+export type GuestLinkStatus = 'active' | 'revoked' | 'expired';
+
+export interface GuestLinkView {
+  readonly id: string;
+  readonly visitorName: string;
+  readonly status: GuestLinkStatus;
+  readonly validFrom: string;
+  readonly validUntil: string;
+  readonly useCount: number;
+  readonly createdAt: string;
+}
+
+export interface CreateGuestLinkBody {
+  readonly visitorName: string;
+  readonly validFrom: string;
+  readonly validUntil: string;
+  readonly maxUses?: number;
+}
+
+export interface CreatedGuestLink {
+  readonly id: string;
+  readonly organizationId: string;
+  readonly unitId: string | null;
+  readonly visitorName: string;
+  readonly status: GuestLinkStatus;
+  readonly validFrom: string;
+  readonly validUntil: string;
+  /** A URL completa do convidado — só vem nesta resposta, nunca mais. */
+  readonly url: string;
+}
+
+/**
+ * GET /mobile/guest-links. Lista os links do morador (sem URL/token).
+ * Com 404 (endpoint ainda não publicado), devolve lista vazia — o
+ * mesmo precedente de `listGateDevices`. Com 401/403 (papel sem
+ * acesso), o chamador esconde a secção.
+ */
+export async function listGuestLinks(
+  token: string,
+): Promise<readonly GuestLinkView[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/mobile/guest-links`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (res.status === 404) {
+      return [];
+    }
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Links de convidado indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    return (body as { links: readonly GuestLinkView[] }).links;
+  });
+}
+
+/** POST /mobile/guest-links. Cria um link e devolve a URL uma vez. */
+export async function createGuestLink(
+  token: string,
+  body: CreateGuestLinkBody,
+): Promise<CreatedGuestLink> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/mobile/guest-links`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+    const responseBody = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        responseBody,
+        `Criação do link falhou (HTTP ${res.status}).`,
+      );
+    }
+    return responseBody as CreatedGuestLink;
+  });
+}
+
+/** DELETE /mobile/guest-links/:id. Revoga um link. */
+export async function revokeGuestLink(
+  token: string,
+  linkId: string,
+): Promise<{ revoked: boolean }> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(
+      `${API_BASE_URL}/mobile/guest-links/${encodeURIComponent(linkId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Revogação do link falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as { revoked: boolean };
+  });
+}

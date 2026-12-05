@@ -147,6 +147,64 @@ export async function openWithAccessCode(
   return body as AccessCodeOpenResult;
 }
 
+/** Visão pública de um link de visitante válido (GET /guest/links/:token). */
+export interface GuestLinkView {
+  readonly organizationName: string;
+  readonly unitCode: string;
+  readonly visitorName: string;
+  readonly validUntil: string;
+}
+
+/**
+ * Resultado de POST /guest/links/:token/open: mesma forma de
+ * POST /gate/open, mais `opened`.
+ */
+export interface GuestLinkOpenResult {
+  readonly opened: boolean;
+  readonly result: 'dispatched' | 'device_offline';
+  readonly status: string;
+}
+
+/**
+ * GET /guest/links/:token. Link inválido, expirado ou revogado
+ * responde 404 (genérico, sem distinguir o motivo).
+ */
+export async function getGuestLink(token: string): Promise<GuestLinkView> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/links/${encodeURIComponent(token)}`,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Link inválido (HTTP ${res.status}).`);
+  }
+  return body as GuestLinkView;
+}
+
+/**
+ * POST /guest/links/:token/open. Abre o portão com um link de
+ * visitante. Link inválido, expirado, revogado ou esgotado responde
+ * 401; demasiadas tentativas respondem 429. Sem módulo ligado, o
+ * resultado é `device_offline` — o comando fica registado, mas a
+ * porta não abre.
+ */
+export async function openGuestLink(
+  token: string,
+): Promise<GuestLinkOpenResult> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/links/${encodeURIComponent(token)}/open`,
+    { method: 'POST' },
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Abertura com o link falhou (HTTP ${res.status}).`,
+    );
+  }
+  return body as GuestLinkOpenResult;
+}
+
 /** POST /guest/calls. Cria uma chamada em ringing a partir de um convite válido. */
 export async function createCall(
   token: string,

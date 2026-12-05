@@ -431,6 +431,52 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
+/* Página do link de visitante (/convidado): identidade MoraVoz —
+   azul-marinho #001020 com gradiente azul #0080f0 -> ciano #00f0d0. */
+.card-convidado {
+  overflow: hidden;
+}
+
+.convidado-hero {
+  background: linear-gradient(135deg, #001020 0%, #0080f0 55%, #00f0d0 100%);
+  color: #fff;
+  margin: -28px -28px 20px;
+  padding: 24px 28px;
+}
+
+.convidado-hero h1 {
+  color: #fff;
+  margin: 0 0 4px;
+}
+
+.convidado-hero p {
+  margin: 0;
+  color: #e0f2fe;
+}
+
+/* Botão grande de abertura do portão (link de visitante). */
+.btn-gate {
+  display: block;
+  width: 100%;
+  border: 0;
+  border-radius: 10px;
+  padding: 16px 22px;
+  font-size: 1.15rem;
+  font-weight: 800;
+  cursor: pointer;
+  color: #fff;
+  background: linear-gradient(135deg, #0080f0 0%, #00b8e0 55%, #00f0d0 100%);
+}
+
+.btn-gate:hover {
+  filter: brightness(1.08);
+}
+
+.btn-gate:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 /* Chamada de voz/vídeo */
 .video-area {
   position: relative;

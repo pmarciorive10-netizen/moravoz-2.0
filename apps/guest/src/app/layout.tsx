@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import '../styles/globals.css';
+import SiteFooter from '../components/SiteFooter';
 
 export const metadata: Metadata = {
   title: 'MoraVoz 2.0 — Acesso de visitante',
@@ -24,12 +25,7 @@ export default function RootLayout({
           </div>
         </header>
         <main>{children}</main>
-        <footer className="site-footer">
-          <div className="container">
-            MoraVoz 2.0 — Acesso de visitante. Esta página não abre o portão:
-            a abertura acontece apenas com a autorização do morador.
-          </div>
-        </footer>
+        <SiteFooter />
       </body>
     </html>
   );

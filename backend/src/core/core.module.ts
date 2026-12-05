@@ -14,6 +14,7 @@ import { CallModule } from './calls/call.module';
 import { CrashReportModule } from './crash-reports/crash-report.module';
 import { DatabaseModule } from './database/database.module';
 import { GateModule } from './gate/gate.module';
+import { GuestLinkModule } from './guest-links/guest-link.module';
 import { GuestModule } from './guest/guest.module';
 import { HealthController } from './health/health.controller';
 import { HealthService } from './health/health.service';
@@ -32,6 +33,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     GuestModule,
     CallModule,
     GateModule,
+    GuestLinkModule,
     CrashReportModule,
     PushModule,
   ],
@@ -53,6 +55,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     GuestModule,
     CallModule,
     GateModule,
+    GuestLinkModule,
     CrashReportModule,
     PushModule,
     HealthService,
