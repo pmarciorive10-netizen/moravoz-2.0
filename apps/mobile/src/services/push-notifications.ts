@@ -37,6 +37,7 @@ import messaging, {
   type FirebaseMessagingTypes,
 } from '@react-native-firebase/messaging';
 import notifee, {
+  AndroidCategory,
   AndroidImportance,
   AndroidStyle,
   AndroidVisibility,
@@ -220,6 +221,10 @@ export async function displayIncomingCallNotification(
       data,
       android: {
         channelId: PUSH_CALL_CHANNEL_ID,
+        // Categoria de chamada (como o WhatsApp): o sistema trata a
+        // notificação como uma chamada — prioridade de toque, botões
+        // visíveis no banner e ecrã inteiro com o aparelho bloqueado.
+        category: AndroidCategory.CALL,
         importance: AndroidImportance.HIGH,
         visibility: AndroidVisibility.PUBLIC,
         // Ícone grande do MoraVoz à esquerda (como a foto do
