@@ -1,14 +1,21 @@
 // Estilos partilhados das telas do app (tokens de @moravoz/brand).
-import { StyleSheet } from 'react-native';
+import { StatusBar, StyleSheet } from 'react-native';
 import { MORAVOZ_BRAND } from '@moravoz/brand';
 
 const { colors } = MORAVOZ_BRAND;
+
+// Altura da barra de estado do Android. A app desenha edge-to-edge
+// (Android 15) e, sem este recuo, o conteúdo ficava por baixo da barra
+// de estado do sistema, com os ícones do telemóvel por cima da marca.
+// No iOS é undefined e vale 0.
+const STATUS_BAR_HEIGHT = StatusBar.currentHeight ?? 0;
 
 export const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.neutral[50],
     padding: 20,
+    paddingTop: 20 + STATUS_BAR_HEIGHT,
   },
   card: {
     backgroundColor: '#FFFFFF',
@@ -277,6 +284,7 @@ export const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.navy[950],
     padding: 20,
+    paddingTop: 20 + STATUS_BAR_HEIGHT,
     justifyContent: 'space-between',
   },
   incomingTop: {
@@ -358,6 +366,7 @@ export const styles = StyleSheet.create({
     backgroundColor: '#001020',
     justifyContent: 'center',
     alignItems: 'center',
+    paddingTop: STATUS_BAR_HEIGHT,
   },
   homeRoot: {
     flex: 1,
@@ -369,6 +378,7 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 12,
+    paddingTop: 12 + STATUS_BAR_HEIGHT,
   },
   homeLogoIcon: {
     width: 44,
@@ -607,6 +617,7 @@ export const styles = StyleSheet.create({
   loginRoot: {
     flex: 1,
     backgroundColor: '#001020',
+    paddingTop: STATUS_BAR_HEIGHT,
   },
   loginContent: {
     flexGrow: 1,
