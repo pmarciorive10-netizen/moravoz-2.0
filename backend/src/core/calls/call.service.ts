@@ -75,6 +75,35 @@ export interface EndedCall {
   readonly endReason: CallEndReason;
 }
 
+/** Resultado de uma chamada terminada, no histórico do morador. */
+export type CallHistoryOutcome = 'answered' | 'missed' | 'canceled';
+
+/**
+ * Entrada do histórico de chamadas do morador (`GET
+ * /mobile/calls/history`).
+ *
+ * - `outcome`: `answered` quando a chamada foi atendida (`status:
+ *   'ended'`), `missed` quando ninguém atendeu e o toque expirou,
+ *   `canceled` quando o visitante desligou antes do atendimento ou o
+ *   morador recusou.
+ * - `durationSeconds`: tempo de conversa, em segundos — `ended_at -
+ *   answered_at`, calculado no banco. É `null` quando a chamada
+ *   nunca foi atendida (perdida ou cancelada): não há duração a
+ *   inventar.
+ * - `visitorName`: nome digitado pelo visitante (`null` quando o
+ *   registo antigo não o tem — o app mostra "Visitante").
+ */
+export interface CallHistoryEntry {
+  readonly callId: string;
+  readonly visitorName: string | null;
+  readonly outcome: CallHistoryOutcome;
+  readonly endReason: string | null;
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly startedAt: string;
+  readonly durationSeconds: number | null;
+}
+
 /** Linha de `call_sessions` lida do banco (só os campos necessários). */
 interface CallSessionRow {
   readonly id: string;
@@ -120,6 +149,53 @@ const CALL_BY_GUEST_TOKEN_SQL = `
       ON u.tenant_id = c.tenant_id AND u.id = c.target_unit_id
    WHERE c.guest_session_token_hash = $1
 `;
+
+/**
+ * Histórico de chamadas do morador: só as chamadas terminadas
+ * (`ended`/`canceled`/`missed`) que lhe pertencem — dirigidas a ele
+ * (`target_user_id`) ou atendidas por ele (`answered_by_user_id`).
+ * As chamadas de outros moradores nunca aparecem, mesmo no mesmo
+ * condomínio e unidade. A duração é o tempo de conversa
+ * (`ended_at - answered_at`); chamadas nunca atendidas têm duração
+ * nula. Só leitura; o RLS da tabela (`can_access_tenant`) limita
+ * tudo ao tenant da sessão, e o filtro por utilizador limita ao
+ * próprio morador.
+ */
+const CALL_HISTORY_SQL = `
+  SELECT c.id AS id,
+         c.visitor_display_name AS visitor_display_name,
+         c.status AS status,
+         c.end_reason AS end_reason,
+         c.ring_started_at AS ring_started_at,
+         c.answered_at AS answered_at,
+         c.ended_at AS ended_at,
+         CASE WHEN c.answered_at IS NOT NULL AND c.ended_at IS NOT NULL
+              THEN EXTRACT(EPOCH FROM (c.ended_at - c.answered_at))::int
+              ELSE NULL END AS duration_seconds,
+         u.code AS unit_code,
+         u.block_label AS unit_block
+    FROM moravoz_core.call_sessions c
+    LEFT JOIN moravoz_core.units u
+      ON u.tenant_id = c.tenant_id AND u.id = c.target_unit_id
+   WHERE c.tenant_id = $1
+     AND (c.target_user_id = $2 OR c.answered_by_user_id = $2)
+     AND c.status IN ('ended', 'canceled', 'missed')
+   ORDER BY c.ring_started_at DESC
+   LIMIT $3
+`;
+
+interface CallHistoryRow {
+  readonly id: string;
+  readonly visitor_display_name: string | null;
+  readonly status: string;
+  readonly end_reason: string | null;
+  readonly ring_started_at: Date | string;
+  readonly answered_at: Date | string | null;
+  readonly ended_at: Date | string | null;
+  readonly duration_seconds: number | null;
+  readonly unit_code: string | null;
+  readonly unit_block: string | null;
+}
 
 /** Ponto QR ativo preferido para a unidade (unit_direct antes de portaria geral). */
 const QR_POINT_FOR_UNIT_SQL = `
@@ -305,6 +381,43 @@ export class CallService {
           targetUnitId: row.target_unit_id,
           qrCallPointId: row.qr_call_point_id,
         };
+      },
+    );
+  }
+
+  /**
+   * Histórico de chamadas do morador (`GET /mobile/calls/history`):
+   * as chamadas terminadas que lhe pertencem — dirigidas a ele ou
+   * atendidas por ele — mais recentes primeiro, até `limit`. Só
+   * estados terminais: uma chamada ainda a tocar não é histórico.
+   */
+  async listCallHistory(
+    rawToken: string,
+    limit: number,
+  ): Promise<CallHistoryEntry[]> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) => {
+        const result = await executor.query(CALL_HISTORY_SQL, [
+          session.tenantId,
+          session.userId,
+          limit,
+        ]);
+        return (result.rows as CallHistoryRow[]).map((row) => ({
+          callId: row.id,
+          visitorName: row.visitor_display_name,
+          outcome:
+            row.status === 'ended'
+              ? ('answered' as const)
+              : row.status === 'missed'
+                ? ('missed' as const)
+                : ('canceled' as const),
+          endReason: row.end_reason,
+          unitCode: row.unit_code ?? '',
+          unitBlock: row.unit_block,
+          startedAt: toIsoString(row.ring_started_at),
+          durationSeconds: row.duration_seconds,
+        }));
       },
     );
   }

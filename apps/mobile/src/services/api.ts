@@ -10,7 +10,8 @@
 // min, mas a sessão NÃO acaba — `refreshStoredSession()` troca o
 // refresh token guardado por um access token novo (e um refresh token
 // novo, por rotação). As chamadas autenticadas (`getSession`,
-// `listPendingVisits`, `registerPushToken`, `declineCall`, `openGate`)
+// `listPendingVisits`, `listCallHistory`, `registerPushToken`,
+// `declineCall`, `openGate`)
 // repetem o pedido original uma vez depois de um 401, com o token
 // renovado. O refresh corre em single-flight (uma só tentativa de
 // cada vez): dois refreshes concorrentes com o mesmo token fariam o
@@ -87,6 +88,25 @@ export interface PendingVisit {
   readonly unitCode: string;
   readonly unitBlock: string | null;
   readonly createdAt: string;
+}
+
+export type CallHistoryOutcome = 'answered' | 'missed' | 'canceled';
+
+/**
+ * Entrada do histórico de chamadas (`GET /mobile/calls/history`):
+ * só as chamadas terminadas dirigidas ao morador ou atendidas por
+ * ele. `durationSeconds` é o tempo de conversa em segundos — `null`
+ * quando a chamada nunca foi atendida (perdida ou cancelada).
+ */
+export interface CallHistoryEntry {
+  readonly callId: string;
+  readonly visitorName: string | null;
+  readonly outcome: CallHistoryOutcome;
+  readonly endReason: string | null;
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly startedAt: string;
+  readonly durationSeconds: number | null;
 }
 
 export interface GateOpenResult {
@@ -349,6 +369,31 @@ export async function listPendingVisits(
       );
     }
     return (body as { visits: readonly PendingVisit[] }).visits;
+  });
+}
+
+/**
+ * GET /mobile/calls/history. Lista as chamadas terminadas do
+ * morador — só as dirigidas a ele ou atendidas por ele, mais
+ * recentes primeiro (limite do servidor: 50). As chamadas de outros
+ * moradores nunca vêm nesta resposta.
+ */
+export async function listCallHistory(
+  token: string,
+): Promise<readonly CallHistoryEntry[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/mobile/calls/history`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Histórico de chamadas indisponível (HTTP ${res.status}).`,
+      );
+    }
+    return (body as { calls: readonly CallHistoryEntry[] }).calls;
   });
 }
 

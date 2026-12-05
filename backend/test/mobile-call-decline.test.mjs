@@ -30,7 +30,7 @@ test('MobileCallsController.decline: recusa e devolve declined true', async () =
       return ENDED;
     },
   };
-  const controller = new MobileCallsController(fakeGateway);
+  const controller = new MobileCallsController({}, fakeGateway);
   assert.deepEqual(
     await controller.decline({ authToken: 'jwt', headers: {} }, CALL_ID),
     { declined: true },
@@ -42,7 +42,7 @@ test('MobileCallsController.decline: chamada já terminada devolve declined fals
   const fakeGateway = {
     declineCallAsResident: async () => null,
   };
-  const controller = new MobileCallsController(fakeGateway);
+  const controller = new MobileCallsController({}, fakeGateway);
   assert.deepEqual(
     await controller.decline({ authToken: 'jwt', headers: {} }, CALL_ID),
     { declined: false },
@@ -55,7 +55,7 @@ test('MobileCallsController.decline: 401 sem token, 400 com callId inválido, 40
       throw new NotFoundException('Chamada não encontrada.');
     },
   };
-  const controller = new MobileCallsController(fakeGateway);
+  const controller = new MobileCallsController({}, fakeGateway);
 
   await assert.rejects(
     () => controller.decline({ headers: {} }, CALL_ID),
@@ -65,7 +65,7 @@ test('MobileCallsController.decline: 401 sem token, 400 com callId inválido, 40
   const okGateway = {
     declineCallAsResident: async () => ENDED,
   };
-  const okController = new MobileCallsController(okGateway);
+  const okController = new MobileCallsController({}, okGateway);
   for (const badCallId of ['', 'x'.repeat(129)]) {
     await assert.rejects(
       () => okController.decline({ authToken: 'jwt', headers: {} }, badCallId),

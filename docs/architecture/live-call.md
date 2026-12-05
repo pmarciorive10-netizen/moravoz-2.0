@@ -131,7 +131,8 @@ com RN ≥ 0.60) e `@react-native-async-storage/async-storage@2.2.0`.
   409 com vários vínculos → escolha do condomínio. Token guardado no
   aparelho (AsyncStorage) até expirar (TTL do backend: 15 min).
 - **Principal** (`src/features/home/HomeScreen.tsx`): sessão, visitas
-  pendentes, estado da ligação de chamadas e botão "Abrir portão".
+  pendentes, histórico de chamadas, estado da ligação de chamadas e
+  botão "Abrir portão".
 - **Chamada a tocar** (`src/features/calls/IncomingCallScreen.tsx`),
   estilo WhatsApp: ecrã escuro com o nome do condomínio em grande,
   "Chamada do portão", visitante e unidade, e dois botões redondos
@@ -172,6 +173,33 @@ aberto, o socket continua a ser o caminho do toque (dedupe por
 
 O envio FCM está ativo em teste (service account configurada no
 Render; ver o documento de push).
+
+### Histórico de chamadas (`GET /mobile/calls/history`)
+
+A aba **Histórico** do app mostra as chamadas terminadas do morador
+(`backend/src/core/calls/call.service.ts`, `listCallHistory`;
+`GET /mobile/calls/history`, guard JWT, `?limit=` por omissão 50,
+máx. 100). Cada entrada traz o visitante, a unidade, a data/hora do
+início do toque, a duração da conversa em segundos e o resultado:
+
+- `outcome: 'answered'` — chamada atendida (`status: 'ended'`);
+- `outcome: 'missed'` — ninguém atendeu e o toque expirou (60 s);
+- `outcome: 'canceled'` — o visitante desligou antes do atendimento
+  ou o morador recusou.
+
+**Privacidade (regra do endpoint):** o morador vê SÓ as suas
+chamadas — as dirigidas a ele (`call_sessions.target_user_id`) e as
+que ele próprio atendeu (`answered_by_user_id`). As chamadas de
+outros moradores nunca aparecem, mesmo no mesmo condomínio e
+unidade. O RLS (`can_access_tenant`) limita tudo ao condomínio da
+sessão; o token do dono é rejeitado (só sessão de tenant).
+
+**Duração honesta:** `durationSeconds` é o tempo de conversa,
+`ended_at - answered_at`, calculado no banco. Chamadas nunca
+atendidas (perdidas ou canceladas) têm duração `null` — não há
+duração a inventar. Chamadas ainda a tocar (`ringing`/`answered`)
+não aparecem no histórico. Não há migração nova: tudo se calcula a
+partir das colunas que já existem em `call_sessions` (0002 + 0006).
 
 ## Painel web (`apps/web`)
 

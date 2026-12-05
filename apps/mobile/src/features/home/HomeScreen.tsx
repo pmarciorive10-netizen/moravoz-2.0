@@ -7,8 +7,8 @@
 // ficam só na navegação inferior), cartão de boas-vindas, cartão
 // Portão com o estado real dos módulos (GET /gate/devices), Visitas
 // Recentes e abas internas Início / Histórico / Notificações / Mais.
-// Os dados — sessão, visitas pendentes, módulos — carregam-se uma
-// vez no HomeScreen. A chamada em si abre nas telas de toque e de
+// Os dados — sessão, visitas pendentes, histórico de chamadas,
+// módulos — carregam-se uma vez no HomeScreen. A chamada em si abre nas telas de toque e de
 // chamada; este ecrã não atende chamadas.
 import { useEffect, useState } from 'react';
 import {
@@ -22,9 +22,11 @@ import {
 import {
   ApiError,
   getSession,
+  listCallHistory,
   listGateDevices,
   listPendingVisits,
   openGate,
+  type CallHistoryEntry,
   type GateDeviceView,
   type GateOpenResult,
   type PendingVisit,
@@ -129,10 +131,52 @@ function formatRelativeDateTime(iso: string): string {
   return `${dayMonth}, ${time}`;
 }
 
-function unitLabel(visit: PendingVisit): string {
-  return visit.unitBlock
-    ? `Unidade ${visit.unitCode} — Bloco ${visit.unitBlock}`
-    : `Unidade ${visit.unitCode}`;
+function unitLabel(item: {
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+}): string {
+  return item.unitBlock
+    ? `Unidade ${item.unitCode} — Bloco ${item.unitBlock}`
+    : `Unidade ${item.unitCode}`;
+}
+
+/** Duração de uma chamada em "m:ss" ("2:35"); segundos isolados ("0:43"). */
+function formatDuration(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return `${minutes}:${rest.toString().padStart(2, '0')}`;
+}
+
+const CALL_OUTCOME_LABELS: Record<CallHistoryEntry['outcome'], string> = {
+  answered: 'Atendida',
+  missed: 'Perdida',
+  canceled: 'Cancelada',
+};
+
+function CallHistoryRow({ call }: { readonly call: CallHistoryEntry }) {
+  const detail =
+    `${unitLabel(call)} · ${CALL_OUTCOME_LABELS[call.outcome]}` +
+    (call.durationSeconds !== null
+      ? ` · ${formatDuration(call.durationSeconds)}`
+      : '');
+  return (
+    <View style={styles.homeVisitRow}>
+      <View style={styles.homeVisitAvatar}>
+        <Text style={styles.homeVisitAvatarText}>
+          {initialOf(call.visitorName)}
+        </Text>
+      </View>
+      <View style={styles.homeVisitInfo}>
+        <Text style={styles.homeVisitName}>
+          {call.visitorName ?? 'Visitante'}
+        </Text>
+        <Text style={styles.homeVisitDetail}>{detail}</Text>
+      </View>
+      <Text style={styles.homeVisitDate}>
+        {formatRelativeDateTime(call.startedAt)}
+      </Text>
+    </View>
+  );
 }
 
 function VisitRow({ visit }: { readonly visit: PendingVisit }) {
@@ -172,6 +216,12 @@ export function HomeScreen({
   const [session, setSession] = useState<SessionView | null>(null);
   const [visits, setVisits] = useState<readonly PendingVisit[]>([]);
   const [visitsError, setVisitsError] = useState<string | null>(null);
+  // Histórico de chamadas terminadas do morador (só as dele — ver
+  // GET /mobile/calls/history): null enquanto não carregou.
+  const [calls, setCalls] = useState<readonly CallHistoryEntry[] | null>(
+    null,
+  );
+  const [callsError, setCallsError] = useState<string | null>(null);
   // Módulos do portão: null enquanto não carregaram (o selo só se
   // mostra depois de saber a lista real — nunca inventado).
   const [devices, setDevices] = useState<readonly GateDeviceView[] | null>(
@@ -205,13 +255,15 @@ export function HomeScreen({
           return;
         }
         setSession(view);
-        // Visitas e módulos carregam em paralelo, uma só vez; cada
-        // um falha sem deitar o outro abaixo (401 em qualquer deles
-        // é sessão morta -> login).
-        const [visitsOutcome, devicesOutcome] = await Promise.allSettled([
-          listPendingVisits(token),
-          listGateDevices(token),
-        ]);
+        // Visitas, histórico e módulos carregam em paralelo, uma só
+        // vez; cada um falha sem deitar o outro abaixo (401 em
+        // qualquer deles é sessão morta -> login).
+        const [visitsOutcome, devicesOutcome, callsOutcome] =
+          await Promise.allSettled([
+            listPendingVisits(token),
+            listGateDevices(token),
+            listCallHistory(token),
+          ]);
         if (cancelled) {
           return;
         }
@@ -243,6 +295,24 @@ export function HomeScreen({
           setDevices([]);
           setDevicesError(
             'Não foi possível carregar os dispositivos do portão.',
+          );
+        }
+        if (callsOutcome.status === 'fulfilled') {
+          setCalls(callsOutcome.value);
+          setCallsError(null);
+        } else {
+          const callsFailure: unknown = callsOutcome.reason;
+          if (
+            callsFailure instanceof ApiError &&
+            callsFailure.status === 401
+          ) {
+            await clearSession();
+            onLogout();
+            return;
+          }
+          setCalls([]);
+          setCallsError(
+            'Não foi possível carregar o histórico de chamadas.',
           );
         }
       })
@@ -519,10 +589,24 @@ export function HomeScreen({
         {activeTab === 'historico' ? (
           <>
             <Text style={styles.homeSectionTitle}>Histórico</Text>
-            <Text style={styles.bodyText}>
-              O histórico de chamadas passadas ainda não está disponível no
-              app.
-            </Text>
+            {callsError ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{callsError}</Text>
+              </View>
+            ) : calls === null ? (
+              <Text style={styles.bodyText}>
+                Carregando o histórico de chamadas…
+              </Text>
+            ) : calls.length === 0 ? (
+              <Text style={styles.bodyText}>
+                Nenhuma chamada registada.
+              </Text>
+            ) : (
+              calls.map((call) => (
+                <CallHistoryRow key={call.callId} call={call} />
+              ))
+            )}
+            <Text style={styles.homeSectionTitle}>Pedidos de visita</Text>
             {visitsError ? (
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{visitsError}</Text>

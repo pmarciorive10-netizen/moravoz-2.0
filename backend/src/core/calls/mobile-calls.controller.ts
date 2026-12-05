@@ -1,15 +1,42 @@
 import {
   BadRequestException,
   Controller,
+  Get,
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
+import type { CallHistoryEntry } from './call.service';
+import { CallService } from './call.service';
 import { CallsGateway } from './calls.gateway';
+
+/** Limite por omissão do histórico de chamadas. */
+const DEFAULT_HISTORY_LIMIT = 50;
+/** Limite máximo aceite no histórico de chamadas. */
+const MAX_HISTORY_LIMIT = 100;
+
+/**
+ * Valida o `?limit=` do histórico: inteiro entre 1 e 100; por
+ * omissão 50. Qualquer outro valor é 400 (não se devolve a lista
+ * inteira por acidente nem se aceita limite negativo).
+ */
+function parseHistoryLimit(limitRaw: string | undefined): number {
+  if (limitRaw === undefined || limitRaw === '') {
+    return DEFAULT_HISTORY_LIMIT;
+  }
+  const parsed = Number(limitRaw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_HISTORY_LIMIT) {
+    throw new BadRequestException(
+      'O limite do histórico tem de ser um número inteiro entre 1 e 100.',
+    );
+  }
+  return parsed;
+}
 
 /**
  * Recusa de chamada pelo morador sem socket (fluxo push-notifications).
@@ -28,10 +55,37 @@ import { CallsGateway } from './calls.gateway';
  * do morador. O JWT guardado no aparelho expira ao fim de 15 min —
  * nesse caso a recusa responde 401 e a chamada expira sozinha ao fim
  * dos 60 s de toque (`missed`).
+ *
+ * `GET /mobile/calls/history` (autenticado, guard JWT): histórico de
+ * chamadas terminadas do morador — só as dirigidas a ele ou
+ * atendidas por ele, mais recentes primeiro (`?limit=`, por omissão
+ * 50, máx. 100). Cada entrada traz o visitante, a unidade, a
+ * data/hora do início do toque, a duração da conversa em segundos
+ * (`null` quando nunca foi atendida) e o resultado (`answered` |
+ * `missed` | `canceled`). Chamadas ainda a tocar não aparecem; as
+ * chamadas de outros moradores nunca aparecem.
  */
 @Controller('mobile/calls')
 export class MobileCallsController {
-  constructor(private readonly callsGateway: CallsGateway) {}
+  constructor(
+    private readonly callService: CallService,
+    private readonly callsGateway: CallsGateway,
+  ) {}
+
+  @Get('history')
+  @UseGuards(JwtAuthGuard)
+  async listHistory(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limitRaw?: string,
+  ): Promise<{ calls: CallHistoryEntry[] }> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const limit = parseHistoryLimit(limitRaw);
+    const calls = await this.callService.listCallHistory(rawToken, limit);
+    return { calls };
+  }
 
   @Post(':callId/decline')
   @HttpCode(200)
