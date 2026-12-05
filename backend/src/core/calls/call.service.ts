@@ -243,11 +243,15 @@ export class CallService {
    * Com `residentUserId`, a chamada é dirigida a esse morador da
    * unidade (só ele atende — ver o trigger de `call_sessions`); sem
    * ele, a chamada vai para a unidade, como antes.
+   * Com `unitId`, resolve-se a unidade do convite da portaria
+   * (obrigatória aí; proibida divergir da unidade do convite de
+   * unidade — ver `GuestService.resolveInvitationUnit`).
    */
   async createCall(
     token: string,
     visitorName: unknown,
     residentUserId?: unknown,
+    unitId?: unknown,
   ): Promise<CallCreated> {
     if (!isValidVisitorName(visitorName)) {
       throw new BadRequestException(
@@ -255,10 +259,10 @@ export class CallService {
       );
     }
     const name = (visitorName as string).trim();
-    const invitation = await this.guestService.lookupUsableInvitation(token);
-    if (!invitation) {
-      throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
-    }
+    const invitation = await this.guestService.resolveInvitationUnit(
+      token,
+      unitId,
+    );
     const targetUserId =
       residentUserId === undefined || residentUserId === null
         ? null

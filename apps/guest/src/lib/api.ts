@@ -21,10 +21,29 @@ export interface InvitationView {
   readonly organizationName: string;
   readonly organizationSlug: string;
   readonly organizationType: OrganizationType;
-  readonly unitCode: string;
+  /**
+   * Unidade do convite — `null` no QR ao nível do imóvel (o
+   * visitante escolhe a unidade na página; ver `requiresUnitChoice`).
+   */
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
   readonly unitBlock: string | null;
+  /** `true` quando o convite é do imóvel todo e o visitante tem de escolher a unidade. */
+  readonly requiresUnitChoice: boolean;
   readonly status: 'approved';
   readonly expiresAt: string;
+}
+
+/** Unidade de um convite ao nível do imóvel (GET /guest/invitations/:token/units). */
+export interface InvitationUnit {
+  readonly id: string;
+  readonly code: string;
+  readonly block: string | null;
+}
+
+/** Rótulo de uma unidade: "101 — Bloco A", ou só "101" sem bloco. */
+export function invitationUnitLabel(unit: InvitationUnit): string {
+  return unit.block ? `${unit.code} — Bloco ${unit.block}` : unit.code;
 }
 
 /** Morador da unidade de um convite (GET /guest/invitations/:token/residents). */
@@ -109,6 +128,51 @@ export async function getUnitResidents(
 ): Promise<readonly UnitResident[]> {
   const res = await fetch(
     `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/residents`,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Moradores indisponíveis (HTTP ${res.status}).`,
+    );
+  }
+  return (body as { residents: readonly UnitResident[] }).residents;
+}
+
+/**
+ * GET /guest/invitations/:token/units. Unidades do convite ao nível
+ * do imóvel — só para convites com `requiresUnitChoice`; os outros
+ * respondem com a lista vazia ou 404. Ordenadas pelo servidor.
+ */
+export async function getInvitationUnits(
+  token: string,
+): Promise<readonly InvitationUnit[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/units`,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Unidades indisponíveis (HTTP ${res.status}).`,
+    );
+  }
+  return (body as { units: readonly InvitationUnit[] }).units;
+}
+
+/**
+ * GET /guest/invitations/:token/units/:unitId/residents. Quem pode
+ * atender a chamada da unidade escolhida no convite ao nível do
+ * imóvel — a mesma forma de GET .../residents.
+ */
+export async function getUnitResidentsForUnit(
+  token: string,
+  unitId: string,
+): Promise<readonly UnitResident[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/units/${encodeURIComponent(unitId)}/residents`,
   );
   const body = await readJsonSafe(res);
   if (!res.ok) {
@@ -210,6 +274,7 @@ export async function createCall(
   token: string,
   visitorName: string,
   residentUserId?: string,
+  unitId?: string,
 ): Promise<CallCreated> {
   const res = await fetch(`${API_BASE_URL}/guest/calls`, {
     method: 'POST',
@@ -218,6 +283,9 @@ export async function createCall(
       token,
       visitorName,
       residentUserId: residentUserId ?? undefined,
+      // Obrigatório no convite ao nível do imóvel; tem de coincidir
+      // com a unidade do convite ao nível da unidade.
+      unitId: unitId ?? undefined,
     }),
   });
   const body = await readJsonSafe(res);
@@ -235,11 +303,18 @@ export async function createCall(
 export async function createVisitRequest(
   token: string,
   visitorName: string,
+  unitId?: string,
 ): Promise<VisitRequestCreated> {
   const res = await fetch(`${API_BASE_URL}/guest/visits`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token, visitorName }),
+    body: JSON.stringify({
+      token,
+      visitorName,
+      // Obrigatório no convite ao nível do imóvel; tem de coincidir
+      // com a unidade do convite ao nível da unidade.
+      unitId: unitId ?? undefined,
+    }),
   });
   const body = await readJsonSafe(res);
   if (!res.ok) {

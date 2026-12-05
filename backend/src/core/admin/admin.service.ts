@@ -10,6 +10,8 @@ import type { VerifiedOwnerSession } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
 import { hashInvitationToken } from '../guest/guest-token';
+import type { UnitView } from '../invitations/invitation.types';
+import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
@@ -19,6 +21,7 @@ import {
   slugifyOrganizationName,
   validateCreateGateDeviceInput,
   validateCreateOrganizationInput,
+  validateCreateUnitInput,
   validateUpdateGateDeviceInput,
   validateUpdateOrganizationInput,
   type AdminAuditLogEntry,
@@ -26,10 +29,13 @@ import {
   type AuditCategory,
   type CreateGateDeviceInput,
   type CreateOrganizationInput,
+  type CreateUnitInput,
   type GateDeviceView,
   type OrganizationType,
   type OrganizationView,
   type Plan,
+  type QrInvitation,
+  type QrInvitationStatus,
   type SeasonalInvitation,
   type UpdateGateDeviceInput,
   type UpdateOrganizationInput,
@@ -406,6 +412,213 @@ export class AdminService {
     return this.withOwner(rawToken, async (executor) =>
       this.readOrganizationById(executor, organizationId),
     );
+  }
+
+  // -------------------------------------------------------------------------
+  // Unidades e convite QR fixo do imóvel
+  // -------------------------------------------------------------------------
+
+  /**
+   * Regista uma unidade do imóvel (condomínio, residência ou casa de
+   * temporada). O par (bloco, código) é único por condomínio — a
+   * unicidade é imposta pelo índice `uq_units_tenant_block_code` da
+   * 0001 (bloco vazio conta como ''), por isso a duplicação responde
+   * 409. A escrita é auditada na mesma transação.
+   */
+  async createUnit(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<UnitView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const input = validateCreateUnitInput(body);
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      let inserted: { id: string; code: string; block_label: string | null };
+      try {
+        const result = await executor.query<{
+          id: string;
+          code: string;
+          block_label: string | null;
+        }>(
+          `-- admin:insert-unit
+           INSERT INTO moravoz_core.units
+             (tenant_id, code, block_label, floor_label, unit_type, status)
+           VALUES ($1, $2, $3, $4, $5, 'active')
+           RETURNING id, code, block_label`,
+          [
+            organizationId,
+            input.code,
+            input.blockLabel,
+            input.floorLabel,
+            input.unitType,
+          ],
+        );
+        inserted = result.rows[0] as {
+          id: string;
+          code: string;
+          block_label: string | null;
+        };
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new ConflictException(
+            'Já existe uma unidade com este código neste bloco.',
+          );
+        }
+        throw error;
+      }
+      if (!inserted) {
+        throw new ConflictException(
+          'Não foi possível registar a unidade.',
+        );
+      }
+      await this.insertAudit(executor, session, {
+        category: 'add',
+        action: 'unit_created',
+        entityType: 'organization',
+        entityId: organizationId,
+        entityName: org.name,
+        details:
+          `Unidade ${inserted.code}` +
+          (inserted.block_label ? ` · Bloco ${inserted.block_label}` : ''),
+      });
+      return {
+        id: inserted.id,
+        code: inserted.code,
+        block: inserted.block_label,
+      };
+    });
+  }
+
+  /**
+   * Emite (ou regenera) o convite QR fixo do imóvel — o QR impresso
+   * no portão. Regenerar revoga o convite fixo anterior e emite outro
+   * token — o QR antigo deixa de funcionar. O token em claro só é
+   * devolvido aqui, uma vez; o dono tem de o usar para gerar o QR.
+   *
+   * - condomínio sem `unitId`: convite da PORTARIA (`unit_id` NULL) —
+   *   o visitante escolhe a unidade na página do convite;
+   * - condomínio com `unitId`: convite da unidade indicada;
+   * - residência sem `unitId`: convite da sua unidade única ativa
+   *   (0 ou 2+ unidades ativas → 400: criar/escolher uma unidade);
+   * - casa de temporada → 400 (usa o convite fixo próprio,
+   *   `POST .../seasonal-invitation`).
+   *
+   * Na mesma transação garante o ponto de chamada QR
+   * (`qr_call_points`): `unit_direct` para a unidade, ou
+   * `condominium_entrance` para a portaria — sem ponto ativo, a
+   * chamada do visitante responderia 409.
+   */
+  async createQrInvitation(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<QrInvitation> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const requestedUnitId = parseOptionalUnitId(body);
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      if (org.type === 'seasonal_house') {
+        throw new BadRequestException(
+          'A casa de temporada usa o convite fixo próprio (seasonal-invitation).',
+        );
+      }
+      let unitId: string | null;
+      let unitCode: string | null = null;
+      if (requestedUnitId !== null) {
+        const unit = await this.requireActiveUnit(
+          executor,
+          organizationId,
+          requestedUnitId,
+        );
+        unitId = unit.id;
+        unitCode = unit.code;
+      } else if (org.type === 'condominium') {
+        unitId = null;
+      } else {
+        // Residência: a unidade única ativa; sem ela (ou com mais de
+        // uma), o dono tem de criar/escolher a unidade primeiro.
+        const active = await this.listActiveUnitIds(executor, organizationId);
+        if (active.length === 0) {
+          throw new BadRequestException(
+            'A residência ainda não tem nenhuma unidade ativa: crie uma unidade antes de emitir o QR.',
+          );
+        }
+        if (active.length > 1) {
+          throw new BadRequestException(
+            'A residência tem mais de uma unidade ativa: indique a unidade do QR.',
+          );
+        }
+        const single = active[0] as { id: string; code: string };
+        unitId = single.id;
+        unitCode = single.code;
+      }
+      const membershipId = await this.ensureOwnerMembership(
+        executor,
+        organizationId,
+        session.userId,
+      );
+      const invitation = await this.issueFixedQrInvitation(
+        executor,
+        organizationId,
+        unitId,
+        session.userId,
+        membershipId,
+      );
+      await this.ensureQrCallPoint(
+        executor,
+        organizationId,
+        unitId,
+        org.name,
+        unitCode,
+      );
+      await this.insertAudit(executor, session, {
+        category: 'add',
+        action: 'qr_invitation_created',
+        entityType: 'organization',
+        entityId: organizationId,
+        entityName: org.name,
+        details:
+          unitId === null
+            ? `Convite QR da portaria (${org.name})`
+            : `Convite QR da unidade ${unitCode ?? ''}`,
+      });
+      return invitation;
+    });
+  }
+
+  /**
+   * Estado do convite QR fixo do imóvel — só se existe e quando
+   * expira. O token NUNCA é devolvido aqui (só o hash fica guardado);
+   * para obter um token novo, o dono regenera o convite.
+   */
+  async getQrInvitation(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<QrInvitationStatus> {
+    return this.withOwner(rawToken, async (executor) => {
+      await this.requireActiveOrganization(executor, organizationId);
+      const result = await executor.query<{ expires_at: string | Date }>(
+        `-- admin:get-qr-invitation
+         SELECT expires_at
+           FROM moravoz_core.unit_invitations
+          WHERE tenant_id = $1
+            AND is_fixed_qr_invitation = TRUE
+            AND status = 'approved'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1`,
+        [organizationId],
+      );
+      const row = result.rows[0];
+      if (!row) {
+        return { exists: false, expiresAt: null };
+      }
+      return { exists: true, expiresAt: toIso(row.expires_at) };
+    });
   }
 
   async updateOrganization(
@@ -985,6 +1198,168 @@ export class AdminService {
   }
 
   /**
+   * Unidade ativa do imóvel, ou 404 (inexistente, inativa ou de outro
+   * condomínio — nunca se revela a qual dos casos).
+   */
+  private async requireActiveUnit(
+    executor: QueryExecutor,
+    organizationId: string,
+    unitId: string,
+  ): Promise<{ id: string; code: string }> {
+    const result = await executor.query<{ id: string; code: string }>(
+      `-- admin:get-active-unit
+       SELECT id, code
+         FROM moravoz_core.units
+        WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
+      [organizationId, unitId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new NotFoundException('Unidade não encontrada.');
+    }
+    return { id: row.id, code: row.code };
+  }
+
+  /** Unidades ativas do imóvel (id + código), por ordem de criação. */
+  private async listActiveUnitIds(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<readonly { id: string; code: string }[]> {
+    const result = await executor.query<{ id: string; code: string }>(
+      `-- admin:list-org-units-with-code
+       SELECT id, code
+         FROM moravoz_core.units
+        WHERE tenant_id = $1 AND status = 'active'
+        ORDER BY created_at ASC, id ASC`,
+      [organizationId],
+    );
+    return result.rows as readonly { id: string; code: string }[];
+  }
+
+  /**
+   * Emite o convite QR fixo do imóvel: revoga o anterior (se existir)
+   * e insere outro com token novo e validade de 5 anos. O convite é
+   * emitido para o próprio dono (e-mail e nome da conta), como
+   * `resident_owner` — o convite fixo representa o imóvel, não um
+   * morador convidado, e nunca é aceite (fica sempre `approved`). O
+   * token em claro só sai daqui, uma vez. A unicidade de um só QR
+   * fixo aprovado por imóvel é imposta também no banco pelo índice
+   * parcial `uq_unit_invitations_fixed_qr_per_tenant` (0014).
+   */
+  private async issueFixedQrInvitation(
+    executor: QueryExecutor,
+    organizationId: string,
+    unitId: string | null,
+    ownerUserId: string,
+    membershipId: string,
+  ): Promise<QrInvitation> {
+    const owner = await executor.query<{
+      full_name?: unknown;
+      email?: unknown;
+    }>(
+      `-- admin:owner-contact
+       SELECT full_name, email FROM moravoz_core.users WHERE id = $1`,
+      [ownerUserId],
+    );
+    const ownerRow = owner.rows[0];
+    const ownerEmail =
+      typeof ownerRow?.email === 'string' ? ownerRow.email : null;
+    const ownerName =
+      typeof ownerRow?.full_name === 'string' &&
+      ownerRow.full_name.trim().length > 0
+        ? ownerRow.full_name.trim()
+        : null;
+    if (!ownerEmail) {
+      throw new NotFoundException('Utilizador proprietário não encontrado.');
+    }
+    await executor.query(
+      `-- admin:revoke-fixed-qr-invitation
+       UPDATE moravoz_core.unit_invitations
+          SET status = 'revoked',
+              revoked_by_user_id = $2,
+              revoked_by_membership_id = $3,
+              revoked_at = now()
+        WHERE tenant_id = $1
+          AND is_fixed_qr_invitation = TRUE
+          AND status = 'approved'`,
+      [organizationId, ownerUserId, membershipId],
+    );
+    const token = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + SEASONAL_INVITATION_VALIDITY_MS);
+    await executor.query(
+      `-- admin:insert-fixed-qr-invitation
+       INSERT INTO moravoz_core.unit_invitations
+         (tenant_id, unit_id, invited_email, invited_full_name,
+          target_role, status, activation_token_hash,
+          invited_by_user_id, invited_by_membership_id,
+          expires_at, is_fixed_qr_invitation)
+       VALUES ($1, $2, $3, $4, 'resident_owner', 'approved', $5, $6, $7, $8, TRUE)`,
+      [
+        organizationId,
+        unitId,
+        ownerEmail,
+        ownerName,
+        hashInvitationToken(token),
+        ownerUserId,
+        membershipId,
+        expiresAt.toISOString(),
+      ],
+    );
+    return { token, url: `/?convite=${token}` };
+  }
+
+  /**
+   * Garante o ponto de chamada QR ativo que a chamada do visitante
+   * exige (`CallService` recusa 409 sem ponto): `unit_direct` para a
+   * unidade do convite, ou `condominium_entrance` (sem unidade) para
+   * o QR da portaria. Reutiliza o ponto ativo que já existir; só cria
+   * quando não há nenhum. O `public_token` (32+ base64url, único) é
+   * exigido pela 0002 mas nunca é lido por nenhum código — fica
+   * guardado para o QR do ponto, se um dia for usado.
+   */
+  private async ensureQrCallPoint(
+    executor: QueryExecutor,
+    organizationId: string,
+    unitId: string | null,
+    organizationName: string,
+    unitCode: string | null,
+  ): Promise<void> {
+    const pointScope =
+      unitId === null ? 'condominium_entrance' : 'unit_direct';
+    const existing = await executor.query<{ id: string }>(
+      `-- admin:check-qr-point
+       SELECT id
+         FROM moravoz_core.qr_call_points
+        WHERE tenant_id = $1
+          AND point_scope = $2
+          AND status = 'active'
+          AND (unit_id = $3 OR ($3::uuid IS NULL AND unit_id IS NULL))
+        LIMIT 1`,
+      [organizationId, pointScope, unitId],
+    );
+    if (existing.rows[0]) {
+      return;
+    }
+    const label =
+      unitId === null
+        ? `Portaria — ${organizationName}`.slice(0, 120)
+        : `Portaria — Unidade ${unitCode ?? ''}`.slice(0, 120);
+    await executor.query(
+      `-- admin:insert-qr-point
+       INSERT INTO moravoz_core.qr_call_points
+         (tenant_id, unit_id, point_scope, label, public_token, status)
+       VALUES ($1, $2, $3, $4, $5, 'active')`,
+      [
+        organizationId,
+        unitId,
+        pointScope,
+        label,
+        randomBytes(32).toString('base64url'),
+      ],
+    );
+  }
+
+  /**
    * Emite o convite fixo da unidade única: revoga o anterior (se
    * existir) e insere outro com token novo e validade de 5 anos. O
    * convite é emitido para o próprio dono (e-mail e nome da conta),
@@ -1243,4 +1618,30 @@ export class AdminService {
       ],
     );
   }
+}
+
+/**
+ * `unitId` opcional do corpo do QR fixo: ausente, nulo ou vazio =
+ * sem unidade (convite da portaria / unidade única da residência);
+ * presente tem de ser um UUID válido, senão 400.
+ */
+function parseOptionalUnitId(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const unitId = (body as Record<string, unknown>).unitId;
+  if (unitId === undefined || unitId === null) {
+    return null;
+  }
+  if (typeof unitId !== 'string' || unitId.trim().length === 0) {
+    if (typeof unitId === 'string') {
+      return null;
+    }
+    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade.');
+  }
+  const trimmed = unitId.trim();
+  if (!STANDARD_UUID_REGEX.test(trimmed)) {
+    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade válido.');
+  }
+  return trimmed.toLowerCase();
 }

@@ -25,6 +25,8 @@ import type {
   AdminSummary,
   GateDeviceView,
   OrganizationView,
+  QrInvitation,
+  QrInvitationStatus,
   SeasonalInvitation,
 } from './admin.types';
 
@@ -59,6 +61,16 @@ import type {
  *   do condomínio (nunca devolve a URL nem o token)
  * - `DELETE /admin/organizations/:id/invitations/:invitationId` —
  *   revoga o convite (idempotente)
+ * - `POST /admin/organizations/:id/units` (201) — regista uma
+ *   unidade do imóvel (`{code, block_label?, floor_label?,
+ *   unit_type?}`); duplicado (bloco, código) responde 409
+ * - `POST /admin/organizations/:id/qr-invitation` (201) — emite ou
+ *   regenera o convite QR fixo do imóvel (`{unitId?}`; condomínio
+ *   sem unidade = QR da portaria; residência sem unidade = a sua
+ *   unidade única; casa de temporada responde 400 — usa o convite
+ *   fixo próprio); devolve o token em claro uma vez
+ * - `GET /admin/organizations/:id/qr-invitation` — estado do convite
+ *   QR fixo (`{exists, expiresAt}`); nunca devolve o token
  * - `GET /admin/organizations/:id/units` — lista as unidades ATIVAS
  *   do condomínio (`{units: [{id, code, block}]}`, ordenadas por
  *   bloco e código) para o seletor de convites; organização
@@ -147,6 +159,38 @@ export class AdminController {
       id,
       invitationId,
     );
+  }
+
+  @Post('organizations/:id/units')
+  @HttpCode(201)
+  async createUnit(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<UnitView> {
+    return this.adminService.createUnit(requireToken(request), id, body);
+  }
+
+  @Post('organizations/:id/qr-invitation')
+  @HttpCode(201)
+  async createQrInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<QrInvitation> {
+    return this.adminService.createQrInvitation(
+      requireToken(request),
+      id,
+      body,
+    );
+  }
+
+  @Get('organizations/:id/qr-invitation')
+  async getQrInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<QrInvitationStatus> {
+    return this.adminService.getQrInvitation(requireToken(request), id);
   }
 
   @Get('organizations/:id/units')

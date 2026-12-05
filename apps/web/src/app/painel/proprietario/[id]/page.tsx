@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import QRCode from 'qrcode';
 import {
   ACCESS_CODE_KIND_LABELS,
   ACTIVATION_TYPE_LABELS,
@@ -12,16 +13,20 @@ import {
   createAccessCode,
   createAdminInvitation,
   createGateDevice,
+  createOrganizationUnit,
   deleteGateDevice,
   deleteOrganization,
+  generateQrInvitation,
   generateSeasonalInvitation,
   getOrganization,
+  getQrInvitation,
   invitationRoleRequiresUnit,
   invitationStatusLabel,
   listAccessCodes,
   listAdminInvitations,
   listGateDevices,
   listOrganizationUnits,
+  qrInvitationLink,
   revokeAccessCode,
   revokeAdminInvitation,
   seasonalInvitationLink,
@@ -38,6 +43,7 @@ import {
   type InvitationView,
   type Organization,
   type Plan,
+  type QrInvitationStatus,
   type UnitView,
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
@@ -71,6 +77,158 @@ const TYPE_LIST_LABEL: Record<Organization['type'], string> = {
   residence: 'Residências',
   seasonal_house: 'Casas de temporada',
 };
+
+interface QrSectionProps {
+  readonly title: string;
+  readonly description: string;
+  /** Link completo do QR, só em memória logo após a geração. */
+  readonly link: string | null;
+  readonly linkLabel: string;
+  /** Texto quando não há link em memória (após recarregar a página). */
+  readonly emptyText: string;
+  /** Aviso mostrado com o link: gerar um novo invalida este. */
+  readonly regenerateHint: string;
+  /** Estado do QR já gerado (sem o token), ou `null` quando desconhecido. */
+  readonly existsText: string | null;
+  readonly generating: boolean;
+  readonly generateButtonLabel: string;
+  readonly onGenerate: () => void;
+  /** Nome do imóvel, impresso por baixo do QR. */
+  readonly qrCaption: string;
+  readonly onCopy: (text: string, okMessage: string) => void;
+}
+
+/**
+ * Secção "Link e QR" de um imóvel — a mesma para condomínio,
+ * residência e casa de temporada; só mudam os textos e a origem do
+ * link. O QR é gerado no navegador a partir do link (o token só
+ * existe em claro logo após a geração) e "Imprimir QR" imprime só
+ * o cartão do QR (ver `@media print` em owner.css).
+ */
+function QrSection({
+  title,
+  description,
+  link,
+  linkLabel,
+  emptyText,
+  regenerateHint,
+  existsText,
+  generating,
+  generateButtonLabel,
+  onGenerate,
+  qrCaption,
+  onCopy,
+}: QrSectionProps) {
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!link) {
+      setQrDataUrl(null);
+      setQrError(null);
+      return;
+    }
+    let cancelled = false;
+    setQrDataUrl(null);
+    setQrError(null);
+    QRCode.toDataURL(link, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 512,
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrError('Não foi possível gerar a imagem do QR — o link continua válido; copie-o.');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [link]);
+
+  return (
+    <>
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>{title}</h2>
+          <p>{description}</p>
+        </div>
+      </div>
+      <div className="owner-panel">
+        {link ? (
+          <>
+            <div className="owner-link-label">{linkLabel}</div>
+            <div className="owner-link-box">
+              <code>{link}</code>
+              <button
+                type="button"
+                className="owner-btn owner-btn-ghost"
+                onClick={() => onCopy(link, 'Link copiado.')}
+              >
+                Copiar link
+              </button>
+            </div>
+            {qrError ? (
+              <div className="owner-alert owner-alert-error" role="alert">
+                {qrError}
+              </div>
+            ) : qrDataUrl ? (
+              <div className="owner-qr-card owner-qr-print">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  className="owner-qr-img"
+                  src={qrDataUrl}
+                  alt={`QR de acesso a ${qrCaption}`}
+                />
+                <div className="owner-qr-caption">
+                  <b>{qrCaption}</b>
+                  <span>Aponte a câmara do telemóvel para o QR.</span>
+                </div>
+              </div>
+            ) : (
+              <p className="owner-empty">A gerar a imagem do QR…</p>
+            )}
+            <p className="owner-hint">{regenerateHint}</p>
+          </>
+        ) : (
+          <>
+            {existsText ? (
+              <div className="owner-alert owner-alert-info" role="status">
+                {existsText}
+              </div>
+            ) : null}
+            <p className="owner-empty">{emptyText}</p>
+          </>
+        )}
+        <div
+          className="owner-form-actions"
+          style={{ justifyContent: 'flex-start', marginTop: 16 }}
+        >
+          <button
+            type="button"
+            className="owner-btn owner-btn-primary"
+            onClick={onGenerate}
+            disabled={generating}
+          >
+            {generating ? 'Gerando…' : generateButtonLabel}
+          </button>
+          {link && qrDataUrl ? (
+            <button
+              type="button"
+              className="owner-btn owner-btn-ghost"
+              onClick={() => window.print()}
+            >
+              Imprimir QR
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
+}
 
 /**
  * Detalhe do imóvel: resumo, edição dos dados e módulos Wi-Fi do
@@ -132,6 +290,20 @@ export default function ImovelDetailPage() {
   const [seasonalLink, setSeasonalLink] = useState<string | null>(null);
   const [generatingLink, setGeneratingLink] = useState(false);
 
+  // Unidades do imóvel (condomínio e residência): listar + criar.
+  // A casa de temporada tem uma única unidade (UNICA) e não cria mais.
+  const [unitCode, setUnitCode] = useState('');
+  const [unitBlock, setUnitBlock] = useState('');
+  const [savingUnit, setSavingUnit] = useState(false);
+
+  // QR de chamada (condomínio e residência): o token só existe em
+  // claro na geração, por isso o link fica só em memória — tal como
+  // o link da casa de temporada. Depois de recarregar, o estado
+  // vem de GET qr-invitation (existe / válido até), sem o token.
+  const [qrLink, setQrLink] = useState<string | null>(null);
+  const [generatingQr, setGeneratingQr] = useState(false);
+  const [qrStatus, setQrStatus] = useState<QrInvitationStatus | null>(null);
+
   // Convites de moradores/síndicos (item 2). O link do convite só
   // existe em claro na criação — fica em memória nesta sessão e
   // mostra-se uma vez quando o email não foi enviado.
@@ -192,6 +364,20 @@ export default function ImovelDetailPage() {
       } catch (err: unknown) {
         setUnits([]);
         setUnitsError(apiErrorMessage(err, 'Não foi possível carregar as unidades.'));
+      }
+      // O estado do QR de chamada (existe / válido até) carrega à
+      // parte, pelo mesmo motivo — a casa de temporada não usa este
+      // QR (usa o convite da casa) e não o consulta. Sem a rota no
+      // backend, o detalhe continua a funcionar e o QR gera-se na
+      // mesma; só não se sabe se já existe um.
+      if (orgResult.type !== 'seasonal_house') {
+        try {
+          setQrStatus(await getQrInvitation(token, id));
+        } catch {
+          setQrStatus(null);
+        }
+      } else {
+        setQrStatus(null);
       }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível carregar o imóvel.'));
@@ -370,6 +556,72 @@ export default function ImovelDetailPage() {
     }
   }
 
+  async function onCreateUnit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token || !org) return;
+    const code = unitCode.trim();
+    if (!code) {
+      setError('Digite o código da unidade.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setSavingUnit(true);
+    try {
+      const created = await createOrganizationUnit(token, org.id, {
+        code,
+        block_label: unitBlock.trim() || undefined,
+      });
+      setUnits((current) => [created, ...current]);
+      setUnitCode('');
+      setUnitBlock('');
+      setNotice(`Unidade ${unitLabel(created)} registada.`);
+    } catch (err: unknown) {
+      setError(
+        apiErrorMessage(err, 'Não foi possível registar a unidade.'),
+      );
+    } finally {
+      setSavingUnit(false);
+    }
+  }
+
+  async function onGenerateQr() {
+    const token = readToken();
+    if (!token || !org) return;
+    if (
+      qrLink &&
+      !window.confirm(
+        'Gerar um novo QR? O QR atual deixa de funcionar e tem de imprimir um QR novo.',
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setGeneratingQr(true);
+    try {
+      // Sem unitId: o QR do condomínio vale para o imóvel todo (o
+      // visitante escolhe a unidade na página) e o da residência
+      // resolve para a sua unidade única.
+      const invitation = await generateQrInvitation(token, org.id);
+      setQrLink(qrInvitationLink(invitation));
+      setNotice(
+        'Novo QR gerado. O QR anterior deixou de funcionar — atualize o QR impresso na entrada.',
+      );
+      // A validade do QR novo vem do estado (o POST só devolve o token).
+      try {
+        setQrStatus(await getQrInvitation(token, org.id));
+      } catch {
+        setQrStatus({ exists: true, expiresAt: null });
+      }
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível gerar o QR.'));
+    } finally {
+      setGeneratingQr(false);
+    }
+  }
+
   async function onCreateCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const token = readToken();
@@ -506,6 +758,16 @@ export default function ImovelDetailPage() {
 
   const onlineCount = devices.filter((d) => d.online).length;
 
+  // Texto do QR já gerado (sem o token): só existe depois do
+  // carregamento do estado — `null` quando não há QR ou o backend
+  // ainda não devolve o estado.
+  const qrExistsText =
+    qrStatus?.exists
+      ? qrStatus.expiresAt
+        ? `Já existe um QR gerado para este imóvel, válido até ${formatDateTime(qrStatus.expiresAt)}.`
+        : 'Já existe um QR gerado para este imóvel.'
+      : null;
+
   return (
     <>
       <Link className="owner-back-btn" href={TYPE_LIST_HREF[org.type]}>
@@ -584,65 +846,142 @@ export default function ImovelDetailPage() {
         </div>
       </div>
 
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>Unidades · {units.length}</h2>
+          <p>
+            {org.type === 'seasonal_house'
+              ? 'A casa de temporada tem uma única unidade.'
+              : 'Cada unidade aparece na lista do visitante quando ele lê o QR.'}
+          </p>
+        </div>
+      </div>
+      {unitsError ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {unitsError}
+        </div>
+      ) : null}
+      <div className="owner-rows">
+        {units.length === 0 ? (
+          <p className="owner-empty">
+            Ainda não há unidades registadas neste imóvel.
+          </p>
+        ) : (
+          units.map((unit) => (
+            <div key={unit.id} className="owner-device-row">
+              <div className="owner-device-ic" aria-hidden="true">
+                UN
+              </div>
+              <div>
+                <div className="owner-d-name">{unitLabel(unit)}</div>
+                <div className="owner-d-meta">
+                  {unit.block ? `Bloco ${unit.block}` : 'Sem bloco'}
+                </div>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
       {org.type === 'seasonal_house' ? (
+        <p className="owner-hint" style={{ marginTop: 12 }}>
+          A casa de temporada é de unidade única (UNICA) por desenho —
+          não se criam mais unidades aqui.
+        </p>
+      ) : (
         <>
-          <div className="owner-section-head" style={{ marginTop: 28 }}>
+          <div className="owner-section-head" style={{ marginTop: 20 }}>
             <div>
-              <h2>Link e QR da casa de temporada</h2>
+              <h2>Registar unidade</h2>
               <p>
-                O hóspede lê o QR na entrada, digita a senha da estadia e o
-                portão abre — sem chamada para ninguém.
+                O morador só pode ser convidado depois de a unidade
+                existir.
               </p>
             </div>
           </div>
-          <div className="owner-panel">
-            {seasonalLink ? (
-              <>
-                <div className="owner-link-label">
-                  Link do QR — imprima-o no QR instalado na entrada
-                </div>
-                <div className="owner-link-box">
-                  <code>{seasonalLink}</code>
-                  <button
-                    type="button"
-                    className="owner-btn owner-btn-ghost"
-                    onClick={() => void copyText(seasonalLink, 'Link copiado.')}
-                  >
-                    Copiar link
-                  </button>
-                </div>
-                <p className="owner-hint">
-                  Gerar um novo link invalida este — o QR impresso deixa de
-                  funcionar até ser substituído.
-                </p>
-              </>
-            ) : (
-              <p className="owner-empty">
-                O link do QR só aparece no momento da criação do imóvel ou
-                ao gerar um novo link: por segurança, o token não fica
-                guardado e o detalhe não consegue recuperar o link antigo.
-              </p>
-            )}
-            <div
-              className="owner-form-actions"
-              style={{ justifyContent: 'flex-start', marginTop: 16 }}
-            >
+          <form className="owner-form-card" onSubmit={onCreateUnit}>
+            <div className="owner-form-grid">
+              <div className="owner-field">
+                <label htmlFor="unit-codigo">Código da unidade</label>
+                <input
+                  id="unit-codigo"
+                  type="text"
+                  placeholder="Ex.: 101"
+                  value={unitCode}
+                  onChange={(event) => setUnitCode(event.target.value)}
+                  required
+                  disabled={savingUnit}
+                />
+              </div>
+              <div className="owner-field">
+                <label htmlFor="unit-bloco">Bloco <small>(opcional)</small></label>
+                <input
+                  id="unit-bloco"
+                  type="text"
+                  placeholder="Ex.: A"
+                  value={unitBlock}
+                  onChange={(event) => setUnitBlock(event.target.value)}
+                  disabled={savingUnit}
+                />
+              </div>
+            </div>
+            <div className="owner-form-actions">
               <button
-                type="button"
+                type="submit"
                 className="owner-btn owner-btn-primary"
-                onClick={() => void onGenerateSeasonalLink()}
-                disabled={generatingLink}
+                disabled={savingUnit}
               >
-                {generatingLink
-                  ? 'Gerando…'
-                  : seasonalLink
-                    ? 'Gerar novo link'
-                    : 'Gerar link'}
+                {savingUnit ? 'Registando…' : 'Registar unidade'}
               </button>
             </div>
-          </div>
+          </form>
         </>
-      ) : null}
+      )}
+
+      {org.type === 'seasonal_house' ? (
+        <QrSection
+          title="Link e QR da casa de temporada"
+          description="O hóspede lê o QR na entrada, digita a senha da estadia e o portão abre — sem chamada para ninguém."
+          link={seasonalLink}
+          linkLabel="Link do QR — imprima-o no QR instalado na entrada"
+          emptyText="O link do QR só aparece no momento da criação do imóvel ou ao gerar um novo link: por segurança, o token não fica guardado e o detalhe não consegue recuperar o link antigo."
+          regenerateHint="Gerar um novo link invalida este — o QR impresso deixa de funcionar até ser substituído."
+          existsText={null}
+          generating={generatingLink}
+          generateButtonLabel={seasonalLink ? 'Gerar novo link' : 'Gerar link'}
+          onGenerate={() => void onGenerateSeasonalLink()}
+          qrCaption={org.name}
+          onCopy={(text, message) => void copyText(text, message)}
+        />
+      ) : (
+        <QrSection
+          title={
+            org.type === 'condominium'
+              ? 'Link e QR do condomínio'
+              : 'Link e QR da residência'
+          }
+          description={
+            org.type === 'condominium'
+              ? 'O visitante lê o QR na entrada, escolhe a unidade e o morador, e a chamada começa.'
+              : 'O visitante lê o QR em frente à casa e liga logo ao morador.'
+          }
+          link={qrLink}
+          linkLabel="Link do QR — imprima-o no QR instalado na entrada"
+          emptyText={
+            qrStatus?.exists
+              ? 'O link do QR só aparece no momento da geração: por segurança, o token não fica guardado e o detalhe não consegue recuperar o link antigo. Gere um novo QR para obter o link e a imagem para imprimir.'
+              : 'Ainda não há QR neste imóvel. Gere o QR para obter o link e a imagem para imprimir e colocar na entrada.'
+          }
+          regenerateHint="Gerar um novo QR invalida este — o QR impresso deixa de funcionar até ser substituído."
+          existsText={qrExistsText}
+          generating={generatingQr}
+          generateButtonLabel={
+            qrLink || qrStatus?.exists ? 'Gerar novo QR' : 'Gerar QR'
+          }
+          onGenerate={() => void onGenerateQr()}
+          qrCaption={org.name}
+          onCopy={(text, message) => void copyText(text, message)}
+        />
+      )}
 
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>

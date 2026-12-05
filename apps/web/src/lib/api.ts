@@ -800,6 +800,66 @@ export function seasonalInvitationLink(invitation: SeasonalInvitation): string {
   return `${GUEST_BASE_URL}${path}`;
 }
 
+/**
+ * Convite do QR de chamada (token em claro só na criação/geração).
+ * A mesma forma do convite da casa de temporada — só muda a rota
+ * que o cria: este vale para o fluxo de chamada do visitante
+ * (`/?convite=<token>`), não para a senha da estadia.
+ */
+export interface QrInvitation {
+  readonly token: string;
+  /** Path `/?convite=<token>` — o frontend prefixa a origem do guest. */
+  readonly url: string;
+}
+
+/** Estado do QR de chamada, sem nunca revelar o token. */
+export interface QrInvitationStatus {
+  readonly exists: boolean;
+  readonly expiresAt: string | null;
+}
+
+/**
+ * POST /admin/organizations/:id/qr-invitation. Cria/renova o QR de
+ * chamada do imóvel; o token em claro vem SÓ nesta resposta e o
+ * link antigo deixa de funcionar. Sem `unitId`: condomínio recebe
+ * um QR ao nível do imóvel (o visitante escolhe a unidade na
+ * página); residência resolve para a sua unidade única. Com
+ * `unitId`, o QR vale só para essa unidade. Casa de temporada
+ * responde 400 — usa o convite da casa de temporada.
+ */
+export async function generateQrInvitation(
+  token: string,
+  organizationId: string,
+  body?: { unitId?: string },
+): Promise<QrInvitation> {
+  return adminRequest<QrInvitation>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/qr-invitation`,
+    'POST',
+    body?.unitId ? { unitId: body.unitId } : {},
+  );
+}
+
+/** GET /admin/organizations/:id/qr-invitation. Só diz se há QR e até quando vale. */
+export async function getQrInvitation(
+  token: string,
+  organizationId: string,
+): Promise<QrInvitationStatus> {
+  return adminRequest<QrInvitationStatus>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/qr-invitation`,
+    'GET',
+  );
+}
+
+/** Link público completo do QR de chamada. */
+export function qrInvitationLink(invitation: QrInvitation): string {
+  const path = invitation.url.startsWith('/')
+    ? invitation.url
+    : `/${invitation.url}`;
+  return `${GUEST_BASE_URL}${path}`;
+}
+
 // ---------------------------------------------------------------------------
 // Convites de moradores/síndicos + recuperação de senha (item 2)
 // ---------------------------------------------------------------------------
@@ -899,6 +959,34 @@ export async function listOrganizationUnits(
     'GET',
   );
   return body.units;
+}
+
+/** Corpo de POST /admin/organizations/:id/units. Só `code` é obrigatório. */
+export interface CreateUnitBody {
+  readonly code: string;
+  readonly block_label?: string;
+  readonly floor_label?: string;
+  readonly unit_type?: string;
+}
+
+/**
+ * POST /admin/organizations/:id/units (só o dono global). Cria uma
+ * unidade do imóvel; código duplicado no mesmo imóvel responde 409.
+ * Aceita a unidade direta ou embrulhada em `{unit}` — o contrato
+ * diz `{unit}`, mas o backend devolve a unidade direta.
+ */
+export async function createOrganizationUnit(
+  token: string,
+  organizationId: string,
+  body: CreateUnitBody,
+): Promise<UnitView> {
+  const created = await adminRequest<UnitView | { unit: UnitView }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/units`,
+    'POST',
+    body,
+  );
+  return 'unit' in created ? created.unit : created;
 }
 
 /** POST /admin/organizations/:id/invitations (só o dono global). */

@@ -1195,3 +1195,86 @@ button.owner-stat:hover {
     font-size: 26px;
   }
 }
+
+/* ---------- QR do imóvel (link + imagem para imprimir) ---------- */
+.owner-qr-card {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 18px;
+  padding: 18px;
+  background: var(--owner-panel-2);
+  border: 1px solid var(--owner-line-soft);
+  border-radius: var(--owner-radius);
+}
+
+.owner-qr-img {
+  width: 180px;
+  height: 180px;
+  flex: 0 0 180px;
+  background: #fff;
+  padding: 10px;
+  border-radius: 8px;
+}
+
+.owner-qr-caption {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.owner-qr-caption b {
+  font-size: 17px;
+}
+
+.owner-qr-caption span {
+  color: var(--owner-ink-2);
+}
+
+/* "Imprimir QR" imprime só o cartão do QR, não o painel todo. */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .owner-qr-print,
+  .owner-qr-print * {
+    visibility: visible;
+  }
+
+  .owner-qr-print {
+    position: fixed;
+    inset: 0;
+    margin: 0;
+    padding: 32px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    background: #fff;
+    border: 0;
+  }
+
+  .owner-qr-print .owner-qr-img {
+    width: 320px;
+    height: 320px;
+    flex-basis: auto;
+  }
+
+  .owner-qr-print .owner-qr-caption {
+    align-items: center;
+    text-align: center;
+    color: #000;
+  }
+
+  .owner-qr-print .owner-qr-caption b {
+    font-size: 22px;
+    color: #000;
+  }
+
+  .owner-qr-print .owner-qr-caption span {
+    color: #333;
+  }
+}

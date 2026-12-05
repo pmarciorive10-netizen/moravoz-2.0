@@ -9,10 +9,14 @@ import {
   createCall,
   createVisitRequest,
   getInvitation,
+  getInvitationUnits,
   getUnitResidents,
+  getUnitResidentsForUnit,
+  invitationUnitLabel,
   openWithAccessCode,
   type AccessCodeOpenResult,
   type CallCreated,
+  type InvitationUnit,
   type InvitationView,
   type UnitResident,
 } from '@/lib/api';
@@ -32,7 +36,7 @@ import {
  */
 const VISITOR_DISPLAY_NAME = 'Visitante';
 
-type Stage = 'code' | 'loading' | 'residents' | 'calling' | 'access-code';
+type Stage = 'code' | 'loading' | 'units' | 'residents' | 'calling' | 'access-code';
 
 type CallStage = 'idle' | 'ringing' | 'in-call' | 'ended';
 
@@ -82,6 +86,9 @@ function formatDateTime(iso: string): string {
 }
 
 function unitLabel(invitation: InvitationView): string {
+  // Convite ao nível do imóvel: ainda não há unidade — o visitante
+  // escolhe-a no passo das unidades; quem chama mostra a escolhida.
+  if (!invitation.unitCode) return '—';
   return invitation.unitBlock
     ? `Unidade ${invitation.unitCode} — Bloco ${invitation.unitBlock}`
     : `Unidade ${invitation.unitCode}`;
@@ -112,6 +119,12 @@ function GuestPageInner() {
   const [code, setCode] = useState('');
   const [invitation, setInvitation] = useState<InvitationView | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  // Convite ao nível do imóvel: a unidade escolhida no passo das
+  // unidades; no convite ao nível da unidade, é a unidade do convite.
+  const [units, setUnits] = useState<readonly InvitationUnit[]>([]);
+  const [selectedUnit, setSelectedUnit] = useState<InvitationUnit | null>(
+    null,
+  );
   const [residents, setResidents] = useState<readonly UnitResident[]>([]);
   const [selectedResidentId, setSelectedResidentId] = useState<string | null>(
     null,
@@ -233,7 +246,15 @@ function GuestPageInner() {
     setLocalStream(stream);
     let call: CallCreated;
     try {
-      call = await createCall(token, VISITOR_DISPLAY_NAME, residentUserId);
+      // A unidade viaja na chamada: obrigatória no convite ao nível
+      // do imóvel e tem de coincidir com a unidade do convite ao
+      // nível da unidade.
+      call = await createCall(
+        token,
+        VISITOR_DISPLAY_NAME,
+        residentUserId,
+        selectedUnit?.id ?? invitation?.unitId ?? undefined,
+      );
     } catch (err) {
       cleanupCall();
       if (err instanceof ApiError && err.status === 404) {
@@ -323,6 +344,19 @@ function GuestPageInner() {
     cleanupCall();
   }
 
+  /** Voltar à escolha da unidade (só no convite ao nível do imóvel). */
+  function backToUnits() {
+    cleanupCall();
+    setCallStage('idle');
+    setCallInfo(null);
+    setCallEndMessage(null);
+    setCallError(null);
+    setSelectedUnit(null);
+    setResidents([]);
+    setSelectedResidentId(null);
+    setStage('units');
+  }
+
   /** Voltar à escolha do morador (depois de cancelar ou terminar). */
   function backToResidents() {
     cleanupCall();
@@ -349,6 +383,8 @@ function GuestPageInner() {
       if (view.organizationType === 'seasonal_house') {
         // Casa de temporada: não há chamada nem lista de moradores —
         // o hóspede abre a porta com a senha da estadia.
+        setUnits([]);
+        setSelectedUnit(null);
         setResidents([]);
         setSelectedResidentId(null);
         setAccessCode('');
@@ -356,6 +392,24 @@ function GuestPageInner() {
         setStage('access-code');
         return;
       }
+      if (view.requiresUnitChoice) {
+        // QR ao nível do imóvel: primeiro a unidade, só depois os
+        // moradores dessa unidade.
+        const invitationUnits = await getInvitationUnits(trimmed);
+        setUnits(invitationUnits);
+        setSelectedUnit(null);
+        setResidents([]);
+        setSelectedResidentId(null);
+        setStage('units');
+        return;
+      }
+      // Convite ao nível da unidade: a unidade já é conhecida.
+      setUnits([]);
+      setSelectedUnit(
+        view.unitId && view.unitCode
+          ? { id: view.unitId, code: view.unitCode, block: view.unitBlock }
+          : null,
+      );
       const unitResidents = await getUnitResidents(trimmed);
       setResidents(unitResidents);
       // Com um só morador, já fica selecionado: é só confirmar.
@@ -366,6 +420,8 @@ function GuestPageInner() {
     } catch (err) {
       setInvitation(null);
       setToken(null);
+      setUnits([]);
+      setSelectedUnit(null);
       setResidents([]);
       setSelectedResidentId(null);
       setAccessCode('');
@@ -396,6 +452,36 @@ function GuestPageInner() {
   async function submitCode(event: FormEvent) {
     event.preventDefault();
     await validateToken(code);
+  }
+
+  /** Unidade escolhida no convite ao nível do imóvel: carrega os moradores dela. */
+  async function selectUnit(unit: InvitationUnit) {
+    if (!token) {
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const unitResidents = await getUnitResidentsForUnit(token, unit.id);
+      setSelectedUnit(unit);
+      setResidents(unitResidents);
+      // Com um só morador, já fica selecionado: é só confirmar.
+      const onlyResident =
+        unitResidents.length === 1 ? unitResidents[0] : undefined;
+      setSelectedResidentId(onlyResident ? onlyResident.userId : null);
+      setStage('residents');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setStage('code');
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+      } else {
+        setError('Não foi possível carregar os moradores desta unidade. Verifique a ligação e tente de novo.');
+      }
+    } finally {
+      setLoading(false);
+    }
   }
 
   /**
@@ -456,7 +542,11 @@ function GuestPageInner() {
     setError(null);
     setLoading(true);
     try {
-      await createVisitRequest(token, VISITOR_DISPLAY_NAME);
+      await createVisitRequest(
+        token,
+        VISITOR_DISPLAY_NAME,
+        selectedUnit?.id ?? invitation?.unitId ?? undefined,
+      );
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
@@ -477,6 +567,14 @@ function GuestPageInner() {
   const selectedResident =
     residents.find((resident) => resident.userId === selectedResidentId) ??
     null;
+
+  // Unidade a mostrar: a escolhida no convite ao nível do imóvel,
+  // ou a unidade do convite ao nível da unidade.
+  const displayUnitLabel = selectedUnit
+    ? `Unidade ${invitationUnitLabel(selectedUnit)}`
+    : invitation
+      ? unitLabel(invitation)
+      : '—';
 
   const isSeasonalHouse =
     invitation?.organizationType === 'seasonal_house';
@@ -597,11 +695,58 @@ function GuestPageInner() {
           </>
         ) : null}
 
+        {stage === 'units' && invitation ? (
+          <>
+            <div className="alert alert-info" role="status">
+              Você foi convidado para o {invitation.organizationName}.
+              Escolha a unidade para onde vai.
+            </div>
+            <ul className="session-list">
+              <li>
+                <span className="label">Condomínio</span>
+                <span className="value">{invitation.organizationName}</span>
+              </li>
+              <li>
+                <span className="label">Convite válido até</span>
+                <span className="value">{formatDateTime(invitation.expiresAt)}</span>
+              </li>
+            </ul>
+            {units.length === 0 ? (
+              <div className="alert alert-error" role="alert">
+                Não há unidades disponíveis neste condomínio. Fale com o
+                síndico.
+              </div>
+            ) : (
+              <>
+                <p>Para qual unidade você vai?</p>
+                <ul className="tenant-list">
+                  {units.map((unit) => (
+                    <li key={unit.id}>
+                      <button
+                        type="button"
+                        onClick={() => void selectUnit(unit)}
+                        disabled={loading}
+                      >
+                        <span className="tenant-role">
+                          Unidade {invitationUnitLabel(unit)}
+                        </span>
+                        <span className="tenant-id">
+                          {unit.block ? `Bloco ${unit.block}` : 'Sem bloco'}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </>
+        ) : null}
+
         {stage === 'residents' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
               Você foi convidado para o {invitation.organizationName},{' '}
-              {unitLabel(invitation)}.
+              {displayUnitLabel}.
             </div>
             <ul className="session-list">
               <li>
@@ -610,7 +755,7 @@ function GuestPageInner() {
               </li>
               <li>
                 <span className="label">Unidade</span>
-                <span className="value">{unitLabel(invitation)}</span>
+                <span className="value">{displayUnitLabel}</span>
               </li>
               <li>
                 <span className="label">Convite válido até</span>
@@ -658,6 +803,17 @@ function GuestPageInner() {
                 </button>
               </form>
             )}
+            {invitation.requiresUnitChoice ? (
+              <div className="actions-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={backToUnits}
+                >
+                  Escolher outra unidade
+                </button>
+              </div>
+            ) : null}
           </>
         ) : null}
 
@@ -682,7 +838,7 @@ function GuestPageInner() {
                   …
                 </p>
                 <p className="waiting-org">
-                  {invitation.organizationName} — {unitLabel(invitation)}
+                  {invitation.organizationName} — {displayUnitLabel}
                 </p>
                 <p className="waiting-status">A chamar o morador…</p>
                 <p className="waiting-timer">

@@ -35,13 +35,15 @@ function clientIp(request: GuestRequestLike): string {
  * Criação de chamadas ao vivo (fluxo guest).
  *
  * `POST /guest/calls` (público): cria uma chamada em `ringing` a partir
- * de um convite válido (`{token, visitorName, residentUserId?}`) e devolve o token
+ * de um convite válido (`{token, visitorName, residentUserId?, unitId?}`) e devolve o token
  * efémero de sessão do visitante UMA só vez, com o id e a sala da
  * chamada. O visitante entra a seguir no gateway de sinalização com
  * esse token; os moradores do condomínio recebem o toque na sala do
  * tenant (`incoming-call`). Com `residentUserId`, a chamada é dirigida
  * a esse morador da unidade (só ele a vê e só ele atende); sem ele, a
- * chamada vai para a unidade, como antes. O token puro nunca é armazenado nem
+ * chamada vai para a unidade, como antes. Com `unitId`, resolve-se a
+ * unidade do convite da portaria (obrigatória aí); num convite de
+ * unidade, `unitId` divergente responde 400. O token puro nunca é armazenado nem
  * devolvido depois — só o hash SHA-256 fica em `call_sessions`.
  *
  * A sinalização (oferta/resposta SDP, ICE, aceitar, recusar, desligar)
@@ -70,10 +72,11 @@ export class CallsController {
     @Body() body: unknown,
   ): Promise<CallCreated> {
     this.guestRateLimiter.check(clientIp(request));
-    const { token, visitorName, residentUserId } = body as {
+    const { token, visitorName, residentUserId, unitId } = body as {
       token?: unknown;
       visitorName?: unknown;
       residentUserId?: unknown;
+      unitId?: unknown;
     };
     if (typeof token !== 'string') {
       // Sem token válido, a resposta é a mesma de convite inválido.
@@ -83,6 +86,7 @@ export class CallsController {
       token,
       visitorName,
       residentUserId,
+      unitId,
     );
     this.callsGateway.notifyIncomingCall(created);
     // Push FCM ao morador-alvo (acorda o app fechado/em segundo plano).

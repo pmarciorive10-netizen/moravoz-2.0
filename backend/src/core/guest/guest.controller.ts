@@ -54,10 +54,22 @@ function clientIp(request: GuestRequestLike): string {
  * visitante escolher o morador. Mesmo 404 genérico quando o convite
  * não serve.
  *
+ * `GET /guest/invitations/:token/units` (público): unidades ativas do
+ * condomínio de um convite DA PORTARIA, para o visitante escolher a
+ * unidade. Convite de unidade ou inválido responde o mesmo 404
+ * genérico.
+ *
+ * `GET /guest/invitations/:token/units/:unitId/residents` (público):
+ * moradores da unidade escolhida de um convite da portaria (ou da
+ * unidade do convite, quando o `unitId` é o dela). Mesmo 404 genérico
+ * quando o convite ou a unidade não serve.
+ *
  * `POST /guest/visits` (público): regista um pedido de visita
- * (`{token, visitorName}`) a partir de um convite válido. O pedido
+ * (`{token, visitorName, unitId?}`) a partir de um convite válido. O pedido
  * fica `pending`: a chamada de voz/vídeo ao morador e a abertura do
- * portão são o próximo passo e NÃO são simuladas aqui.
+ * portão são o próximo passo e NÃO são simuladas aqui. Convite da
+ * portaria exige `unitId`; convite de unidade recusa `unitId`
+ * divergente (400).
  *
  * `GET /guest/visits` (autenticado, guard JWT): lista os pedidos
  * pendentes do condomínio do utilizador autenticado, para a secção
@@ -91,6 +103,27 @@ export class GuestController {
     return this.guestService.listUnitResidents(token);
   }
 
+  @Get('invitations/:token/units')
+  async listInvitationUnits(
+    @Req() request: GuestRequestLike,
+    @Param('token') token: string,
+  ): Promise<{
+    units: readonly { id: string; code: string; block: string | null }[];
+  }> {
+    this.guestRateLimiter.check(clientIp(request));
+    return this.guestService.listUnitsForInvitation(token);
+  }
+
+  @Get('invitations/:token/units/:unitId/residents')
+  async listInvitationUnitResidents(
+    @Req() request: GuestRequestLike,
+    @Param('token') token: string,
+    @Param('unitId') unitId: string,
+  ): Promise<{ residents: readonly UnitResident[] }> {
+    this.guestRateLimiter.check(clientIp(request));
+    return this.guestService.listUnitResidentsForInvitation(token, unitId);
+  }
+
   @Post('visits')
   @HttpCode(201)
   async createVisit(
@@ -98,15 +131,16 @@ export class GuestController {
     @Body() body: unknown,
   ): Promise<VisitRequestCreated> {
     this.guestRateLimiter.check(clientIp(request));
-    const { token, visitorName } = body as {
+    const { token, visitorName, unitId } = body as {
       token?: unknown;
       visitorName?: unknown;
+      unitId?: unknown;
     };
     if (typeof token !== 'string') {
       // Sem token válido, a resposta é a mesma de convite inválido.
       throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
     }
-    return this.guestService.createVisitRequest(token, visitorName);
+    return this.guestService.createVisitRequest(token, visitorName, unitId);
   }
 
   @Get('visits')

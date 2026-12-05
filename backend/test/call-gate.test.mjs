@@ -168,6 +168,13 @@ test('CallService.createCall: cria a chamada em ringing e devolve o token uma s�
   };
   const guestStub = {
     lookupUsableInvitation: async () => INVITATION,
+    resolveInvitationUnit: async () => ({
+      invitationId: INVITATION.invitationId,
+      tenantId: INVITATION.tenantId,
+      unitId: INVITATION.unitId,
+      organizationName: INVITATION.organizationName,
+      unitCode: INVITATION.unitCode,
+    }),
   };
   const service = new CallService(dbStub, {}, guestStub);
   const created = await service.createCall('convite-valido-123456', 'Maria Silva');
@@ -192,7 +199,12 @@ test('CallService.createCall: nome inválido responde 400 e convite inválido re
     withGuestPublicOperation: async (operation) =>
       operation(fakeExecutor(async () => ({ rows: [] }))),
   };
-  const noInvitation = { lookupUsableInvitation: async () => null };
+  const noInvitation = {
+    lookupUsableInvitation: async () => null,
+    resolveInvitationUnit: async () => {
+      throw new NotFoundException('Convite inválido ou expirado.');
+    },
+  };
   const service = new CallService(dbStub, {}, noInvitation);
   await assert.rejects(
     () => service.createCall('convite-valido-123456', 'A'),
@@ -218,6 +230,13 @@ test('CallService.createCall: sem ponto QR configurado responde 409', async () =
   };
   const guestStub = {
     lookupUsableInvitation: async () => INVITATION,
+    resolveInvitationUnit: async () => ({
+      invitationId: INVITATION.invitationId,
+      tenantId: INVITATION.tenantId,
+      unitId: INVITATION.unitId,
+      organizationName: INVITATION.organizationName,
+      unitCode: INVITATION.unitCode,
+    }),
   };
   const service = new CallService(dbStub, {}, guestStub);
   await assert.rejects(
@@ -248,6 +267,13 @@ test('CallService.createCall: com morador válido, grava o alvo e devolve-o', as
   };
   const guestStub = {
     lookupUsableInvitation: async () => INVITATION,
+    resolveInvitationUnit: async () => ({
+      invitationId: INVITATION.invitationId,
+      tenantId: INVITATION.tenantId,
+      unitId: INVITATION.unitId,
+      organizationName: INVITATION.organizationName,
+      unitCode: INVITATION.unitCode,
+    }),
     isUnitResident: async () => true,
   };
   const service = new CallService(dbStub, {}, guestStub);
@@ -268,6 +294,13 @@ test('CallService.createCall: morador de outra unidade responde 400', async () =
   };
   const guestStub = {
     lookupUsableInvitation: async () => INVITATION,
+    resolveInvitationUnit: async () => ({
+      invitationId: INVITATION.invitationId,
+      tenantId: INVITATION.tenantId,
+      unitId: INVITATION.unitId,
+      organizationName: INVITATION.organizationName,
+      unitCode: INVITATION.unitCode,
+    }),
     isUnitResident: async () => false,
   };
   const service = new CallService(dbStub, {}, guestStub);

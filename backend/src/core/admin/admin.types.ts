@@ -182,15 +182,50 @@ export interface AdminAuditLogEntry {
 }
 
 /**
- * Convite fixo da casa de temporada (o que a criação do imóvel e a
- * regeneração devolvem): o token em claro UMA ÚNICA VEZ e o URL da
- * página do hóspede (`/?convite=<token>` como path — o frontend
- * prefixa a origem da página do visitante). O token nunca é guardado
- * — só o hash SHA-256 fica em `unit_invitations`.
+ * Convite QR fixo do imóvel (o que a emissão devolve): o token em
+ * claro UMA ÚNICA VEZ e o URL da página do visitante
+ * (`/?convite=<token>` como path — o frontend prefixa a origem da
+ * página do visitante). O token nunca é guardado — só o hash SHA-256
+ * fica em `unit_invitations`. Mesmo formato do convite fixo da casa
+ * de temporada (`SeasonalInvitation`).
  */
 export interface SeasonalInvitation {
   readonly token: string;
   readonly url: string;
+}
+
+/** Convite QR fixo do imóvel — mesmo formato do convite fixo da casa de temporada. */
+export type QrInvitation = SeasonalInvitation;
+
+/** Estado do convite QR fixo do imóvel (o token nunca é devolvido aqui). */
+export interface QrInvitationStatus {
+  readonly exists: boolean;
+  readonly expiresAt: string | null;
+}
+
+/** Tipos de unidade (`units.unit_type`, valores da 0001). */
+export const UNIT_TYPES = [
+  'apartment',
+  'house',
+  'lot',
+  'commercial_room',
+  'common_area',
+] as const;
+
+export type UnitType = (typeof UNIT_TYPES)[number];
+
+export function isUnitType(value: unknown): value is UnitType {
+  return (
+    typeof value === 'string' &&
+    (UNIT_TYPES as readonly string[]).includes(value)
+  );
+}
+
+export interface CreateUnitInput {
+  readonly code: string;
+  readonly blockLabel: string | null;
+  readonly floorLabel: string | null;
+  readonly unitType: UnitType;
 }
 
 export interface AdminSummary {
@@ -552,4 +587,26 @@ export function validateUpdateGateDeviceInput(
     throw badRequest('Nada para atualizar: indique pelo menos um campo.');
   }
   return patch;
+}
+
+export function validateCreateUnitInput(body: unknown): CreateUnitInput {
+  if (!isRecord(body)) {
+    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const code = requiredTrimmedString(body.code, 'código da unidade', 1, 40);
+  let unitType: UnitType = 'apartment';
+  if (body.unitType !== undefined && body.unitType !== null) {
+    if (!isUnitType(body.unitType)) {
+      throw badRequest(
+        'O campo "tipo de unidade" tem de ser "apartment", "house", "lot", "commercial_room" ou "common_area".',
+      );
+    }
+    unitType = body.unitType;
+  }
+  return {
+    code,
+    blockLabel: optionalTrimmedString(body.blockLabel, 'bloco', 40),
+    floorLabel: optionalTrimmedString(body.floorLabel, 'andar', 20),
+    unitType,
+  };
 }

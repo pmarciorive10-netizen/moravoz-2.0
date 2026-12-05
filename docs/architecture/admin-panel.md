@@ -26,11 +26,78 @@ Backend (`backend/src/core/admin/`, `GET/POST/PATCH/DELETE /admin/*`):
 - `GET /admin/summary` — totais (por tipo, módulos online/offline, eventos de hoje).
 - `GET /admin/organizations?type=…&includeArchived=…` · `POST /admin/organizations` (201) · `GET/PATCH/DELETE /admin/organizations/:id`.
 - `GET /admin/organizations/:id/devices` · `POST …/devices` (201) · `PATCH/DELETE …/devices/:deviceId`.
+- `POST /admin/organizations/:id/units` (201) · `GET …/units` — cadastro e listagem das unidades ATIVAS do imóvel (`{code, block_label?, floor_label?, unit_type?}`; duplicado de bloco + código responde 409).
+- `POST /admin/organizations/:id/qr-invitation` (201) · `GET …/qr-invitation` — convite QR fixo do imóvel (ver «Cadastro completo do imóvel» abaixo).
 - `GET /admin/audit-log?category=add|edit|remove&limit=50`.
 
 Login do dono usa o fluxo normal (`POST /auth/login`, sem o passo 409
 de escolha de condomínio — o dono não tem vínculo). O refresh/logout
 também são os normais.
+
+## Cadastro completo do imóvel (migration 0014)
+
+Fluxo do dono para deixar um imóvel pronto a receber visitantes
+(org → unidades → QR → imprimir → visitante lê → chamada):
+
+1. `POST /admin/organizations` — cria o imóvel (condomínio,
+   residência ou casa de temporada). A casa de temporada já nasce
+   com a unidade única (`UNICA`) e o convite fixo próprio
+   (`seasonalInvitation` na resposta).
+2. `POST /admin/organizations/:id/units` — regista cada unidade
+   (`code` 1–40, `block_label?` 1–40, `floor_label?` 1–20,
+   `unit_type?` — `apartment` por omissão; valores da 0001:
+   `apartment`, `house`, `lot`, `commercial_room`, `common_area`).
+   O par (bloco, código) é único por imóvel (índice
+   `uq_units_tenant_block_code` da 0001; bloco vazio conta como '').
+3. `POST /admin/organizations/:id/qr-invitation` (201) — emite o
+   convite QR fixo do imóvel e devolve `{token, url}` com
+   `url = /?convite=<token>` (o token em claro só sai aqui, uma vez;
+   na base fica só o hash SHA-256). Regras:
+   - condomínio sem `unitId`: QR da PORTARIA — o convite fica com
+     `unit_id` NULL (0014: `unit_invitations.unit_id` anulável) e o
+     visitante escolhe a unidade na página do convite;
+   - condomínio com `unitId`: QR da unidade indicada;
+   - residência sem `unitId`: QR da sua unidade única ativa (0 ou
+     2+ unidades ativas → 400: criar/escolher uma unidade);
+   - casa de temporada → 400 (usa o convite fixo próprio,
+     `POST …/seasonal-invitation`).
+   A regeneração revoga o convite fixo anterior (o QR antigo deixa
+   de funcionar) e emite outro token; o índice único parcial
+   `uq_unit_invitations_fixed_qr_per_tenant` (0014) impõe no banco
+   no máximo um QR fixo aprovado por imóvel. Validade de 5 anos
+   (a mesma do convite fixo da temporada).
+4. Na mesma transação, a emissão garante o ponto de chamada QR
+   (`qr_call_points`): `unit_direct` para a unidade, ou
+   `condominium_entrance` (sem unidade) para a portaria — sem ponto
+   ativo, `POST /guest/calls` responderia 409. O ponto é reutilizado
+   quando já existe um ativo; o `public_token` (32+ base64url, único)
+   é exigido pela 0002 mas nunca é lido por nenhum código.
+5. `GET /admin/organizations/:id/qr-invitation` — estado do QR
+   fixo: `{exists, expiresAt}`. O token NUNCA é devolvido aqui.
+6. O visitante lê o QR e segue o fluxo guest com escolha de unidade:
+   `GET /guest/invitations/:token` devolve `unitCode: null`,
+   `unitId: null` e `requiresUnitChoice: true` no convite da
+   portaria; `GET /guest/invitations/:token/units` lista as unidades
+   ativas do condomínio; `GET …/units/:unitId/residents` lista os
+   moradores da unidade escolhida; `POST /guest/visits` e
+   `POST /guest/calls` aceitam `unitId` (obrigatório no convite da
+   portaria; divergente do convite de unidade dá 400). O pedido de
+   visita guarda a unidade escolhida
+   (`guest_visit_requests.unit_id`, 0014) e a lista de visitas
+   pendentes mostra o código dessa unidade. `GET
+   /guest/turn-credentials?token=…` continua a aceitar o convite da
+   portaria (só precisa de validade).
+
+Auditoria: `unit_created` e `qr_invitation_created` (ações novas da
+0014 no CHECK de `admin_audit_log`) registam o cadastro de unidades
+e a emissão do QR na mesma transação que os causou. A migração 0014
+(`infrastructure/postgres/migrations/0014_qr_invitations_org_level.sql`,
+aplicada na branch de testes como `moravoz_migrator`; script
+`apply-migration-0014.mjs` em `~/workspace/moravoz-auth-test/`) não
+toca nas migrations 0001–0013: só relaxa o NOT NULL de
+`unit_invitations.unit_id`, acrescenta `is_fixed_qr_invitation` e
+`guest_visit_requests.unit_id` (+ FK composta anti-cross-tenant) e
+alarga o CHECK de ações da auditoria.
 
 ## Segurança (o que NÃO muda)
 
@@ -122,10 +189,9 @@ Não toca nas migrations 0001–0009.
 
 ## Por fazer (fora desta tarefa)
 
-- Gestão de unidades e moradores por imóvel (páginas e endpoints).
+- Gestão de moradores por imóvel (páginas e endpoints) — as unidades já têm cadastro e listagem.
 - Upload de ficheiros para logótipo/foto da entrada (hoje são URLs).
-- QR Code por imóvel (o QR é fixo por produto; ainda não há geração
-  nem impressão no painel).
+- Impressão do QR no painel (o token e o URL já existem; falta a página de impressão/QR como imagem).
 - Registo de síndico/moradores no cadastro do imóvel.
 - Módulos Sonoff com Tasmota/MQTT: o tipo de acionamento já cobre o
   comportamento; o `device_type` ainda só prevê ESP32/ponte/controlador
