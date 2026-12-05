@@ -326,6 +326,61 @@ export class DatabaseAccessService {
   }
 
   /**
+   * Executa uma operação de convites / recuperação de senha no pool
+   * administrativo global dedicado (`moravoz_global_admin`), SEM
+   * contexto de tenant e SEM token.
+   *
+   * Por que o pool global (e não o pool comum `moravoz_app`):
+   * - a política RLS de `moravoz_core.users` só deixa `moravoz_app`
+   *   escrever com escopo `global_admin` — criar um utilizador
+   *   (convite) ou definir-lhe a senha (aceitação / reset) pelo pool
+   *   comum seria sempre recusado;
+   * - `moravoz_core.password_reset_tokens` nem sequer tem GRANTs para
+   *   `moravoz_app` (migration 0013);
+   * - os endpoints públicos (`/auth/accept-invite`,
+   *   `/auth/forgot-password`, `/auth/reset-password`) não têm
+   *   sessão nem tenant quando chegam.
+   *
+   * Limites de segurança (mesmo padrão de `withCredentialLookup`):
+   * - só o `InvitationService` usa este método;
+   * - convites de tenant: o vínculo ativo de quem convida
+   *   (utilizador + condomínio + papel `org_admin`/`syndic`) é
+   *   confirmado em SQL DENTRO da transação, antes de qualquer
+   *   escrita — o `tenantId` nunca vem só do token, e as consultas
+   *   são sempre parametrizadas por tenant/utilizador/email/hash;
+   * - operações públicas: só pelo hash SHA-256 do token apresentado
+   *   (o token em claro nunca chega ao banco) e nunca devolvem dados
+   *   de outros tenants — apenas o convite/reset daquele hash.
+   * Sem o pool global configurado, convites e recuperação ficam
+   * indisponíveis (fail-closed).
+   */
+  async withInvitationOperation<T>(
+    operation: (executor: QueryExecutor) => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.globalAdminPoolConnector ||
+      (this.globalAdminPoolConnector.isConfigured &&
+        !this.globalAdminPoolConnector.isConfigured())
+    ) {
+      throw new AuthConfigurationError(
+        'Convites indisponíveis: pool administrativo global dedicado não configurado neste ambiente.',
+      );
+    }
+
+    this.logger.info(
+      'DatabaseAccessService',
+      'Operação de convites / recuperação de senha iniciada (pool global dedicado)',
+    );
+
+    return this.executeScopedTransaction(
+      this.globalAdminPoolConnector,
+      'global_admin',
+      '',
+      operation,
+    );
+  }
+
+  /**
    * Executa uma operação anónima de sistema no pool administrativo
    * global dedicado (`moravoz_global_admin`), SEM contexto de tenant e
    * SEM token — o app pode estar sem sessão válida quando a usa.

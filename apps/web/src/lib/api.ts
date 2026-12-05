@@ -799,3 +799,217 @@ export function seasonalInvitationLink(invitation: SeasonalInvitation): string {
     : `/${invitation.url}`;
   return `${GUEST_BASE_URL}${path}`;
 }
+
+// ---------------------------------------------------------------------------
+// Convites de moradores/síndicos + recuperação de senha (item 2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Papéis que um convite pode atribuir. O dono pode convidar qualquer
+ * papel de vínculo; o síndico (via /mobile/invitations) só morador,
+ * morador proprietário e dependente — o backend impõe o limite.
+ */
+export type InvitationRole =
+  | 'org_admin'
+  | 'syndic'
+  | 'resident_owner'
+  | 'resident'
+  | 'dependent';
+
+export const INVITATION_STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendente',
+  accepted: 'Aceite',
+  revoked: 'Revogado',
+  expired: 'Expirado',
+};
+
+export function invitationStatusLabel(status: string): string {
+  return INVITATION_STATUS_LABELS[status] ?? status;
+}
+
+/** Convite visto nas listas (nunca traz o token nem o link). */
+export interface InvitationView {
+  readonly id: string;
+  readonly email: string;
+  readonly fullName: string;
+  readonly role: InvitationRole;
+  readonly unitId: string | null;
+  readonly status: string;
+  readonly validUntil: string;
+  readonly createdAt?: string;
+  readonly emailSent?: boolean;
+}
+
+/**
+ * Resposta da criação do convite: o link vem SÓ aqui — o backend não
+ * o devolve na lista. Quando `emailSent` é `false`, não há serviço de
+ * email configurado e quem convidou tem de partilhar o link à mão.
+ */
+export interface CreatedInvitation extends InvitationView {
+  readonly inviteUrl: string;
+  readonly emailSent: boolean;
+}
+
+export interface CreateInvitationBody {
+  readonly email: string;
+  readonly fullName: string;
+  readonly role: InvitationRole;
+  readonly unitId?: string | null;
+}
+
+/** POST /admin/organizations/:id/invitations (só o dono global). */
+export async function createAdminInvitation(
+  token: string,
+  organizationId: string,
+  body: CreateInvitationBody,
+): Promise<CreatedInvitation> {
+  return adminRequest<CreatedInvitation>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/invitations`,
+    'POST',
+    body,
+  );
+}
+
+/** GET /admin/organizations/:id/invitations. */
+export async function listAdminInvitations(
+  token: string,
+  organizationId: string,
+): Promise<readonly InvitationView[]> {
+  const body = await adminRequest<{ invitations: readonly InvitationView[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/invitations`,
+    'GET',
+  );
+  return body.invitations;
+}
+
+/** DELETE /admin/organizations/:id/invitations/:invitationId (revogação lógica). */
+export async function revokeAdminInvitation(
+  token: string,
+  organizationId: string,
+  invitationId: string,
+): Promise<{ revoked: boolean }> {
+  return adminRequest<{ revoked: boolean }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/invitations/${encodeURIComponent(invitationId)}`,
+    'DELETE',
+  );
+}
+
+/**
+ * Pedido autenticado com o token da sessão de tenant (síndico /
+ * org_admin), com o mesmo retry de 401 + refresh do `adminRequest`.
+ */
+async function tenantRequest<T>(
+  token: string,
+  path: string,
+  method: 'GET' | 'POST' | 'DELETE',
+  body?: unknown,
+): Promise<T> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        Authorization: `Bearer ${activeToken}`,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const responseBody = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        responseBody,
+        `Pedido ao painel do condomínio falhou (HTTP ${res.status}).`,
+      );
+    }
+    return responseBody as T;
+  });
+}
+
+/** POST /mobile/invitations (org_admin / syndic; só papéis de morador). */
+export async function createMobileInvitation(
+  token: string,
+  body: CreateInvitationBody,
+): Promise<CreatedInvitation> {
+  return tenantRequest<CreatedInvitation>(token, '/mobile/invitations', 'POST', body);
+}
+
+/** GET /mobile/invitations (convites do tenant da sessão). */
+export async function listMobileInvitations(
+  token: string,
+): Promise<readonly InvitationView[]> {
+  const body = await tenantRequest<{ invitations: readonly InvitationView[] }>(
+    token,
+    '/mobile/invitations',
+    'GET',
+  );
+  return body.invitations;
+}
+
+/** DELETE /mobile/invitations/:invitationId (revogação lógica). */
+export async function revokeMobileInvitation(
+  token: string,
+  invitationId: string,
+): Promise<{ revoked: boolean }> {
+  return tenantRequest<{ revoked: boolean }>(
+    token,
+    `/mobile/invitations/${encodeURIComponent(invitationId)}`,
+    'DELETE',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints públicos de convite e recuperação de senha (sem login)
+// ---------------------------------------------------------------------------
+
+/**
+ * POST /auth/accept-invite. O token vai no corpo, nunca na URL
+ * mostrada nem em localStorage; o erro é sempre genérico.
+ */
+export async function acceptInvite(
+  token: string,
+  password: string,
+): Promise<{ accepted: boolean }> {
+  const res = await fetch(`${API_BASE_URL}/auth/accept-invite`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Aceitação do convite falhou (HTTP ${res.status}).`);
+  }
+  return body as { accepted: boolean };
+}
+
+/**
+ * POST /auth/forgot-password. O backend responde sempre 200 genérico
+ * (exista o email ou não); qualquer resposta HTTP conta como
+ * "pedido registado" e só uma falha de rede é erro.
+ */
+export async function forgotPassword(email: string): Promise<void> {
+  await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+}
+
+/** POST /auth/reset-password. O erro é sempre genérico. */
+export async function resetPassword(
+  token: string,
+  password: string,
+): Promise<{ reset: boolean }> {
+  const res = await fetch(`${API_BASE_URL}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, password }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Redefinição da senha falhou (HTTP ${res.status}).`);
+  }
+  return body as { reset: boolean };
+}

@@ -1,0 +1,966 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { QueryResult } from 'pg';
+import { AuthSessionService } from '../auth/auth-session.service';
+import { AuthTokenService } from '../auth/auth-token.service';
+import { InvalidAuthTokenError } from '../auth/auth.errors';
+import type { MembershipRole } from '../auth/auth.types';
+import { hashPassword } from '../auth/password-hash';
+import { DatabaseAccessService } from '../database/database-access.service';
+import type { QueryExecutor } from '../database/database.types';
+import { EmailService } from '../email/email.service';
+import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
+import { PublicAuthRateLimiter } from './invitation-rate-limiter';
+import {
+  INVITATION_VALIDITY_DAYS,
+  OWNER_INVITABLE_ROLES,
+  PASSWORD_RESET_VALIDITY_MINUTES,
+  TENANT_INVITABLE_ROLES,
+  TENANT_INVITER_ROLES,
+  validateAcceptInviteInput,
+  validateCreateInvitationInput,
+  validateForgotPasswordInput,
+  validateResetPasswordInput,
+  webAppBaseUrl,
+  type CreateInvitationInput,
+  type InvitationCreatedView,
+  type InvitationStatus,
+  type InvitationView,
+} from './invitation.types';
+
+/** Mensagem genérica para convite inválido, expirado ou revogado (sem enumeração). */
+export const GENERIC_INVITATION_FAILURE_MESSAGE =
+  'Convite inválido ou expirado.';
+/** Mensagem genérica para reset inválido, expirado ou já usado (sem enumeração). */
+export const GENERIC_RESET_FAILURE_MESSAGE =
+  'Link de recuperação inválido ou expirado.';
+
+const INVITATION_VALIDITY_MS =
+  INVITATION_VALIDITY_DAYS * 24 * 60 * 60 * 1000;
+const PASSWORD_RESET_VALIDITY_MS =
+  PASSWORD_RESET_VALIDITY_MINUTES * 60 * 1000;
+
+/** Hash SHA-256 em hexadecimal (64 caracteres) de um token de convite/reset. */
+export function hashInvitationToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+interface OrganizationRow {
+  readonly id: string;
+  readonly name: string;
+  readonly status: string;
+}
+
+interface UnitRow {
+  readonly id: string;
+  readonly code: string;
+}
+
+interface UserRow {
+  readonly id: string;
+  readonly full_name: string | null;
+  readonly status: string;
+}
+
+interface MembershipRow {
+  readonly id: string;
+  readonly status: string;
+}
+
+interface InviterRow {
+  readonly role: string;
+  readonly full_name: string | null;
+}
+
+interface InvitationRow {
+  readonly id: string;
+  readonly tenant_id: string;
+  readonly organization_name: string;
+  readonly unit_id: string | null;
+  readonly unit_code: string | null;
+  readonly user_id: string | null;
+  readonly email: string;
+  readonly full_name: string;
+  readonly role: string;
+  readonly status: string;
+  readonly valid_until: Date | string;
+  readonly created_at: Date | string;
+  readonly accepted_at: Date | string | null;
+}
+
+interface InvitationLookupRow {
+  readonly id: string;
+  readonly tenant_id: string;
+  readonly unit_id: string | null;
+  readonly user_id: string | null;
+  readonly email: string;
+  readonly role: string;
+  readonly status: string;
+  readonly valid_until: Date | string;
+}
+
+interface ResetTokenRow {
+  readonly id: string;
+  readonly user_id: string;
+  readonly status: string;
+  readonly valid_until: Date | string;
+  readonly user_status: string;
+}
+
+interface CreatedInvitation {
+  readonly view: InvitationView;
+  readonly token: string;
+  readonly organizationName: string;
+}
+
+function toIsoString(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function mapInvitationRow(row: InvitationRow): InvitationView {
+  return {
+    id: row.id,
+    organizationId: row.tenant_id,
+    organizationName: row.organization_name,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role as MembershipRole,
+    unitId: row.unit_id,
+    unitCode: row.unit_code,
+    status: row.status as InvitationStatus,
+    validUntil: toIsoString(row.valid_until),
+    createdAt: toIsoString(row.created_at),
+    acceptedAt: row.accepted_at === null ? null : toIsoString(row.accepted_at),
+  };
+}
+
+function isResidentRole(role: MembershipRole): boolean {
+  return role === 'resident_owner' || role === 'resident' || role === 'dependent';
+}
+
+/**
+ * Convites de moradores/síndicos + recuperação de senha.
+ *
+ * - `POST /admin/organizations/:id/invitations` (dono global):
+ *   cria o utilizador em estado `invited` (sem senha) + o vínculo
+ *   (`invited`) + o convite (7 dias). Papéis: `org_admin`,
+ *   `syndic`, `resident_owner`, `resident`, `dependent`.
+ * - `POST /mobile/invitations` (org_admin/síndico do condomínio):
+ *   o mesmo, só para o próprio condomínio e só para
+ *   `resident`, `resident_owner`, `dependent`.
+ * - `POST /auth/accept-invite` (público, rate-limited): define a
+ *   senha (scrypt), ativa a conta e o vínculo, marca o convite
+ *   como aceite. Sem auto-login: o utilizador faz login normal a
+ *   seguir. Inválido/expirado/revogado responde sempre o mesmo 401
+ *   genérico.
+ * - `POST /auth/forgot-password` (público, rate-limited): responde
+ *   SEMPRE 200 `{requested: true}` — nunca revela se o email
+ *   existe. Só cria o token (1 hora) quando o utilizador existe e
+ *   está ativo; tokens pendentes anteriores são revogados.
+ * - `POST /auth/reset-password` (público, rate-limited): define a
+ *   nova senha, marca o token como usado e revoga TODAS as sessões
+ *   de refresh do utilizador (na mesma transação). Reutilizar o
+ *   token responde 401 genérico.
+ *
+ * Segurança: o token em claro (32 bytes aleatórios, base64url) só
+ * existe na resposta de criação (dentro da URL, uma vez) e no email;
+ * na base fica SÓ o hash SHA-256. O token nunca é registado em logs.
+ * A escrita em `users` (criar conta / definir senha) corre sempre
+ * pelo pool global dedicado (`withInvitationOperation`) porque o RLS
+ * só deixa `moravoz_app` escrever em `users` com escopo
+ * `global_admin` — ver `DatabaseAccessService`.
+ *
+ * Email: sem `EMAIL_API_KEY` + `EMAIL_FROM`, o convite/reset é
+ * criado na mesma e a URL é devolvida com `emailSent: false` para
+ * partilha manual — nunca se diz que o email saiu quando não saiu.
+ */
+@Injectable()
+export class InvitationService {
+  constructor(
+    private readonly databaseAccessService: DatabaseAccessService,
+    private readonly authSessionService: AuthSessionService,
+    private readonly authTokenService: AuthTokenService,
+    private readonly emailService: EmailService,
+    private readonly rateLimiter: PublicAuthRateLimiter,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // Convites do dono global (painel /admin/*)
+  // -------------------------------------------------------------------------
+
+  async createInvitationForOwner(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<InvitationCreatedView> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor, session) => {
+        const input = validateCreateInvitationInput(body);
+        if (!(OWNER_INVITABLE_ROLES as readonly string[]).includes(input.role)) {
+          throw new ForbiddenException(
+            'Este papel não pode ser concedido por convite.',
+          );
+        }
+        const tenantId = requireOrganizationId(organizationId);
+        const created = await this.createInvitationTx(executor, {
+          tenantId,
+          input,
+          invitedBy: session.userId,
+        });
+        const inviterName =
+          (await this.loadUserFullName(executor, session.userId)) ?? 'MoraVoz';
+        const emailResult = await this.emailService.sendInvitation({
+          toEmail: input.email,
+          toFullName: input.fullName,
+          organizationName: created.organizationName,
+          invitedByName: inviterName,
+          role: input.role,
+          invitationUrl: `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`,
+          validDays: INVITATION_VALIDITY_DAYS,
+        });
+        return {
+          ...created.view,
+          invitationUrl: `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`,
+          emailSent: emailResult.sent,
+        };
+      },
+    );
+  }
+
+  async listInvitationsForOwner(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<readonly InvitationView[]> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor) => {
+        const tenantId = requireOrganizationId(organizationId);
+        return this.listInvitations(executor, tenantId);
+      },
+    );
+  }
+
+  async revokeInvitationForOwner(
+    rawToken: string,
+    organizationId: string,
+    invitationId: string,
+  ): Promise<{ revoked: true }> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor) => {
+        const tenantId = requireOrganizationId(organizationId);
+        await this.revokeInvitationTx(executor, tenantId, invitationId);
+        return { revoked: true as const };
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Convites do condomínio (org_admin / síndico no app)
+  // -------------------------------------------------------------------------
+
+  async createInvitationForTenant(
+    rawToken: string,
+    body: unknown,
+  ): Promise<InvitationCreatedView> {
+    const session = this.requireTenantSession(rawToken);
+    const input = validateCreateInvitationInput(body);
+    if (!(TENANT_INVITABLE_ROLES as readonly string[]).includes(input.role)) {
+      throw new ForbiddenException(
+        'Este papel só pode ser concedido pelo dono do MoraVoz.',
+      );
+    }
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        const inviter = await this.requireTenantInviter(
+          executor,
+          session.tenantId,
+          session.userId,
+        );
+        const created = await this.createInvitationTx(executor, {
+          tenantId: session.tenantId,
+          input,
+          invitedBy: session.userId,
+        });
+        const invitationUrl = `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`;
+        const emailResult = await this.emailService.sendInvitation({
+          toEmail: input.email,
+          toFullName: input.fullName,
+          organizationName: created.organizationName,
+          invitedByName: inviter.full_name ?? 'MoraVoz',
+          role: input.role,
+          invitationUrl,
+          validDays: INVITATION_VALIDITY_DAYS,
+        });
+        return { ...created.view, invitationUrl, emailSent: emailResult.sent };
+      },
+    );
+  }
+
+  async listInvitationsForTenant(
+    rawToken: string,
+  ): Promise<readonly InvitationView[]> {
+    const session = this.requireTenantSession(rawToken);
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        await this.requireTenantInviter(
+          executor,
+          session.tenantId,
+          session.userId,
+        );
+        return this.listInvitations(executor, session.tenantId);
+      },
+    );
+  }
+
+  async revokeInvitationForTenant(
+    rawToken: string,
+    invitationId: string,
+  ): Promise<{ revoked: true }> {
+    const session = this.requireTenantSession(rawToken);
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        await this.requireTenantInviter(
+          executor,
+          session.tenantId,
+          session.userId,
+        );
+        await this.revokeInvitationTx(executor, session.tenantId, invitationId);
+        return { revoked: true as const };
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Primeiro acesso (público)
+  // -------------------------------------------------------------------------
+
+  async acceptInvite(
+    body: unknown,
+    clientIp: string,
+  ): Promise<{ accepted: true; email: string }> {
+    this.rateLimiter.check('accept-invite', clientIp);
+    const input = validateAcceptInviteInput(body);
+    const email = await this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        const found = await executor.query<InvitationLookupRow>(
+          `-- invite:lookup-by-hash
+           SELECT i.id AS id,
+                  i.tenant_id AS tenant_id,
+                  i.unit_id AS unit_id,
+                  i.user_id AS user_id,
+                  i.email AS email,
+                  i.role AS role,
+                  i.status AS status,
+                  i.valid_until AS valid_until
+             FROM moravoz_core.user_invitations i
+            WHERE i.token_hash = $1`,
+          [hashInvitationToken(input.token)],
+        );
+        const invitation = found.rows[0];
+        if (!invitation) {
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+        if (invitation.status === 'revoked' || invitation.status === 'accepted') {
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+        if (
+          invitation.status === 'expired' ||
+          new Date(invitation.valid_until).getTime() <= Date.now()
+        ) {
+          if (invitation.status === 'pending') {
+            await executor.query(
+              `-- invite:mark-expired
+               UPDATE moravoz_core.user_invitations
+                  SET status = 'expired'
+                WHERE id = $1 AND status = 'pending'`,
+              [invitation.id],
+            );
+          }
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+        if (typeof invitation.user_id !== 'string') {
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+
+        const passwordHash = await hashPassword(input.password);
+        // Ativa a conta (só sai de `invited` para `active`; uma conta
+        // já ativa noutro condomínio fica ativa) e prova o email: o
+        // link só chegou a quem tem acesso à caixa de entrada.
+        const updated = await executor.query<{ status?: unknown }>(
+          `-- invite:set-password
+           UPDATE moravoz_core.users
+              SET password_hash = $2,
+                  status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
+                  email_verified_at = COALESCE(email_verified_at, now())
+            WHERE id = $1
+            RETURNING status`,
+          [invitation.user_id, passwordHash],
+        );
+        if (
+          updated.rows.length !== 1 ||
+          updated.rows[0]?.status !== 'active'
+        ) {
+          // Conta inexistente ou suspensa/arquivada: a transação faz
+          // rollback (a senha não fica definida) e a resposta é o
+          // mesmo 401 genérico.
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+
+        // Ativa o vínculo do convite (de `invited` para `active`).
+        // Se o vínculo já não existir como `invited` (ex.: foi
+        // revogado entre o convite e a aceitação), recria-o ativo —
+        // o convite válido é a autorização para o acesso.
+        const activated = await executor.query(
+          `-- invite:activate-membership
+           UPDATE moravoz_core.organization_memberships
+              SET status = 'active'
+            WHERE tenant_id = $1
+              AND user_id = $2
+              AND role = $3
+              AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))
+              AND status = 'invited'
+            RETURNING id`,
+          [
+            invitation.tenant_id,
+            invitation.user_id,
+            invitation.role,
+            invitation.unit_id,
+          ],
+        );
+        if (activated.rows.length === 0) {
+          await executor.query(
+            `-- invite:insert-membership-active
+             INSERT INTO moravoz_core.organization_memberships
+               (tenant_id, user_id, unit_id, role, status)
+             VALUES ($1, $2, $3, $4, 'active')
+             ON CONFLICT DO NOTHING`,
+            [
+              invitation.tenant_id,
+              invitation.user_id,
+              invitation.unit_id,
+              invitation.role,
+            ],
+          );
+        }
+
+        // O UPDATE condicional é a rede de segurança contra uma
+        // corrida (dois pedidos ao mesmo tempo com o mesmo token):
+        // só um marca o convite como aceite.
+        const marked = await executor.query(
+          `-- invite:mark-accepted
+           UPDATE moravoz_core.user_invitations
+              SET status = 'accepted', accepted_at = now()
+            WHERE id = $1 AND status = 'pending'
+            RETURNING id`,
+          [invitation.id],
+        );
+        if (marked.rows.length !== 1) {
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+
+        // Não havia sessão antes do primeiro acesso — mas revoga-se
+        // na mesma qualquer refresh token órfão do utilizador.
+        await executor.query(
+          `-- invite:revoke-refresh-tokens
+           UPDATE moravoz_core.refresh_tokens
+              SET revoked_at = now(), updated_at = now()
+            WHERE user_id = $1 AND revoked_at IS NULL`,
+          [invitation.user_id],
+        );
+        return invitation.email;
+      },
+    );
+    return { accepted: true as const, email };
+  }
+
+  // -------------------------------------------------------------------------
+  // Recuperação de senha (público)
+  // -------------------------------------------------------------------------
+
+  async forgotPassword(
+    body: unknown,
+    clientIp: string,
+  ): Promise<{ requested: true }> {
+    this.rateLimiter.check('forgot-password', clientIp);
+    const input = validateForgotPasswordInput(body);
+    const pending =
+      await this.databaseAccessService.withInvitationOperation(
+        async (executor) => {
+          const found = await executor.query<UserRow>(
+            `-- invite:user-by-email
+             SELECT id, full_name, status
+               FROM moravoz_core.users
+              WHERE email = $1`,
+            [input.email],
+          );
+          const user = found.rows[0];
+          // Email inexistente ou conta não ativa: NÃO se cria token
+          // nem se envia email — mas a resposta lá fora é igual.
+          if (!user || user.status !== 'active') {
+            return null;
+          }
+          // Um pedido novo invalida os tokens pendentes anteriores.
+          await executor.query(
+            `-- invite:revoke-prior-reset-tokens
+             UPDATE moravoz_core.password_reset_tokens
+                SET status = 'revoked'
+              WHERE user_id = $1 AND status = 'pending'`,
+            [user.id],
+          );
+          const token = randomBytes(32).toString('base64url');
+          const validUntil = new Date(Date.now() + PASSWORD_RESET_VALIDITY_MS);
+          try {
+            await executor.query(
+              `-- invite:insert-reset-token
+               INSERT INTO moravoz_core.password_reset_tokens
+                 (user_id, token_hash, valid_until)
+               VALUES ($1, $2, $3)`,
+              [user.id, hashInvitationToken(token), validUntil.toISOString()],
+            );
+          } catch (error) {
+            // Colisão do hash (constraint única) — o pedido é
+            // respondido na mesma como recebido; o utilizador tenta
+            // de novo.
+            if (
+              error instanceof Error &&
+              'code' in error &&
+              (error as { code?: unknown }).code === '23505'
+            ) {
+              return null;
+            }
+            throw error;
+          }
+          return {
+            email: input.email,
+            fullName: user.full_name ?? input.email,
+            token,
+          };
+        },
+      );
+    if (pending) {
+      // O envio é best-effort e nunca muda a resposta (sempre 200):
+      // sem email configurado, o pedido fica só registado.
+      await this.emailService.sendPasswordReset({
+        toEmail: pending.email,
+        toFullName: pending.fullName,
+        resetUrl: `${webAppBaseUrl()}/recuperar-senha?token=${pending.token}`,
+        validMinutes: PASSWORD_RESET_VALIDITY_MINUTES,
+      });
+    }
+    return { requested: true as const };
+  }
+
+  async resetPassword(
+    body: unknown,
+    clientIp: string,
+  ): Promise<{ reset: true }> {
+    this.rateLimiter.check('reset-password', clientIp);
+    const input = validateResetPasswordInput(body);
+    await this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        const found = await executor.query<ResetTokenRow>(
+          `-- invite:lookup-reset-by-hash
+           SELECT t.id AS id,
+                  t.user_id AS user_id,
+                  t.status AS status,
+                  t.valid_until AS valid_until,
+                  u.status AS user_status
+             FROM moravoz_core.password_reset_tokens t
+             JOIN moravoz_core.users u ON u.id = t.user_id
+            WHERE t.token_hash = $1`,
+          [hashInvitationToken(input.token)],
+        );
+        const reset = found.rows[0];
+        if (!reset) {
+          throw new UnauthorizedException(GENERIC_RESET_FAILURE_MESSAGE);
+        }
+        if (reset.status === 'used' || reset.status === 'revoked') {
+          throw new UnauthorizedException(GENERIC_RESET_FAILURE_MESSAGE);
+        }
+        if (
+          reset.status === 'expired' ||
+          new Date(reset.valid_until).getTime() <= Date.now()
+        ) {
+          if (reset.status === 'pending') {
+            await executor.query(
+              `-- invite:mark-reset-expired
+               UPDATE moravoz_core.password_reset_tokens
+                  SET status = 'expired'
+                WHERE id = $1 AND status = 'pending'`,
+              [reset.id],
+            );
+          }
+          throw new UnauthorizedException(GENERIC_RESET_FAILURE_MESSAGE);
+        }
+        if (reset.user_status !== 'active') {
+          throw new UnauthorizedException(GENERIC_RESET_FAILURE_MESSAGE);
+        }
+
+        const passwordHash = await hashPassword(input.password);
+        await executor.query(
+          `-- invite:set-password
+           UPDATE moravoz_core.users
+              SET password_hash = $2
+            WHERE id = $1`,
+          [reset.user_id, passwordHash],
+        );
+
+        // O UPDATE condicional é a rede de segurança contra uma
+        // corrida (dois pedidos ao mesmo tempo com o mesmo token):
+        // só um marca o token como usado.
+        const marked = await executor.query(
+          `-- invite:mark-reset-used
+           UPDATE moravoz_core.password_reset_tokens
+              SET status = 'used', used_at = now()
+            WHERE id = $1 AND status = 'pending'
+            RETURNING id`,
+          [reset.id],
+        );
+        if (marked.rows.length !== 1) {
+          throw new UnauthorizedException(GENERIC_RESET_FAILURE_MESSAGE);
+        }
+
+        // A senha mudou: TODAS as sessões (todos os aparelhos e
+        // condomínios) têm de fazer login de novo. É atómico com a
+        // troca da senha — se isto falhar, a senha também não muda.
+        await executor.query(
+          `-- invite:revoke-refresh-tokens
+           UPDATE moravoz_core.refresh_tokens
+              SET revoked_at = now(), updated_at = now()
+            WHERE user_id = $1 AND revoked_at IS NULL`,
+          [reset.user_id],
+        );
+      },
+    );
+    return { reset: true as const };
+  }
+
+  // -------------------------------------------------------------------------
+  // Apoio interno
+  // -------------------------------------------------------------------------
+
+  /**
+   * Sessão de tenant verificada localmente (assinatura + claims).
+   * O vínculo ativo é confirmado no banco DENTRO da transação
+   * (`requireTenantInviter`) — a verificação local, sozinha, nunca
+   * autoriza a escrita.
+   */
+  private requireTenantSession(rawToken: string): {
+    userId: string;
+    tenantId: string;
+  } {
+    const session = this.authTokenService.verifyAuthToken(rawToken);
+    if (session.role === 'global_admin' || session.tenantId === null) {
+      throw new InvalidAuthTokenError(
+        'Sessão do proprietário não dá acesso a dados de tenant.',
+      );
+    }
+    return { userId: session.userId, tenantId: session.tenantId };
+  }
+
+  /**
+   * Confirma em SQL que quem convida tem vínculo ativo no condomínio
+   * com papel `org_admin` ou `syndic` — e devolve o nome para o email.
+   * Sem vínculo (ou com papel de morador/porteiro), é 403.
+   */
+  private async requireTenantInviter(
+    executor: QueryExecutor,
+    tenantId: string,
+    userId: string,
+  ): Promise<InviterRow> {
+    const found = await executor.query<InviterRow>(
+      `-- invite:inviter-membership
+       SELECT m.role AS role, u.full_name AS full_name
+         FROM moravoz_core.organization_memberships m
+         JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+         JOIN moravoz_core.users u ON u.id = m.user_id
+        WHERE m.tenant_id = $1
+          AND m.user_id = $2
+          AND m.role IN ('org_admin', 'syndic')
+          AND m.status = 'active'
+          AND o.status = 'active'
+          AND u.status = 'active'`,
+      [tenantId, userId],
+    );
+    const row = found.rows[0];
+    if (!row) {
+      throw new ForbiddenException(
+        'O seu papel não permite convidar moradores.',
+      );
+    }
+    return row;
+  }
+
+  private async loadUserFullName(
+    executor: QueryExecutor,
+    userId: string,
+  ): Promise<string | null> {
+    const result = await executor.query<{ full_name?: unknown }>(
+      `-- invite:user-full-name
+       SELECT full_name FROM moravoz_core.users WHERE id = $1`,
+      [userId],
+    );
+    const fullName = result.rows[0]?.full_name;
+    return typeof fullName === 'string' && fullName.trim().length > 0
+      ? fullName.trim()
+      : null;
+  }
+
+  /**
+   * Cria utilizador (se novo) + vínculo (`invited`) + convite, numa
+   * só transação do chamador. O token em claro só é devolvido no
+   * retorno (uma vez); na base fica só o hash.
+   */
+  private async createInvitationTx(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      input: CreateInvitationInput;
+      invitedBy: string;
+    },
+  ): Promise<CreatedInvitation> {
+    const { tenantId, input: createInput, invitedBy } = input;
+
+    const orgResult = await executor.query<OrganizationRow>(
+      `-- invite:org-by-id
+       SELECT id, name, status
+         FROM moravoz_core.organizations
+        WHERE id = $1`,
+      [tenantId],
+    );
+    const org = orgResult.rows[0];
+    if (!org || org.status !== 'active') {
+      throw new NotFoundException('Organização não encontrada.');
+    }
+
+    let unit: UnitRow | null = null;
+    if (isResidentRole(createInput.role) && createInput.unitId === null) {
+      throw new BadRequestException(
+        'Indique a unidade do convidado (o papel exige unidade).',
+      );
+    }
+    if (createInput.unitId !== null) {
+      const unitResult = await executor.query<UnitRow>(
+        `-- invite:unit-by-id
+         SELECT id, code
+           FROM moravoz_core.units
+          WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
+        [tenantId, createInput.unitId],
+      );
+      unit = unitResult.rows[0] ?? null;
+      if (!unit) {
+        throw new NotFoundException('Unidade não encontrada.');
+      }
+    }
+
+    const pending = await executor.query(
+      `-- invite:pending-invitation
+       SELECT id
+         FROM moravoz_core.user_invitations
+        WHERE tenant_id = $1
+          AND email = $2
+          AND role = $3
+          AND status = 'pending'
+          AND valid_until > now()`,
+      [tenantId, createInput.email, createInput.role],
+    );
+    if (pending.rows.length > 0) {
+      throw new ConflictException(
+        'Já existe um convite pendente para este e-mail e papel.',
+      );
+    }
+
+    const userResult = await executor.query<UserRow>(
+      `-- invite:user-by-email
+       SELECT id, full_name, status
+         FROM moravoz_core.users
+        WHERE email = $1`,
+      [createInput.email],
+    );
+    let user = userResult.rows[0] ?? null;
+    if (user && (user.status === 'suspended' || user.status === 'archived')) {
+      throw new ConflictException('Não é possível convidar este e-mail.');
+    }
+    if (!user) {
+      const inserted = await executor.query<UserRow>(
+        `-- invite:insert-user
+         INSERT INTO moravoz_core.users (full_name, email, status)
+         VALUES ($1, $2, 'invited')
+         RETURNING id, full_name, status`,
+        [createInput.fullName, createInput.email],
+      );
+      user = inserted.rows[0] ?? null;
+      if (!user) {
+        throw new NotFoundException('Não foi possível criar o utilizador.');
+      }
+    }
+
+    const membershipResult = await executor.query<MembershipRow>(
+      `-- invite:membership-by-user-role-unit
+       SELECT id, status
+         FROM moravoz_core.organization_memberships
+        WHERE tenant_id = $1
+          AND user_id = $2
+          AND role = $3
+          AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))`,
+      [tenantId, user.id, createInput.role, createInput.unitId],
+    );
+    const membership = membershipResult.rows[0] ?? null;
+    if (membership && membership.status === 'active') {
+      throw new ConflictException(
+        'Esta pessoa já tem acesso a este condomínio com este papel.',
+      );
+    }
+    if (membership && membership.status !== 'invited') {
+      // Vínculo suspenso/revogado: o novo convite volta a deixá-lo
+      // pendente — a aceitação é que o reativa.
+      await executor.query(
+        `-- invite:update-membership-invited
+         UPDATE moravoz_core.organization_memberships
+            SET status = 'invited'
+          WHERE id = $1`,
+        [membership.id],
+      );
+    }
+    if (!membership) {
+      await executor.query(
+        `-- invite:insert-membership
+         INSERT INTO moravoz_core.organization_memberships
+           (tenant_id, user_id, unit_id, role, status)
+         VALUES ($1, $2, $3, $4, 'invited')`,
+        [tenantId, user.id, createInput.unitId, createInput.role],
+      );
+    }
+
+    const token = randomBytes(32).toString('base64url');
+    const validUntil = new Date(Date.now() + INVITATION_VALIDITY_MS);
+    let insertedInvitation: QueryResult<InvitationRow>;
+    try {
+      insertedInvitation = await executor.query<InvitationRow>(
+        `-- invite:insert-invitation
+         INSERT INTO moravoz_core.user_invitations
+           (tenant_id, unit_id, user_id, email, full_name, role,
+            invited_by, token_hash, valid_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, tenant_id, unit_id, user_id, email, full_name,
+           role, status, valid_until, created_at, accepted_at`,
+        [
+          tenantId,
+          createInput.unitId,
+          user.id,
+          createInput.email,
+          createInput.fullName,
+          createInput.role,
+          invitedBy,
+          hashInvitationToken(token),
+          validUntil.toISOString(),
+        ],
+      );
+    } catch (error) {
+      // Colisão do hash ou do convite pendente (constraint única) —
+      // quem convida tenta de novo.
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code?: unknown }).code === '23505'
+      ) {
+        throw new ConflictException(
+          'Não foi possível gerar o convite. Tente novamente.',
+        );
+      }
+      throw error;
+    }
+    const row = insertedInvitation.rows[0];
+    if (!row) {
+      throw new NotFoundException('Não foi possível criar o convite.');
+    }
+    return {
+      view: mapInvitationRow({
+        ...row,
+        organization_name: org.name,
+        unit_code: unit ? unit.code : null,
+      }),
+      token,
+      organizationName: org.name,
+    };
+  }
+
+  private async listInvitations(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<readonly InvitationView[]> {
+    const result = await executor.query<InvitationRow>(
+      `-- invite:list
+       SELECT i.id AS id,
+              i.tenant_id AS tenant_id,
+              o.name AS organization_name,
+              i.unit_id AS unit_id,
+              u.code AS unit_code,
+              i.user_id AS user_id,
+              i.email AS email,
+              i.full_name AS full_name,
+              i.role AS role,
+              i.status AS status,
+              i.valid_until AS valid_until,
+              i.created_at AS created_at,
+              i.accepted_at AS accepted_at
+         FROM moravoz_core.user_invitations i
+         JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+         LEFT JOIN moravoz_core.units u
+           ON u.tenant_id = i.tenant_id AND u.id = i.unit_id
+        WHERE i.tenant_id = $1
+        ORDER BY i.created_at DESC, i.id DESC`,
+      [tenantId],
+    );
+    return result.rows.map(mapInvitationRow);
+  }
+
+  /**
+   * Revogação lógica (`pending` -> `revoked`), IDEMPOTENTE: revogar
+   * um convite já revogado/aceite/expirado responde 200
+   * `{revoked: true}` outra vez. Convite inexistente (ou de outro
+   * condomínio) responde 404.
+   */
+  private async revokeInvitationTx(
+    executor: QueryExecutor,
+    tenantId: string,
+    invitationId: string,
+  ): Promise<void> {
+    if (!STANDARD_UUID_REGEX.test(invitationId)) {
+      throw new NotFoundException('Convite não encontrado.');
+    }
+    const found = await executor.query(
+      `-- invite:invitation-by-id
+       SELECT id, status
+         FROM moravoz_core.user_invitations
+        WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, invitationId],
+    );
+    if (!found.rows[0]) {
+      throw new NotFoundException('Convite não encontrado.');
+    }
+    await executor.query(
+      `-- invite:revoke-invitation
+       UPDATE moravoz_core.user_invitations
+          SET status = 'revoked'
+        WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`,
+      [tenantId, invitationId],
+    );
+  }
+}
+
+function requireOrganizationId(organizationId: string): string {
+  if (!STANDARD_UUID_REGEX.test(organizationId)) {
+    throw new BadRequestException('Identificador de empresa inválido.');
+  }
+  return organizationId.toLowerCase();
+}

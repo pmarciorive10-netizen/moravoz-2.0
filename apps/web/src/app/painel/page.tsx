@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ApiError, getSession, listPendingVisits, logoutFromServer, onAccessTokenRefreshed, openGate, type GateOpenResult, type PendingVisit, type SessionView } from '@/lib/api';
+import { ApiError, createMobileInvitation, getSession, invitationStatusLabel, listMobileInvitations, listPendingVisits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 
@@ -49,6 +49,19 @@ export default function PainelPage() {
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
 
+  // Convites de moradores (síndico / org_admin). O link do convite só
+  // existe em claro na criação — fica em memória nesta sessão e
+  // mostra-se uma vez quando o email não foi enviado.
+  const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
+  const [invitationsError, setInvitationsError] = useState<string | null>(null);
+  const [invName, setInvName] = useState('');
+  const [invEmail, setInvEmail] = useState('');
+  const [invRole, setInvRole] = useState<InvitationRole>('resident');
+  const [savingInvitation, setSavingInvitation] = useState(false);
+  const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
+  const [invitationNotice, setInvitationNotice] = useState<string | null>(null);
+  const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
+
   useEffect(() => {
     const token = readToken();
     if (!token) {
@@ -83,6 +96,22 @@ export default function PainelPage() {
             return;
           }
           setVisitsError('Não foi possível carregar as visitas pendentes.');
+        }
+        // Os convites só existem para quem pode convidar (síndico /
+        // org_admin); se o backend ainda não tiver a rota, o resto do
+        // painel continua a funcionar.
+        if (view.role === 'syndic' || view.role === 'org_admin') {
+          try {
+            setInvitations(await listMobileInvitations(token));
+            setInvitationsError(null);
+          } catch (invitationError: unknown) {
+            if (invitationError instanceof ApiError && invitationError.status === 401) {
+              clearSession();
+              router.replace('/login');
+              return;
+            }
+            setInvitationsError('Não foi possível carregar os convites de moradores.');
+          }
         }
       })
       .catch((err: unknown) => {
@@ -147,6 +176,99 @@ export default function PainelPage() {
       : null;
 
   const canOpenGate = session !== null && GATE_ALLOWED_ROLES.includes(session.role);
+  const canInvite =
+    session !== null && (session.role === 'syndic' || session.role === 'org_admin');
+
+  async function onCreateInvitation(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    setInvitationsError(null);
+    setInvitationNotice(null);
+    setRevealedInvitation(null);
+    setSavingInvitation(true);
+    try {
+      const created = await createMobileInvitation(token, {
+        email: invEmail.trim(),
+        fullName: invName.trim(),
+        role: invRole,
+      });
+      setInvitations((current) => [created, ...current]);
+      setInvName('');
+      setInvEmail('');
+      if (created.emailSent) {
+        setInvitationNotice(`Convite enviado por email para ${created.email}.`);
+      } else {
+        // Sem serviço de email configurado, o link é a única via: mostra-se
+        // uma vez, nesta sessão, para partilhar manualmente.
+        setRevealedInvitation(created);
+        setInvitationNotice('Convite criado. O email não foi enviado — partilhe o link abaixo.');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSession();
+        router.replace('/login');
+        return;
+      }
+      if (err instanceof ApiError && err.status === 403) {
+        setInvitationsError('O seu papel não permite convidar moradores.');
+      } else {
+        setInvitationsError('Não foi possível criar o convite.');
+      }
+    } finally {
+      setSavingInvitation(false);
+    }
+  }
+
+  async function onRevokeInvitation(invitation: InvitationView) {
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Revogar o convite de "${invitation.fullName}" (${invitation.email})? O link deixa de funcionar.`,
+      )
+    ) {
+      return;
+    }
+    setInvitationsError(null);
+    setInvitationBusyId(invitation.id);
+    try {
+      await revokeMobileInvitation(token, invitation.id);
+      setInvitations((current) =>
+        current.map((item) =>
+          item.id === invitation.id ? { ...item, status: 'revoked' } : item,
+        ),
+      );
+      setInvitationNotice(`Convite de "${invitation.fullName}" revogado.`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSession();
+        router.replace('/login');
+        return;
+      }
+      setInvitationsError('Não foi possível revogar o convite.');
+    } finally {
+      setInvitationBusyId(null);
+    }
+  }
+
+  async function copyInvitationLink() {
+    if (!revealedInvitation) return;
+    try {
+      await navigator.clipboard.writeText(revealedInvitation.inviteUrl);
+      setInvitationNotice('Link de convite copiado.');
+    } catch {
+      setInvitationsError(
+        'Não foi possível copiar automaticamente — selecione o texto e copie manualmente.',
+      );
+    }
+  }
 
   return (
     <div className="container">
@@ -260,6 +382,142 @@ export default function PainelPage() {
               página de convidados. O morador atende a chamada no
               aplicativo do celular.
             </p>
+
+            {canInvite ? (
+              <>
+                <h2>Moradores</h2>
+                <p>
+                  Convide moradores para o condomínio. O convidado recebe
+                  o link de primeiro acesso e define a própria senha.
+                </p>
+                {invitationsError ? (
+                  <div className="alert alert-error" role="alert">
+                    {invitationsError}
+                  </div>
+                ) : null}
+                {invitationNotice ? (
+                  <div className="alert alert-info" role="status">
+                    {invitationNotice}
+                  </div>
+                ) : null}
+                {revealedInvitation ? (
+                  <div className="alert alert-info" role="status">
+                    <div>
+                      <b>
+                        Link de convite de “{revealedInvitation.fullName}”
+                      </b>
+                      <br />
+                      O email não foi enviado (serviço de email não
+                      configurado). Este link só aparece uma vez — partilhe-o
+                      agora.
+                    </div>
+                    <p style={{ overflowWrap: 'anywhere' }}>
+                      <code>{revealedInvitation.inviteUrl}</code>
+                    </p>
+                    <div className="actions-row">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void copyInvitationLink()}
+                      >
+                        Copiar link
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setRevealedInvitation(null)}
+                      >
+                        Esconder
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {invitations.length === 0 ? (
+                  <p>Ainda não há convites neste condomínio.</p>
+                ) : (
+                  <ul className="session-list">
+                    {invitations.map((invitation) => (
+                      <li key={invitation.id}>
+                        <span className="label">
+                          {invitation.fullName} · {roleLabel(invitation.role)}
+                        </span>
+                        <span className="value">
+                          {invitation.email} ·{' '}
+                          {invitationStatusLabel(invitation.status)} · válido
+                          até {formatDateTime(invitation.validUntil)}
+                          {invitation.status === 'pending' ? (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => void onRevokeInvitation(invitation)}
+                                disabled={invitationBusyId === invitation.id}
+                              >
+                                Revogar
+                              </button>
+                            </>
+                          ) : null}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <form onSubmit={onCreateInvitation}>
+                  <div className="field">
+                    <label htmlFor="inv-nome">Nome completo</label>
+                    <input
+                      id="inv-nome"
+                      type="text"
+                      placeholder="Ex.: Maria Silva"
+                      required
+                      value={invName}
+                      onChange={(event) => setInvName(event.target.value)}
+                      disabled={savingInvitation}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="inv-email">Email</label>
+                    <input
+                      id="inv-email"
+                      type="email"
+                      placeholder="Ex.: maria@email.com"
+                      required
+                      value={invEmail}
+                      onChange={(event) => setInvEmail(event.target.value)}
+                      disabled={savingInvitation}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="inv-papel">Papel</label>
+                    <select
+                      id="inv-papel"
+                      value={invRole}
+                      onChange={(event) =>
+                        setInvRole(event.target.value as InvitationRole)
+                      }
+                      disabled={savingInvitation}
+                    >
+                      <option value="resident">Morador</option>
+                      <option value="resident_owner">Morador proprietário</option>
+                      <option value="dependent">Dependente</option>
+                    </select>
+                  </div>
+                  <p className="subtitle">
+                    O convite ainda não permite escolher a unidade — não
+                    existe listagem de unidades no backend; o morador fica
+                    sem unidade atribuída.
+                  </p>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={savingInvitation}
+                  >
+                    {savingInvitation ? 'Convidando…' : 'Convidar morador'}
+                  </button>
+                </form>
+              </>
+            ) : null}
           </>
         ) : null}
       </div>

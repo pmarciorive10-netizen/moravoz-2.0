@@ -13,6 +13,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
+import { InvitationService } from '../invitations/invitation.service';
+import type {
+  InvitationCreatedView,
+  InvitationView,
+} from '../invitations/invitation.types';
 import { AdminService } from './admin.service';
 import type {
   AdminAuditLogEntry,
@@ -45,13 +50,24 @@ import type {
  * - `POST /admin/organizations/:id/devices` (201)
  * - `PATCH /admin/organizations/:id/devices/:deviceId`
  * - `DELETE /admin/organizations/:id/devices/:deviceId` — revoga
+ * - `POST /admin/organizations/:id/invitations` (201) — convida
+ *   morador/síndico/org_admin do condomínio (cria o utilizador
+ *   `invited` + o convite de 7 dias; devolve a URL de primeiro
+ *   acesso uma só vez, com `emailSent`)
+ * - `GET /admin/organizations/:id/invitations` — lista os convites
+ *   do condomínio (nunca devolve a URL nem o token)
+ * - `DELETE /admin/organizations/:id/invitations/:invitationId` —
+ *   revoga o convite (idempotente)
  * - `GET /admin/audit-log?category=add|edit|remove&limit=50`
  * - `GET /admin/summary`
  */
 @Controller('admin')
 @UseGuards(JwtAuthGuard)
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly invitationService: InvitationService,
+  ) {}
 
   @Get('organizations')
   async listOrganizations(
@@ -85,6 +101,46 @@ export class AdminController {
     return this.adminService.createSeasonalInvitation(
       requireToken(request),
       id,
+    );
+  }
+
+  @Post('organizations/:id/invitations')
+  @HttpCode(201)
+  async createInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<InvitationCreatedView> {
+    return this.invitationService.createInvitationForOwner(
+      requireToken(request),
+      id,
+      body,
+    );
+  }
+
+  @Get('organizations/:id/invitations')
+  async listInvitations(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<{ invitations: readonly InvitationView[] }> {
+    const invitations =
+      await this.invitationService.listInvitationsForOwner(
+        requireToken(request),
+        id,
+      );
+    return { invitations };
+  }
+
+  @Delete('organizations/:id/invitations/:invitationId')
+  async revokeInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('invitationId') invitationId: string,
+  ): Promise<{ revoked: true }> {
+    return this.invitationService.revokeInvitationForOwner(
+      requireToken(request),
+      id,
+      invitationId,
     );
   }
 

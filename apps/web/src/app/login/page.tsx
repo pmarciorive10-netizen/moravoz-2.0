@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
@@ -171,6 +172,9 @@ export default function LoginPage() {
             >
               {loading ? 'Entrando…' : 'Entrar'}
             </button>
+            <p className="subtitle" style={{ marginTop: 16 }}>
+              <Link href="/esqueci-senha">Esqueci a senha</Link>
+            </p>
           </form>
         )}
       </div>

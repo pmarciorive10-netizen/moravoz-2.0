@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { InvitationsModule } from '../invitations/invitations.module';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
 
@@ -13,7 +14,7 @@ import { AdminService } from './admin.service';
  * tenant importa este.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, InvitationsModule],
   controllers: [AdminController],
   providers: [AdminService],
   exports: [AdminService],
