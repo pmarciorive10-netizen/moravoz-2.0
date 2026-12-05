@@ -701,10 +701,10 @@ export function App() {
     );
   }
 
-  if (screen === 'login' || token === null) {
-    return <LoginScreen onLoggedIn={onLoggedIn} />;
-  }
-
+  // A chamada recebida passa à frente do login: a frio, a chamada
+  // chega pelo push antes de a sessão estar restaurada (token null)
+  // e o ramo do login escondia-a atrás da tela de login — tocar na
+  // notificação abria o login em vez da chamada.
   if (screen === 'incoming' && incomingCall) {
     return (
       <IncomingCallScreen
@@ -736,6 +736,10 @@ export function App() {
         onHangup={hangupCall}
       />
     );
+  }
+
+  if (screen === 'login' || token === null) {
+    return <LoginScreen onLoggedIn={onLoggedIn} />;
   }
 
   return (

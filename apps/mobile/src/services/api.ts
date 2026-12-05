@@ -186,16 +186,28 @@ export function onAccessTokenRefreshed(
 export async function refreshSession(
   refreshToken: string,
 ): Promise<RefreshSuccessBody> {
-  const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
-  const body = await readJsonSafe(res);
-  if (!res.ok) {
-    throw new ApiError(res.status, body, `Renovação da sessão falhou (HTTP ${res.status}).`);
+  // Timeout de 10 s: sem ele, um backend gratuito adormecido deixava
+  // o arranque bloqueado ~60 s à espera do refresh — e a janela de
+  // toque da chamada (60 s) expirava antes de a tela aparecer.
+  // O abort é um erro de rede (não 401): a sessão guardada fica
+  // como está e o chamador decide (ver refreshStoredSession).
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      signal: controller.signal,
+    });
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Renovação da sessão falhou (HTTP ${res.status}).`);
+    }
+    return body as RefreshSuccessBody;
+  } finally {
+    clearTimeout(timeout);
   }
-  return body as RefreshSuccessBody;
 }
 
 /**
