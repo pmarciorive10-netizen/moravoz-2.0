@@ -196,9 +196,16 @@ permissão veem a mensagem correspondente em vez do botão.
 
 ## Limitações conhecidas (versão de teste)
 
-1. **STUN público, sem TURN:** a mídia P2P usa só o STUN do Google.
-   Em redes móveis ou NATs restritivos a ligação pode não estabelecer
-   (vídeo preto). O próximo passo é um servidor TURN (ex.: coturn).
+1. **TURN como fallback (ainda sem relay ao vivo):** antes de criar
+   a ligação, o app (`GET /calls/turn-credentials`, JWT) e a página
+   de guest (`GET /guest/turn-credentials?token=…`, token do convite)
+   buscam credenciais TURN efémeras e passam os iceServers devolvidos
+   ao RTCPeerConnection (STUN primeiro, TURN a seguir). Se a busca
+   falhar, a ligação usa só o STUN do Google — a chamada nunca morre
+   por causa do TURN. O endpoint do backend existe; o relay ao vivo
+   ainda depende da TURN key da Cloudflare configurada no backend
+   (ver `docs/architecture/turn.md`) e de um teste com dois telefones
+   em redes restritivas.
 2. **Sem hardware de portão e sem broker MQTT:** `POST /gate/open`
    regista o comando com `device_offline`; nada abre fisicamente.
 3. **Sem APNs (iOS):** o push FCM está feito para Android; o iOS

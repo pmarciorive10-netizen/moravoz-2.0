@@ -7,6 +7,7 @@ import type {
   DatabaseSslMode,
   MqttConfig,
   NodeEnvironment,
+  TurnConfig,
 } from './app-config.interface';
 
 const VALID_NODE_ENVS: readonly NodeEnvironment[] = ['development', 'test', 'production'];
@@ -207,6 +208,72 @@ function parseAuthJwtConfig(env: NodeJS.ProcessEnv, issues: string[]): AuthJwtCo
     privateKeyPem,
     signingEnabled: privateKeyPem !== null,
     verificationEnabled: publicJwk !== null,
+  });
+}
+
+/**
+ * Valida a configuração TURN (Cloudflare Realtime) — opcional e fail-safe.
+ *
+ * - Sem `CLOUDFLARE_TURN_KEY_ID` nem `CLOUDFLARE_API_TOKEN`, o TURN
+ *   fica desativado e os endpoints de credenciais devolvem só o STUN —
+ *   o arranque nunca falha por falta de TURN.
+ * - Com um dos dois, o outro é obrigatório (vêm em par): a chave
+ *   (`uid`) sem o segredo, ou vice-versa, é erro de configuração.
+ * - `CLOUDFLARE_API_TOKEN` aqui é o **segredo da TURN key** mostrado
+ *   uma só vez na criação da chave (não é um API token geral da
+ *   Cloudflare) — ver `docs/architecture/turn.md`. Nenhum valor
+ *   sensível aparece nas mensagens de erro.
+ */
+function parseTurnConfig(
+  env: NodeJS.ProcessEnv,
+  issues: string[],
+): TurnConfig {
+  const keyId = env['CLOUDFLARE_TURN_KEY_ID']?.trim() || null;
+  const keySecret = env['CLOUDFLARE_API_TOKEN']?.trim() || null;
+  const credentialTtlSeconds = readPositiveInt(
+    env,
+    'TURN_CREDENTIAL_TTL_SECONDS',
+    3600,
+    60,
+    86400,
+    issues,
+  );
+  const requestTimeoutMs = readPositiveInt(
+    env,
+    'TURN_REQUEST_TIMEOUT_MS',
+    5000,
+    1000,
+    30000,
+    issues,
+  );
+  const apiBaseUrl =
+    env['TURN_API_BASE_URL']?.trim() || 'https://rtc.live.cloudflare.com';
+
+  if ((keyId === null) !== (keySecret === null)) {
+    issues.push(
+      'CLOUDFLARE_TURN_KEY_ID e CLOUDFLARE_API_TOKEN devem ser definidos em par',
+    );
+  }
+  if (keyId && !/^[A-Za-z0-9_-]{8,128}$/.test(keyId)) {
+    issues.push('CLOUDFLARE_TURN_KEY_ID tem um formato inválido');
+  }
+  let parsedApiBaseUrl: URL | null = null;
+  try {
+    parsedApiBaseUrl = new URL(apiBaseUrl);
+  } catch {
+    parsedApiBaseUrl = null;
+  }
+  if (!parsedApiBaseUrl || parsedApiBaseUrl.protocol !== 'https:') {
+    issues.push('TURN_API_BASE_URL deve ser uma URL https válida');
+  }
+
+  return Object.freeze({
+    keyId,
+    keySecret,
+    credentialTtlSeconds,
+    requestTimeoutMs,
+    apiBaseUrl,
+    enabled: keyId !== null && keySecret !== null,
   });
 }
 
@@ -423,6 +490,8 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
 
   const mqtt = parseMqttConfig(env, issues);
 
+  const turn = parseTurnConfig(env, issues);
+
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
   }
@@ -453,5 +522,6 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
       serviceAccountPath: firebaseServiceAccountPath,
     }),
     mqtt,
+    turn,
   });
 }

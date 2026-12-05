@@ -336,7 +336,7 @@ export function App() {
           if (event.type === 'offer') {
             const pc =
               currentPc ??
-              createPeerConnection(
+              (await createPeerConnection(
                 stream,
                 (remote) => setRemoteStream(remote),
                 (candidate) => {
@@ -346,7 +346,8 @@ export function App() {
                     data: candidate.toJSON(),
                   });
                 },
-              );
+                tokenRef.current,
+              ));
             pcRef.current = pc;
             const answer = await answerOffer(
               pc,

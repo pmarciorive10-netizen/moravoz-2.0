@@ -64,6 +64,33 @@ export interface FirebaseConfig {
   readonly serviceAccountPath: string | null;
 }
 
+/**
+ * Credenciais TURN efémeras (Cloudflare Realtime TURN) — Etapa TURN.
+ *
+ * - `keyId` é o `uid` da TURN key criada no dashboard Cloudflare
+ *   (Realtime > TURN Server) ou via API; `keySecret` é o `secret`
+ *   mostrado UMA só vez na criação (nunca vai para logs nem respostas).
+ * - Sem os dois, o TURN fica desativado (fail-safe) e os endpoints de
+ *   credenciais devolvem só o STUN — as chamadas continuam como antes.
+ * - As credenciais efémeras são geradas pela API da Cloudflare
+ *   (`POST /v1/turn/keys/{keyId}/credentials/generate-ice-servers`)
+ *   com o TTL pedido aqui; nunca são guardadas.
+ */
+export interface TurnConfig {
+  /** TURN key ID da Cloudflare (`uid`) ou `null` quando não configurado. */
+  readonly keyId: string | null;
+  /** Segredo da TURN key ou `null` quando não configurado. */
+  readonly keySecret: string | null;
+  /** TTL (s) pedido à Cloudflare para as credenciais efémeras. */
+  readonly credentialTtlSeconds: number;
+  /** Timeout (ms) da chamada à API da Cloudflare. */
+  readonly requestTimeoutMs: number;
+  /** Base URL da API de TURN da Cloudflare (para testes). */
+  readonly apiBaseUrl: string;
+  /** Atalho: há TURN configurado. */
+  readonly enabled: boolean;
+}
+
 export interface MqttConfig {
   /**
    * URL do broker MQTT (`mqtt://`, `mqtts://`, `ws://` ou `wss://`),
@@ -104,6 +131,7 @@ export interface AppConfig {
   readonly authJwt: AuthJwtConfig;
   readonly firebase: FirebaseConfig;
   readonly mqtt: MqttConfig;
+  readonly turn: TurnConfig;
 }
 
 export interface SafeAppConfigSummary {
@@ -130,4 +158,6 @@ export interface SafeAppConfigSummary {
   readonly firebaseConfigured: boolean;
   /** Há broker MQTT configurado (sem revelar URL nem credenciais). */
   readonly mqttConfigured: boolean;
+  /** Há TURN configurado (sem revelar chave nem segredo). */
+  readonly turnConfigured: boolean;
 }

@@ -251,3 +251,43 @@ export async function createVisitRequest(
   }
   return body as VisitRequestCreated;
 }
+
+// ---------------------------------------------------------------------------
+// Credenciais TURN (GET /guest/turn-credentials). Credenciais efémeras
+// (HMAC, com TTL) para a ligação WebRTC usar o relay quando o P2P
+// direto não passa. Endpoint público, preso ao token do convite —
+// sem ele, o backend não devolve credenciais. O primeiro iceServer é
+// sempre o STUN do Google; os TURN vêm a seguir quando configurados;
+// sem TURN configurado, a resposta traz só o STUN.
+// ---------------------------------------------------------------------------
+
+/** Um servidor ICE devolvido por GET /guest/turn-credentials. */
+export interface TurnIceServer {
+  readonly urls: string | readonly string[];
+  readonly username?: string;
+  readonly credential?: string;
+}
+
+/** Resposta de GET /guest/turn-credentials. */
+export interface TurnCredentialsResponse {
+  readonly iceServers: readonly TurnIceServer[];
+  readonly ttlSeconds: number;
+}
+
+/** GET /guest/turn-credentials?token=… Credenciais TURN efémeras + STUN. */
+export async function getGuestTurnCredentials(
+  invitationToken: string,
+): Promise<TurnCredentialsResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/turn-credentials?token=${encodeURIComponent(invitationToken)}`,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Credenciais TURN indisponíveis (HTTP ${res.status}).`,
+    );
+  }
+  return body as TurnCredentialsResponse;
+}

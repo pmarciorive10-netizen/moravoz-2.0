@@ -252,7 +252,7 @@ function GuestPageInner() {
     const socket = connectGuestCallSocket(call.guestSessionToken, call.callId);
     socketRef.current = socket;
     socket.on('call-answered', async (_event: CallAnsweredEvent) => {
-      const pc = createPeerConnection(
+      const pc = await createPeerConnection(
         stream,
         handleRemoteStream,
         (candidate) => {
@@ -262,6 +262,7 @@ function GuestPageInner() {
             data: candidate.toJSON(),
           });
         },
+        token,
       );
       pcRef.current = pc;
       try {

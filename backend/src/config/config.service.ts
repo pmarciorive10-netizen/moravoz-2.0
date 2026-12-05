@@ -8,6 +8,7 @@ import type {
   MqttConfig,
   NodeEnvironment,
   SafeAppConfigSummary,
+  TurnConfig,
 } from './app-config.interface';
 
 export const APP_CONFIG_TOKEN = Symbol('MORAVOZ_APP_CONFIG');
@@ -59,6 +60,10 @@ export class AppConfigService {
     return this.config.mqtt;
   }
 
+  get turn(): TurnConfig {
+    return this.config.turn;
+  }
+
   /**
    * Resumo técnico seguro para logs de inicialização, omitindo credenciais.
    */
@@ -88,6 +93,7 @@ export class AppConfigService {
         this.config.firebase.serviceAccountJson !== null ||
         this.config.firebase.serviceAccountPath !== null,
       mqttConfigured: this.config.mqtt.enabled,
+      turnConfigured: this.config.turn.enabled,
     };
   }
 }

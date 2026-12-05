@@ -22,6 +22,7 @@ import { HealthService } from './health/health.service';
 import { PushModule } from './push/push.module';
 import { RequestContextMiddleware } from './tenancy/request-context.middleware';
 import { TenancyModule } from './tenancy/tenancy.module';
+import { TurnModule } from './turn/turn.module';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     InvitationsModule,
     CrashReportModule,
     PushModule,
+    TurnModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -61,6 +63,7 @@ import { TenancyModule } from './tenancy/tenancy.module';
     InvitationsModule,
     CrashReportModule,
     PushModule,
+    TurnModule,
     HealthService,
   ],
 })
