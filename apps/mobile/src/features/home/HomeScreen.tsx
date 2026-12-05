@@ -40,7 +40,6 @@ import {
   MORAVOZ_GRADIENT_BUTTON_URI,
   MORAVOZ_LOGO_ICON_URI,
 } from '../../assets/brand-images';
-import { AccessCodesSection } from './AccessCodesSection';
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -53,10 +52,6 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const GATE_ALLOWED_ROLES = ['resident_owner', 'resident', 'syndic', 'doorman'];
-
-// Papéis que gerem códigos de acesso da casa de temporada
-// (resident_owner, org_admin, syndic): só esses veem a secção.
-const ACCESS_CODES_ALLOWED_ROLES = ['resident_owner', 'org_admin', 'syndic'];
 
 type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'mais';
 
@@ -290,9 +285,6 @@ export function HomeScreen({
   const canOpenGate =
     session !== null && GATE_ALLOWED_ROLES.includes(session.role);
 
-  const canManageAccessCodes =
-    session !== null && ACCESS_CODES_ALLOWED_ROLES.includes(session.role);
-
   // Estado do selo do Portão, sempre a partir da lista real de
   // módulos: online se algum estiver online, offline se há módulos
   // mas nenhum online, sem dispositivo se a lista está vazia.
@@ -451,10 +443,6 @@ export function HomeScreen({
                     </Text>
                   )}
                 </View>
-
-                {canManageAccessCodes ? (
-                  <AccessCodesSection token={token} unitId={session.unitId} />
-                ) : null}
 
                 <View style={styles.homeSectionHeader}>
                   <Text style={styles.homeSectionTitle}>
