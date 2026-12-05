@@ -1,12 +1,14 @@
-// Tela de login do morador (apps/mobile).
-//
-// Email + senha contra `POST /auth/login`. Quando o utilizador tem
-// vários vínculos e não escolheu o condomínio, o backend responde 409
-// com a lista de condomínios e a tela deixa escolher antes de repetir
-// o login com o `tenantId`. O token fica guardado no aparelho
-// (AsyncStorage) até expirar.
+// Tela de login do morador (apps/mobile) — restyle 2026-12-05:
+// fundo escuro da marca (#001020) com a logo completa no topo.
+// A lógica de login é exatamente a mesma: email + senha contra
+// `POST /auth/login`; quando o utilizador tem vários vínculos e não
+// escolheu o condomínio, o backend responde 409 com a lista de
+// condomínios e a tela deixa escolher antes de repetir o login com
+// o `tenantId`. O token fica guardado no aparelho (AsyncStorage)
+// até expirar.
 import { useState } from 'react';
 import {
+  Image,
   Pressable,
   ScrollView,
   Text,
@@ -21,6 +23,7 @@ import {
 } from '../../services/api';
 import { saveSession } from '../../services/auth-storage';
 import { styles } from '../../app/styles';
+import { MORAVOZ_LOGO_FULL_URI } from '../../assets/brand-images';
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -78,10 +81,17 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
-      <View style={styles.card}>
-        <Text style={styles.title}>MoraVoz</Text>
-        <Text style={styles.subtitle}>
+    <View style={styles.loginRoot}>
+      <ScrollView
+        contentContainerStyle={styles.loginContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Image
+          source={{ uri: MORAVOZ_LOGO_FULL_URI }}
+          style={styles.loginLogo}
+          resizeMode="contain"
+        />
+        <Text style={styles.loginSubtitle}>
           Entre com o email e a senha do seu condomínio.
         </Text>
         {error ? (
@@ -89,24 +99,26 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
             <Text style={styles.errorText}>{error}</Text>
           </View>
         ) : null}
-        <Text style={styles.label}>Email</Text>
+        <Text style={styles.loginLabel}>Email</Text>
         <TextInput
-          style={styles.input}
+          style={styles.loginInput}
           value={email}
           onChangeText={setEmail}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="email-address"
           placeholder="seu@email.com"
+          placeholderTextColor="#94A3B8"
           editable={!loading}
         />
-        <Text style={styles.label}>Senha</Text>
+        <Text style={styles.loginLabel}>Senha</Text>
         <TextInput
-          style={styles.input}
+          style={styles.loginInput}
           value={password}
           onChangeText={setPassword}
           secureTextEntry
           placeholder="Sua senha"
+          placeholderTextColor="#94A3B8"
           editable={!loading}
         />
         <Pressable
@@ -120,7 +132,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         </Pressable>
         {choices ? (
           <>
-            <Text style={styles.sectionTitle}>Escolha o condomínio</Text>
+            <Text style={styles.loginSectionTitle}>Escolha o condomínio</Text>
             {choices.map((choice) => (
               <Pressable
                 key={choice.tenantId}
@@ -135,7 +147,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
             ))}
           </>
         ) : null}
-      </View>
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }

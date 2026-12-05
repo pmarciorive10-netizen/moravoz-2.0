@@ -124,6 +124,7 @@ function defaultMemberships() {
 function createFakeJwtPool(keyPair, options = {}) {
   const {
     memberships = defaultMemberships(),
+    users = [{ id: USER_A, full_name: 'Ana Síndica' }],
     extensionInstalled = true,
     jwkDelivered = true,
     tamperSession = null,
@@ -241,6 +242,17 @@ function createFakeJwtPool(keyPair, options = {}) {
             )
             .map((m) => ({ role: m.role, unit_id: m.unit_id }));
           return { rows, rowCount: rows.length };
+        }
+
+        // Nome do utilizador da sessão (GET /auth/me): o RLS deixa ver
+        // o próprio utilizador com vínculo no tenant ativo.
+        if (text.includes('FROM moravoz_core.users')) {
+          const [userId] = params;
+          const user = users.find((u) => u.id === userId);
+          return {
+            rows: user ? [{ full_name: user.full_name }] : [],
+            rowCount: user ? 1 : 0,
+          };
         }
 
         if (text === 'DISCARD ALL') {
@@ -485,6 +497,7 @@ test('5. Transação autenticada: caminho feliz valida no banco e isola o tenant
     tenantId: TENANT_A,
     role: 'syndic',
     unitId: null,
+    fullName: 'Ana Síndica',
   });
 
   // auth.init + jwt_session_init + set_config foram executados nesta ordem
@@ -791,6 +804,7 @@ test('12. Caminho compatível com Neon: valida sessão sem pg_session_jwt', asyn
     tenantId: TENANT_A,
     role: 'syndic',
     unitId: null,
+    fullName: 'Ana Síndica',
   });
 });
 

@@ -1,9 +1,14 @@
 <!--
-  Ícone do aplicativo MoraVoz (teste): quadrado azul-marinho da marca
-  com barras de som em verde-água. Vetor (XML) em vez dos PNGs do
-  template, para que o projeto nativo seja todo texto (o push por
-  snapshot do GitHub só aceita UTF-8). Um ícone final pode substituir
-  este ficheiro e voltar a usar PNGs em mipmap-*.
+  Ícone do aplicativo MoraVoz (teste): "M" limpo da marca com
+  gradiente azul -> verde-água sobre azul-marinho #001020, e um
+  pequeno ponto aqua por baixo do meio do "M". Vetor (XML) em vez
+  dos PNGs do template, para que o projeto nativo seja todo texto
+  (o push por snapshot do GitHub só aceita UTF-8). O slogan NÃO vai
+  no ícone do launcher — ficaria ilegível nesse tamanho; o conjunto
+  completo (ícone + MoraVoz + slogan) vive dentro do app (login e
+  cabeçalho). Um ícone final pode substituir este ficheiro e voltar
+  a usar PNGs em mipmap-*. O <gradient> dentro de <path> é
+  suportado a partir da API 24 (minSdk do app).
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -11,21 +16,20 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#0A1E3F"
+        android:fillColor="#001020"
         android:pathData="M0,0h108v108H0z" />
     <path
-        android:fillColor="#14B8A6"
-        android:pathData="M28,44h7v20h-7z" />
+        android:pathData="M18,90 L18,30 Q18,18 30,18 L40,18 L54,48 L68,18 L78,18 Q90,18 90,30 L90,90 L76,90 L76,40 L54,74 L32,40 L32,90 Z">
+        <gradient
+            android:type="linear"
+            android:startX="18"
+            android:startY="18"
+            android:endX="90"
+            android:endY="90"
+            android:startColor="#0080F0"
+            android:endColor="#00F0D0" />
+    </path>
     <path
-        android:fillColor="#2DD4BF"
-        android:pathData="M41,36h7v36h-7z" />
-    <path
-        android:fillColor="#5EEAD4"
-        android:pathData="M54,28h7v52h-7z" />
-    <path
-        android:fillColor="#2DD4BF"
-        android:pathData="M67,36h7v36h-7z" />
-    <path
-        android:fillColor="#14B8A6"
-        android:pathData="M80,44h7v20h-7z" />
+        android:fillColor="#00F0D0"
+        android:pathData="M54,82 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
 </vector>

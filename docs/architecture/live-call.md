@@ -72,6 +72,13 @@ Visitante (navegador, apps/guest)                Morador (celular, apps/mobile)
 - **Endpoint:** `POST /gate/open`, autenticado (JWT), papéis
   `resident_owner`, `resident`, `syndic`, `doorman` (outros: 403).
   Corpo: `{ callSessionId?, gateDeviceId? }`.
+- **Endpoint:** `GET /gate/devices`, autenticado (JWT), só leitura —
+  qualquer membro autenticado do condomínio pode ver o estado dos
+  módulos (ver o estado não exige os papéis de abertura). Devolve
+  `[{id, name, deviceCode, status, online, lastSeenAt}]`, ordenados
+  pelo mais antigo; módulos revogados não aparecem. `online` usa a
+  MESMA regra do painel do dono: `status = 'active'` E `last_seen_at`
+  nos últimos 5 minutos.
 - **Regras:** com `callSessionId`, a chamada tem de existir no
   condomínio, estar `answered`/`ended` e ter sido atendida por quem
   pede (senão: 409); o dispositivo é o `default_gate_device_id` do

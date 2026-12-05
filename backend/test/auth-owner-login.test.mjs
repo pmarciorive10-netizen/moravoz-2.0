@@ -101,6 +101,7 @@ async function makeUsers() {
       id: OWNER_ID,
       email: OWNER_EMAIL,
       password_hash: hash,
+      full_name: 'Dono MoraVoz',
       status: 'active',
       is_global_admin: true,
       last_login_at: null,
@@ -110,6 +111,7 @@ async function makeUsers() {
       id: NO_LINK_ID,
       email: NO_LINK_EMAIL,
       password_hash: hashNoLink,
+      full_name: 'Sem Vínculo',
       status: 'active',
       is_global_admin: false,
       last_login_at: null,
@@ -119,6 +121,7 @@ async function makeUsers() {
       id: USER_A,
       email: EMAIL_A,
       password_hash: hashA,
+      full_name: 'Morador Teste',
       status: 'active',
       is_global_admin: false,
       last_login_at: null,
@@ -199,7 +202,13 @@ function createFakeGlobalAdminPool(users, store) {
             return { rows: [], rowCount: 0 };
           }
           return {
-            rows: [{ is_global_admin: user.is_global_admin, status: user.status }],
+            rows: [
+              {
+                is_global_admin: user.is_global_admin,
+                status: user.status,
+                full_name: user.full_name,
+              },
+            ],
             rowCount: 1,
           };
         }
@@ -622,6 +631,7 @@ test('6. GET /auth/me do dono: 200 com tenantId null; sem a marca ou suspenso é
     tenantId: null,
     role: 'global_admin',
     unitId: null,
+    fullName: 'Dono MoraVoz',
   });
 
   // Marca retirada depois do login: /auth/me passa a recusar.
@@ -803,5 +813,6 @@ test('11. HTTP (controller): login do dono devolve user.tenantId null e /auth/me
     tenantId: null,
     role: 'global_admin',
     unitId: null,
+    fullName: 'Dono MoraVoz',
   });
 });

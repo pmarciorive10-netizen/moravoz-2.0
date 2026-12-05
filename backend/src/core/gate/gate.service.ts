@@ -30,6 +30,10 @@ export function canOpenGate(role: MembershipRole): boolean {
   return (GATE_OPEN_ROLES as readonly string[]).includes(role);
 }
 
+function toIso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
 /** Resultado de `POST /gate/open` (o que a API devolve). */
 export interface GateOpenResult {
   readonly commandId: string;
@@ -54,6 +58,34 @@ interface GateDeviceRow {
   readonly pulse_duration_ms: number;
   readonly status: string;
 }
+
+/** Linha de `gate_devices` para `GET /gate/devices`. */
+interface GateDeviceListRow {
+  readonly id: string;
+  readonly name: string;
+  readonly device_code: string;
+  readonly status: string;
+  readonly last_seen_at: string | Date | null;
+}
+
+/**
+ * Módulo do portão com estado online (o que `GET /gate/devices`
+ * devolve). `online` usa a MESMA regra do painel do dono
+ * (`AdminService.mapGateDeviceRow`): `status = 'active'` E visto nos
+ * últimos 5 minutos. Sem hardware ligado, os módulos ficam offline —
+ * a API nunca inventa um módulo online.
+ */
+export interface GateDeviceView {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly status: string;
+  readonly online: boolean;
+  readonly lastSeenAt: string | null;
+}
+
+/** Janela de "visto recentemente" para um módulo contar como online. */
+const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 interface CallGateRow {
   readonly qr_call_point_id: string;
@@ -135,6 +167,48 @@ export class GateService {
           triggeredByMembershipId: membershipId,
           callSessionId: callSessionId ?? null,
           qrCallPointId: device.qrCallPointId,
+        });
+      },
+    );
+  }
+
+  /**
+   * Lista os módulos do portão do condomínio, só leitura, com o estado
+   * online de cada um (`GET /gate/devices`).
+   *
+   * Só exige sessão de tenant válida (qualquer membro autenticado pode
+   * VER o estado); abrir o portão continua a exigir os papéis de
+   * `openGate`. Módulos revogados (remoção suave) não aparecem — a
+   * mesma regra da listagem do painel do dono.
+   */
+  async listDevices(rawToken: string): Promise<GateDeviceView[]> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) => {
+        const result = await executor.query(
+          `-- gate:list-devices
+           SELECT id, name, device_code, status, last_seen_at
+             FROM moravoz_core.gate_devices
+            WHERE tenant_id = $1
+              AND status <> 'revoked'
+            ORDER BY created_at ASC`,
+          [session.tenantId],
+        );
+        return (result.rows as GateDeviceListRow[]).map((row) => {
+          const lastSeenAt =
+            row.last_seen_at === null ? null : toIso(row.last_seen_at);
+          const online =
+            row.status === 'active' &&
+            lastSeenAt !== null &&
+            Date.now() - new Date(lastSeenAt).getTime() < ONLINE_WINDOW_MS;
+          return {
+            id: row.id,
+            name: row.name,
+            deviceCode: row.device_code,
+            status: row.status,
+            online,
+            lastSeenAt,
+          };
         });
       },
     );

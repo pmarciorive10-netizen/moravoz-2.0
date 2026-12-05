@@ -347,4 +347,305 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
     textAlign: 'center',
   },
+  // -------------------------------------------------------------------------
+  // Tela inicial do morador (redesenho 2026-12-05): paleta da logo —
+  // fundo escuro #001020 no cabeçalho e na barra inferior, corpo
+  // claro #F8FAFC e cartões brancos. Sem ícones nem emoji: só texto.
+  // -------------------------------------------------------------------------
+  // Ecrã de carregamento do App (fundo escuro da marca).
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: '#001020',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  homeRoot: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  homeHeader: {
+    backgroundColor: '#001020',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  homeLogoIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 8,
+  },
+  homeBrandText: {
+    flex: 1,
+    marginLeft: 12,
+  },
+  homeBrandName: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  homeBrandNameAccent: {
+    color: '#00E5F0',
+  },
+  homeSlogan: {
+    fontSize: 12,
+    color: '#94A3B8',
+    marginTop: 1,
+  },
+  homeAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#00F0D0',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  homeAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  homeBody: {
+    flex: 1,
+  },
+  homeBodyContent: {
+    padding: 16,
+    paddingBottom: 24,
+  },
+  // Cartão de boas-vindas (azul-marinho).
+  homeWelcomeCard: {
+    backgroundColor: '#0A1E3F',
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 16,
+  },
+  homeWelcomeTitle: {
+    color: '#FFFFFF',
+    fontSize: 22,
+    fontWeight: '800',
+    marginBottom: 4,
+  },
+  homeWelcomeSubtitle: {
+    color: '#CBD5E1',
+    fontSize: 14,
+  },
+  homeStatusLine: {
+    fontSize: 13,
+    color: '#475569',
+    marginBottom: 16,
+  },
+  // Cartão Portão: título + selo de estado + botão em gradiente.
+  homeGateHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  homeGateTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.navy[900],
+  },
+  homeGateSubtitle: {
+    fontSize: 14,
+    color: colors.neutral[700],
+    marginBottom: 12,
+  },
+  homeBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  homeBadgeOnline: {
+    backgroundColor: '#DCFCE7',
+  },
+  homeBadgeOffline: {
+    backgroundColor: '#F1F5F9',
+  },
+  homeBadgeTextOnline: {
+    color: '#15803D',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  homeBadgeTextOffline: {
+    color: '#64748B',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  homeGateButton: {
+    borderRadius: 8,
+    overflow: 'hidden',
+    marginBottom: 12,
+  },
+  homeGateButtonImage: {
+    borderRadius: 8,
+  },
+  homeGateButtonPressable: {
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  homeGateButtonText: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  // Secção "Visitas Recentes" / Histórico.
+  homeSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    marginTop: 24,
+    marginBottom: 8,
+  },
+  homeSectionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.navy[900],
+  },
+  homeSeeAll: {
+    color: '#0080F0',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  homeVisitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.neutral[200],
+  },
+  homeVisitAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#E2E8F0',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  homeVisitAvatarText: {
+    color: '#0A1E3F',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  homeVisitInfo: {
+    flex: 1,
+  },
+  homeVisitName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.navy[900],
+  },
+  homeVisitDetail: {
+    fontSize: 13,
+    color: colors.neutral[700],
+    marginTop: 2,
+  },
+  homeVisitDate: {
+    fontSize: 13,
+    color: '#64748B',
+    textAlign: 'right',
+    marginLeft: 8,
+  },
+  // Cartão de perfil da aba Mais.
+  homeProfileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  homeProfileAvatar: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: '#00F0D0',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 16,
+  },
+  homeProfileAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '800',
+  },
+  homeProfileName: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: colors.navy[900],
+  },
+  homeProfileDetail: {
+    fontSize: 14,
+    color: colors.neutral[700],
+    marginTop: 2,
+  },
+  // Barra inferior: só rótulos de texto; ativa em ciano.
+  homeTabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#001020',
+    borderTopWidth: 1,
+    borderTopColor: '#0A1E3F',
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+  },
+  homeTabButton: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  homeTabLabel: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  homeTabLabelActive: {
+    color: '#00F0D0',
+  },
+  homeTabLabelInactive: {
+    color: '#94A3B8',
+  },
+  // -------------------------------------------------------------------------
+  // Login (restyle 2026-12-05): fundo escuro da marca + logo completa.
+  // -------------------------------------------------------------------------
+  loginRoot: {
+    flex: 1,
+    backgroundColor: '#001020',
+  },
+  loginContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  loginLogo: {
+    width: '100%',
+    aspectRatio: 2,
+    marginBottom: 8,
+  },
+  loginSubtitle: {
+    fontSize: 15,
+    color: '#CBD5E1',
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  loginLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#E2E8F0',
+    marginBottom: 6,
+  },
+  loginInput: {
+    borderWidth: 1,
+    borderColor: '#1E3A5F',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    fontSize: 16,
+    marginBottom: 16,
+    color: '#FFFFFF',
+    backgroundColor: '#0A1E3F',
+  },
+  loginSectionTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    marginTop: 24,
+    marginBottom: 8,
+  },
 });

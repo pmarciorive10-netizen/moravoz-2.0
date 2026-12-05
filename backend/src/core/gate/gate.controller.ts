@@ -1,6 +1,6 @@
-import { Body, Controller, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
-import { GateService, type GateOpenResult } from './gate.service';
+import { GateService, type GateDeviceView, type GateOpenResult } from './gate.service';
 
 /**
  * Abertura do portão.
@@ -15,10 +15,24 @@ import { GateService, type GateOpenResult } from './gate.service';
  * `device_offline` — o comando fica registado, mas nenhum portão abre.
  * A resposta diz isso com clareza. Sem token responde 401; papel sem
  * permissão responde 403.
+ *
+ * `GET /gate/devices` (autenticado, guard JWT): lista os módulos do
+ * portão do condomínio com o estado online de cada um — só leitura,
+ * qualquer membro autenticado pode ver.
  */
 @Controller('gate')
 export class GateController {
   constructor(private readonly gateService: GateService) {}
+
+  @Get('devices')
+  @UseGuards(JwtAuthGuard)
+  async listDevices(@Req() request: AuthenticatedRequest): Promise<GateDeviceView[]> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    return this.gateService.listDevices(rawToken);
+  }
 
   @Post('open')
   @UseGuards(JwtAuthGuard)

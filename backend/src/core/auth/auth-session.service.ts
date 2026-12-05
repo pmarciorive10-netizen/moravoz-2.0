@@ -38,9 +38,31 @@ export class AuthSessionService {
    * Usado por `GET /auth/me` como prova end-to-end da integração.
    */
   async validateSessionInDb(rawToken: string): Promise<AuthSessionView> {
-    return this.withAuthenticatedOperation(rawToken, async (_executor, _context, session) =>
-      toAuthSessionView(session),
+    return this.withAuthenticatedOperation(
+      rawToken,
+      async (executor, _context, session) =>
+        toAuthSessionView(session, await this.loadFullName(executor, session.userId)),
     );
+  }
+
+  /**
+   * Nome completo do utilizador da sessão (`users.full_name`), ou
+   * `null` sem nome. A leitura é só para apresentação (`"Olá, <nome>!"`)
+   * — nunca decide acesso: uma linha em falta ou um nome vazio não
+   * invalida a sessão.
+   */
+  private async loadFullName(
+    executor: QueryExecutor,
+    userId: string,
+  ): Promise<string | null> {
+    const result = await executor.query<{ full_name?: unknown }>(
+      `SELECT full_name FROM moravoz_core.users WHERE id = $1`,
+      [userId],
+    );
+    const fullName = result.rows[0]?.full_name;
+    return typeof fullName === 'string' && fullName.trim().length > 0
+      ? fullName.trim()
+      : null;
   }
 
   /**
@@ -85,8 +107,9 @@ export class AuthSessionService {
               const result = await executor.query<{
                 is_global_admin?: unknown;
                 status?: unknown;
+                full_name?: unknown;
               }>(
-                `SELECT is_global_admin, status
+                `SELECT is_global_admin, status, full_name
                    FROM moravoz_core.users
                   WHERE id = $1`,
                 [session.userId],
@@ -95,13 +118,23 @@ export class AuthSessionService {
               if (!row || row.is_global_admin !== true || row.status !== 'active') {
                 throw new InvalidAuthTokenError();
               }
-              return toAuthSessionView(session);
+              return toAuthSessionView(
+                session,
+                typeof row.full_name === 'string' && row.full_name.trim().length > 0
+                  ? row.full_name.trim()
+                  : null,
+              );
             }),
           ),
       );
     }
-    return this.withNeonValidatedSession(rawToken, async (_executor, tenantSession) =>
-      toAuthSessionView(tenantSession),
+    return this.withNeonValidatedSession(
+      rawToken,
+      async (executor, tenantSession) =>
+        toAuthSessionView(
+          tenantSession,
+          await this.loadFullName(executor, tenantSession.userId),
+        ),
     );
   }
 

@@ -113,16 +113,20 @@ export interface AuthSessionView {
   readonly tenantId: TenantId | null;
   readonly role: AuthRole;
   readonly unitId: string | null;
+  /** Nome completo (`moravoz_core.users.full_name`); `null` sem nome. */
+  readonly fullName: string | null;
 }
 
 export function toAuthSessionView(
   session: AnyVerifiedAuthSession,
+  fullName: string | null,
 ): AuthSessionView {
   return {
     userId: session.userId,
     tenantId: session.tenantId,
     role: session.role,
     unitId: session.unitId,
+    fullName,
   };
 }
 

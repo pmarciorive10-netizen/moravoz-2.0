@@ -207,7 +207,12 @@ secção documenta o caminho que faltava. Migration `0009`
   `tenant_id`/`unit_id`, ou morador sem `tenant_id` — tanto na emissão
   como na verificação. Um token nunca pode ser as duas coisas.
 - `GET /auth/me` devolve
-  `{userId, tenantId: null, role: 'global_admin', unitId: null}`.
+  `{userId, tenantId: null, role: 'global_admin', unitId: null, fullName}`.
+- `fullName` (`moravoz_core.users.full_name`, `null` sem nome) é lido
+  do utilizador da sessão em todos os caminhos de `/auth/me` — tenant
+  (auto-hospedado e Neon) e dono — só para apresentação no cliente
+  (`"Olá, <nome>!"`); nunca decide acesso e não altera nenhuma lógica
+  de token, login ou refresh.
 
 ### Login, refresh e logout do dono
 

@@ -694,8 +694,8 @@ export function App() {
 
   if (screen === 'loading') {
     return (
-      <View style={[styles.container, { justifyContent: 'center' }]}>
-        <ActivityIndicator size="large" />
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#00F0D0" />
       </View>
     );
   }

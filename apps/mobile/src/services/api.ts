@@ -76,6 +76,8 @@ export interface SessionView {
   readonly tenantId: string;
   readonly role: MembershipRole;
   readonly unitId: string | null;
+  /** Nome completo do utilizador (acrescentado ao contrato). */
+  readonly fullName: string | null;
 }
 
 export interface PendingVisit {
@@ -427,6 +429,46 @@ export async function declineCall(
       );
     }
     return body as { declined: boolean };
+  });
+}
+
+export interface GateDeviceView {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly status: string;
+  readonly online: boolean;
+  readonly lastSeenAt: string | null;
+}
+
+/**
+ * GET /gate/devices. Lista os módulos de portão do condomínio.
+ * Com 404 (endpoint ainda não publicado), devolve lista vazia —
+ * nunca rebenta. Aceita `{ devices: [...] }` (convenção do
+ * backend) ou um array direto.
+ */
+export async function listGateDevices(
+  token: string,
+): Promise<readonly GateDeviceView[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(`${API_BASE_URL}/gate/devices`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
+    if (res.status === 404) {
+      return [];
+    }
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Dispositivos do portão indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    if (Array.isArray(body)) {
+      return body as readonly GateDeviceView[];
+    }
+    return (body as { devices?: readonly GateDeviceView[] }).devices ?? [];
   });
 }
 
