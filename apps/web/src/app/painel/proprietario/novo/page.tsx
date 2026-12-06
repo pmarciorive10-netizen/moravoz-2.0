@@ -2,6 +2,7 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
+import AddressPicker from '@/components/owner/address-picker';
 import {
   ORGANIZATION_TYPE_LABELS,
   createOrganization,
@@ -30,6 +31,11 @@ const TYPES: readonly OrganizationType[] = [
  * Sem `tipo` (ex.: o botão "+ Cadastrar imóvel" do topo), o seletor
  * aparece como antes. Um `tipo` inválido ignora-se e mostra-se o
  * seletor.
+ *
+ * O endereço pode ser escolhido no mapa (Google Maps): o seletor
+ * vive em `components/owner/address-picker.tsx` e só carrega a API
+ * do Google quando `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` está
+ * configurada; sem a chave, o campo é só texto, como antes.
  */
 function NovoImovelForm() {
   const router = useRouter();
@@ -236,17 +242,15 @@ function NovoImovelForm() {
             />
           </div>
 
-          <div className="owner-field full">
-            <label htmlFor="novo-endereco">Endereço</label>
-            <input
-              id="novo-endereco"
-              type="text"
-              placeholder="Rua, número, bairro, cidade, UF"
-              value={address}
-              onChange={(event) => setAddress(event.target.value)}
-              disabled={loading}
-            />
-          </div>
+          <AddressPicker
+            address={address}
+            latitude={latitude}
+            longitude={longitude}
+            disabled={loading}
+            onAddressChange={setAddress}
+            onLatitudeChange={setLatitude}
+            onLongitudeChange={setLongitude}
+          />
 
           <div className="owner-field">
             <label htmlFor="novo-lat">Latitude <small>(GPS)</small></label>

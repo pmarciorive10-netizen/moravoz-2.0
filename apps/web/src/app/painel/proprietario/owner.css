@@ -958,6 +958,38 @@ button.owner-stat:hover {
   background: var(--owner-bg-2);
 }
 
+/* ---------- Seletor de endereço no mapa (cadastro de imóvel) ---------- */
+.owner-map-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.owner-map-wrap input[type='text'] {
+  background: var(--owner-bg-2);
+  border: 1px solid var(--owner-line);
+  border-radius: 10px;
+  padding: 11px 13px;
+  min-height: 46px;
+  outline: 0;
+  color: var(--owner-ink);
+  width: 100%;
+}
+
+.owner-map-wrap input[type='text']:focus {
+  border-color: var(--owner-blue);
+  box-shadow: 0 0 0 3px rgba(47, 123, 255, 0.22);
+}
+
+.owner-map {
+  width: 100%;
+  height: 300px;
+  border: 1px solid var(--owner-line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--owner-bg-2);
+}
+
 .owner-form-actions {
   display: flex;
   gap: 10px;
