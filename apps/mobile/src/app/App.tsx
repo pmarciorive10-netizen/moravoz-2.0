@@ -27,7 +27,7 @@
 // ===========================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, AppState, View } from 'react-native';
 import type { Socket } from 'socket.io-client';
 import {
   RTCIceCandidate,
@@ -74,6 +74,7 @@ import {
   registerCurrentPushToken,
   subscribeToPushCalls,
   unregisterCurrentPushToken,
+  type PushCallDelivery,
 } from '../services/push-notifications';
 import {
   flushPendingCrashReport,
@@ -161,6 +162,11 @@ export function App() {
   // chamada recebida aparecer, o app atende sozinho (auto-accept).
   // Guarda o callId; é limpo antes de atender, para correr uma só vez.
   const pendingAutoAcceptRef = useRef<string | null>(null);
+  // Chamadas que lançaram o app a partir da notificação e já foram
+  // entregues: o `getInitialNotification` do Notifee pode devolver a
+  // mesma notificação em leituras repetidas (o App relê-a ao voltar
+  // ao primeiro plano), por isso cada callId só é tratado uma vez.
+  const handledInitialCallIdsRef = useRef<Set<string>>(new Set());
   // O socket foi desligado pelo servidor e já se tentou renovar a
   // sessão para ligar de novo (uma só tentativa por desligamento:
   // sem isto, um token recusado entraria em ciclo de renovação).
@@ -267,6 +273,32 @@ export function App() {
       pendingPushCallRef.current = event;
     }
   }, []);
+
+  /**
+   * Entrega no App de uma chamada que lançou o app a partir da
+   * notificação (`getInitialPushCall`): mostra a tela de chamada
+   * recebida e, quando o lançamento veio do botão "Atender", marca
+   * o auto-accept. Cada chamada só é tratada uma vez (o Notifee
+   * pode devolver a mesma notificação inicial em leituras
+   * repetidas) e uma chamada já ativa nunca é reposta.
+   */
+  const handlePushDelivery = useCallback(
+    (delivery: PushCallDelivery) => {
+      const callId = delivery.call.callId;
+      if (
+        handledInitialCallIdsRef.current.has(callId) ||
+        activeCallRef.current?.callId === callId
+      ) {
+        return;
+      }
+      handledInitialCallIdsRef.current.add(callId);
+      if (delivery.autoAccept) {
+        pendingAutoAcceptRef.current = callId;
+      }
+      showIncomingCall(delivery.call);
+    },
+    [showIncomingCall],
+  );
 
   const connectCallSocket = useCallback(
     (jwt: string) => {
@@ -424,16 +456,34 @@ export function App() {
       showIncomingCall(delivery.call);
     });
     void getInitialPushCall().then((delivery) => {
-      if (!delivery) {
-        return;
+      if (delivery) {
+        handlePushDelivery(delivery);
       }
-      if (delivery.autoAccept) {
-        pendingAutoAcceptRef.current = delivery.call.callId;
-      }
-      showIncomingCall(delivery.call);
     });
     return unsubscribe;
-  }, [showIncomingCall]);
+  }, [showIncomingCall, handlePushDelivery]);
+
+  // O app voltou ao primeiro plano depois de o morador tocar em
+  // "Atender" na notificação com o app em segundo plano: nesse
+  // estado, o evento ACTION_PRESS vai para o handler em segundo
+  // plano do Notifee (que ignora o "Atender") e o App nunca o vê
+  // pelo `onForegroundEvent` — mas o toque fica como notificação
+  // inicial. Relê-la aqui para o auto-accept não se perder. Sem
+  // isto, o app abria na tela da chamada (o socket já a tinha
+  // entregue) e o morador tinha de tocar em Atender outra vez.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') {
+        return;
+      }
+      void getInitialPushCall().then((delivery) => {
+        if (delivery) {
+          handlePushDelivery(delivery);
+        }
+      });
+    });
+    return () => subscription.remove();
+  }, [handlePushDelivery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -554,20 +604,26 @@ export function App() {
     // reler a chamada inicial para a mostrar com o socket ligado.
     void registerCurrentPushToken(jwt);
     void getInitialPushCall().then((delivery) => {
-      if (!delivery) {
-        return;
+      if (delivery) {
+        handlePushDelivery(delivery);
       }
-      if (delivery.autoAccept) {
-        pendingAutoAcceptRef.current = delivery.call.callId;
-      }
-      showIncomingCall(delivery.call);
     });
   }
 
   async function acceptCall() {
     const call = incomingCall;
+    if (!call) {
+      return;
+    }
     const socket = socketRef.current;
-    if (!call || !socket) {
+    // Sem socket ainda (arranque a frio, antes de a sessão
+    // restaurar): pôr o atendimento em fila em vez de o perder — o
+    // efeito de auto-accept dispara-o quando a sinalização ligar.
+    // Antes, isto saía em silêncio e o auto-accept morria aqui: o
+    // efeito já tinha limpo a ref e nada voltava a tentar.
+    if (!socket) {
+      pendingAutoAcceptRef.current = call.callId;
+      setAcceptQueued(true);
       return;
     }
     // Socket ainda a ligar (arranque a frio): pôr o atendimento em
