@@ -93,6 +93,56 @@ notificação nenhuma nem abria a tela da chamada.
    `callId`, `roomId`, `visitorName`, `unitCode`, `organizationName`,
    `targetUserId` (vazio = chamada para a unidade), `createdAt`.
 
+## Notificações guardadas (lista "Notificações" do app)
+
+> Estado: implementado em 2026-12-05 (backend; app em curso). O
+> push continua a ser o caminho que acorda o app fechado; a lista
+> guardada é o que o morador vê depois de o toque passar.
+
+O push FCM é efémero: se o morador não viu a notificação do
+sistema, a chamada recebida perdia-se. Por isso o backend regista
+**uma linha por morador que recebeu o toque** em
+`moravoz_core.mobile_notifications` (migration 0015) e o app lê-a
+em `GET /mobile/notifications`.
+
+- **Registo.** No mesmo fluxo do push
+  (`PushService.sendIncomingCall`, a seguir a `POST /guest/calls`),
+  antes de ler os tokens FCM: a chamada dirigida regista só o
+  morador-alvo; a chamada para a unidade regista cada membro ativo
+  da unidade. O registo **não depende de haver token FCM** — o
+  morador sem aparelho registado também vê a chamada na lista — e é
+  fail-safe como o push: uma falha aqui nunca impede o envio nem a
+  chamada. O índice único `(tenant_id, call_id, user_id)` impõe
+  uma linha por (chamada, morador): um segundo envio do push da
+  mesma chamada não duplica (`ON CONFLICT DO NOTHING`).
+- **Resultado derivado em leitura.** O `outcome` não é guardado:
+  deriva-se do `status` de `call_sessions` no JOIN da lista
+  (`ringing` -> `ringing`, `answered`/`ended` -> `answered`,
+  `missed` -> `missed`, `canceled` -> `canceled`). Assim uma
+  chamada ainda a tocar aparece como `ringing` e passa ao resultado
+  final quando resolve, sem escrita dupla. A notificação morre com
+  a chamada (FK `ON DELETE CASCADE`).
+- **Endpoints (autenticados, guard JWT):**
+  - `GET /mobile/notifications?limit=` (por omissão 50, máx. 100;
+    outro valor é 400) devolve
+    `{notifications: [{id, callId, visitorName, unitCode, organizationName, outcome, deliveredAt, readAt}], unreadCount}` —
+    mais recentes primeiro.
+  - `POST /mobile/notifications/:id/read` devolve `{read: true}`;
+    idempotente (marcar duas vezes devolve sempre `{read: true}`);
+    404 quando a notificação não existe no condomínio do morador
+    ou não é dele.
+  - `POST /mobile/notifications/read-all` devolve `{read: <count>}`
+    com quantas estavam por ler.
+- **Privacidade.** Um morador vê SÓ as suas notificações
+  (`user_id` = utilizador da sessão validada no banco): as de
+  outros moradores nunca aparecem, mesmo no mesmo condomínio e
+  unidade. O token do dono (sessão sem tenant) é rejeitado, como no
+  histórico de chamadas. O RLS da tabela (`can_access_tenant`) é a
+  cerca do condomínio; o filtro por utilizador é a cerca do
+  morador. Privilégios mínimos: `moravoz_app` só lê e marca como
+  lida (SELECT, UPDATE); `moravoz_global_admin` só insere (INSERT);
+  ninguém apaga notificações avulsas.
+
 ## Ficheiros
 
 - Mobile: `apps/mobile/android/app/google-services.json` (projeto
@@ -125,15 +175,35 @@ notificação nenhuma nem abria a tela da chamada.
   `POST /mobile/calls/:callId/decline`), `backend/src/config/`
   (env vars opcionais `FIREBASE_SERVICE_ACCOUNT_JSON` /
   `FIREBASE_SERVICE_ACCOUNT_PATH`).
+- Notificações guardadas: `backend/src/core/notifications/`
+  (`notifications.module.ts`, `notifications.controller.ts`,
+  `notifications.service.ts` — os três endpoints acima, registado
+  em `backend/src/core/core.module.ts`), o registo em
+  `PushService.sendIncomingCall`/`recordIncomingCall`
+  (`backend/src/core/push/push.service.ts`).
 - Base de dados: `infrastructure/postgres/migrations/0007_push_tokens.sql`
   (tabela `moravoz_core.push_tokens`: `tenant_id`, `user_id`, `token`
   único, `platform`, RLS por `can_access_tenant`; o serviço vincula
   sempre `user_id` ao utilizador da sessão). Script de aplicação na
   branch de testes: `~/workspace/moravoz-auth-test/apply-migration-0007.mjs`
   (**aplicada em 2026-12-04**).
+- Base de dados (notificações guardadas):
+  `infrastructure/postgres/migrations/0015_mobile_notifications.sql`
+  (tabela `moravoz_core.mobile_notifications`: `tenant_id`,
+  `user_id`, `call_id` com FK composta para `call_sessions`
+  `ON DELETE CASCADE`, `visitor_name`, `unit_code`,
+  `organization_name`, `delivered_at`, `read_at`; índice único por
+  (chamada, morador); RLS por `can_access_tenant`; `moravoz_app`
+  com SELECT + UPDATE, `moravoz_global_admin` só com INSERT).
+  Scripts de aplicação:
+  `~/workspace/moravoz-auth-test/apply-migration-0015.mjs` (testes)
+  e `~/workspace/moravoz-auth-test/apply-migration-0015-prod.mjs`
+  (produção) — **aplicada nas duas em 2026-12-05**.
 - Testes: `backend/test/push-notifications.test.mjs` (13 testes),
   `backend/test/mobile-call-decline.test.mjs` (5 testes: controlador
-  REST + método do gateway).
+  REST + método do gateway), `backend/test/notifications.test.mjs`
+  (16 testes: serviço + controlador das notificações guardadas e
+  registo no `PushService`).
 
 ## Segurança
 

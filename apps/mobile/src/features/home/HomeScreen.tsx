@@ -10,7 +10,7 @@
 // Os dados — sessão, visitas pendentes, histórico de chamadas,
 // módulos — carregam-se uma vez no HomeScreen. A chamada em si abre nas telas de toque e de
 // chamada; este ecrã não atende chamadas.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Image,
   ImageBackground,
@@ -24,11 +24,15 @@ import {
   getSession,
   listCallHistory,
   listGateDevices,
+  listNotifications,
   listPendingVisits,
+  markAllNotificationsRead,
+  markNotificationRead,
   openGate,
   type CallHistoryEntry,
   type GateDeviceView,
   type GateOpenResult,
+  type MobileNotification,
   type PendingVisit,
   type SessionView,
 } from '../../services/api';
@@ -153,6 +157,60 @@ const CALL_OUTCOME_LABELS: Record<CallHistoryEntry['outcome'], string> = {
   canceled: 'Cancelada',
 };
 
+const NOTIFICATION_OUTCOME_LABELS: Record<
+  MobileNotification['outcome'],
+  string
+> = {
+  ringing: 'A tocar',
+  answered: 'Atendida',
+  missed: 'Perdida',
+  canceled: 'Cancelada',
+};
+
+/**
+ * Linha de uma notificação guardada: visitante, unidade, desfecho e
+ * data/hora. Por ler, a linha tem fundo e ponto de destaque; lida,
+ * fica igual às outras linhas da lista.
+ */
+function NotificationRow({
+  notification,
+  onPress,
+}: {
+  readonly notification: MobileNotification;
+  readonly onPress: () => void;
+}) {
+  const unread = notification.readAt === null;
+  const detail =
+    `Unidade ${notification.unitCode} · ` +
+    NOTIFICATION_OUTCOME_LABELS[notification.outcome];
+  return (
+    <Pressable
+      style={[
+        styles.homeVisitRow,
+        unread ? styles.homeNotificationRowUnread : null,
+      ]}
+      onPress={onPress}
+      accessibilityLabel={`Notificação de ${notification.visitorName || 'Visitante'}`}
+    >
+      <View style={styles.homeVisitAvatar}>
+        <Text style={styles.homeVisitAvatarText}>
+          {initialOf(notification.visitorName)}
+        </Text>
+      </View>
+      <View style={styles.homeVisitInfo}>
+        <Text style={styles.homeVisitName}>
+          {notification.visitorName || 'Visitante'}
+        </Text>
+        <Text style={styles.homeVisitDetail}>{detail}</Text>
+      </View>
+      {unread ? <View style={styles.homeNotificationDot} /> : null}
+      <Text style={styles.homeVisitDate}>
+        {formatRelativeDateTime(notification.deliveredAt)}
+      </Text>
+    </Pressable>
+  );
+}
+
 function CallHistoryRow({ call }: { readonly call: CallHistoryEntry }) {
   const detail =
     `${unitLabel(call)} · ${CALL_OUTCOME_LABELS[call.outcome]}` +
@@ -222,6 +280,20 @@ export function HomeScreen({
     null,
   );
   const [callsError, setCallsError] = useState<string | null>(null);
+  // Notificações guardadas (GET /mobile/notifications): null
+  // enquanto não carregaram. O selo da aba precisa do nº de não
+  // lidas antes de a aba abrir, por isso carregam-se no arranque
+  // como o histórico; abrir a aba volta a carregar (ver
+  // refreshNotifications).
+  const [notifications, setNotifications] = useState<
+    readonly MobileNotification[] | null
+  >(null);
+  const [notificationsError, setNotificationsError] = useState<string | null>(
+    null,
+  );
+  const [unreadCount, setUnreadCount] = useState(0);
+  // Guarda contra dois recarregamentos da aba em simultâneo.
+  const notificationsRefreshingRef = useRef(false);
   // Módulos do portão: null enquanto não carregaram (o selo só se
   // mostra depois de saber a lista real — nunca inventado).
   const [devices, setDevices] = useState<readonly GateDeviceView[] | null>(
@@ -255,15 +327,20 @@ export function HomeScreen({
           return;
         }
         setSession(view);
-        // Visitas, histórico e módulos carregam em paralelo, uma só
-        // vez; cada um falha sem deitar o outro abaixo (401 em
-        // qualquer deles é sessão morta -> login).
-        const [visitsOutcome, devicesOutcome, callsOutcome] =
-          await Promise.allSettled([
-            listPendingVisits(token),
-            listGateDevices(token),
-            listCallHistory(token),
-          ]);
+        // Visitas, histórico, notificações e módulos carregam em
+        // paralelo, uma só vez; cada um falha sem deitar o outro
+        // abaixo (401 em qualquer deles é sessão morta -> login).
+        const [
+          visitsOutcome,
+          devicesOutcome,
+          callsOutcome,
+          notificationsOutcome,
+        ] = await Promise.allSettled([
+          listPendingVisits(token),
+          listGateDevices(token),
+          listCallHistory(token),
+          listNotifications(token),
+        ]);
         if (cancelled) {
           return;
         }
@@ -315,6 +392,24 @@ export function HomeScreen({
             'Não foi possível carregar o histórico de chamadas.',
           );
         }
+        if (notificationsOutcome.status === 'fulfilled') {
+          setNotifications(notificationsOutcome.value.notifications);
+          setUnreadCount(notificationsOutcome.value.unreadCount);
+          setNotificationsError(null);
+        } else {
+          const notificationsFailure: unknown = notificationsOutcome.reason;
+          if (
+            notificationsFailure instanceof ApiError &&
+            notificationsFailure.status === 401
+          ) {
+            await clearSession();
+            onLogout();
+            return;
+          }
+          setNotifications([]);
+          setUnreadCount(0);
+          setNotificationsError('Não foi possível carregar as notificações.');
+        }
       })
       .catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 401) {
@@ -354,6 +449,88 @@ export function HomeScreen({
       }
     } finally {
       setGateLoading(false);
+    }
+  }
+
+  /**
+   * Recarrega as notificações quando a aba fica ativa: lista e selo
+   * frescos (as chamadas que chegaram entretanto). Não corre
+   * enquanto o carregamento inicial ainda não chegou — esse já
+   * preenche a lista e o selo — nem duas vezes em simultâneo.
+   */
+  async function refreshNotifications() {
+    if (notifications === null || notificationsRefreshingRef.current) {
+      return;
+    }
+    notificationsRefreshingRef.current = true;
+    try {
+      const result = await listNotifications(token);
+      setNotifications(result.notifications);
+      setUnreadCount(result.unreadCount);
+      setNotificationsError(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await clearSession();
+        onLogout();
+        return;
+      }
+      setNotificationsError('Não foi possível carregar as notificações.');
+    } finally {
+      notificationsRefreshingRef.current = false;
+    }
+  }
+
+  /**
+   * Tocar numa notificação marca-a como lida (POST .../read) e
+   * atualiza a linha e o selo. Não abre a chamada: uma notificação
+   * 'ringing' na lista é um toque que já passou — quando a chamada
+   * está mesmo a tocar, o App mostra a tela de chamada recebida em
+   * vez das abas; e reabrir a chamada a partir daqui exigiria
+   * reconstruir o evento de sinalização (roomId, morador-alvo) que
+   * a notificação não traz, além de mexer na máquina de estados de
+   * chamada do App.tsx. Best-effort: se o pedido falhar, a linha
+   * fica por ler.
+   */
+  async function markNotificationAsRead(notification: MobileNotification) {
+    if (notification.readAt !== null) {
+      return;
+    }
+    try {
+      await markNotificationRead(token, notification.id);
+      setNotifications((current) =>
+        current === null
+          ? current
+          : current.map((item) =>
+              item.id === notification.id
+                ? { ...item, readAt: new Date().toISOString() }
+                : item,
+            ),
+      );
+      setUnreadCount((current) => Math.max(0, current - 1));
+    } catch {
+      // Fica por ler: o próximo carregamento volta a tentar.
+    }
+  }
+
+  /** Marca todas as notificações como lidas (POST .../read-all). */
+  async function markAllNotificationsAsRead() {
+    if (unreadCount === 0) {
+      return;
+    }
+    try {
+      await markAllNotificationsRead(token);
+      setNotifications((current) =>
+        current === null
+          ? current
+          : current.map((item) =>
+              item.readAt === null
+                ? { ...item, readAt: new Date().toISOString() }
+                : item,
+            ),
+      );
+      setUnreadCount(0);
+    } catch {
+      // O selo e as linhas ficam como estão.
     }
   }
 
@@ -623,11 +800,37 @@ export function HomeScreen({
 
         {activeTab === 'notificacoes' ? (
           <>
-            <Text style={styles.homeSectionTitle}>Notificações</Text>
-            <Text style={styles.bodyText}>Nenhuma notificação.</Text>
-            <Text style={styles.bodyText}>
-              O app ainda não guarda uma lista de notificações.
-            </Text>
+            <View style={styles.homeSectionHeader}>
+              <Text style={styles.homeSectionTitle}>Notificações</Text>
+              {unreadCount > 0 ? (
+                <Pressable
+                  onPress={() => void markAllNotificationsAsRead()}
+                >
+                  <Text style={styles.homeSeeAll}>
+                    Marcar todas como lidas
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {notificationsError ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{notificationsError}</Text>
+              </View>
+            ) : notifications === null ? (
+              <Text style={styles.bodyText}>
+                Carregando as notificações…
+              </Text>
+            ) : notifications.length === 0 ? (
+              <Text style={styles.bodyText}>Nenhuma notificação.</Text>
+            ) : (
+              notifications.map((notification) => (
+                <NotificationRow
+                  key={notification.id}
+                  notification={notification}
+                  onPress={() => void markNotificationAsRead(notification)}
+                />
+              ))
+            )}
           </>
         ) : null}
 
@@ -691,6 +894,9 @@ export function HomeScreen({
             style={styles.homeTabButton}
             onPress={() => {
               setGuestLinksOpen(false);
+              if (tab.id === 'notificacoes') {
+                void refreshNotifications();
+              }
               setActiveTab(tab.id);
             }}
           >
@@ -704,6 +910,13 @@ export function HomeScreen({
             >
               {tab.label}
             </Text>
+            {tab.id === 'notificacoes' && unreadCount > 0 ? (
+              <View style={styles.homeTabBadge}>
+                <Text style={styles.homeTabBadgeText}>
+                  {unreadCount > 99 ? '99+' : String(unreadCount)}
+                </Text>
+              </View>
+            ) : null}
           </Pressable>
         ))}
       </View>

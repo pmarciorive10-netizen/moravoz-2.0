@@ -557,6 +557,17 @@ export const styles = StyleSheet.create({
     textAlign: 'right',
     marginLeft: 8,
   },
+  // Linha de notificação por ler: fundo e ponto de destaque.
+  homeNotificationRowUnread: {
+    backgroundColor: '#EFF6FF',
+  },
+  homeNotificationDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#0080F0',
+    marginLeft: 8,
+  },
   // Cartão de perfil da aba Mais.
   homeProfileRow: {
     flexDirection: 'row',
@@ -598,6 +609,8 @@ export const styles = StyleSheet.create({
   },
   homeTabButton: {
     flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'center',
     alignItems: 'center',
     paddingVertical: 10,
   },
@@ -610,6 +623,23 @@ export const styles = StyleSheet.create({
   },
   homeTabLabelInactive: {
     color: '#94A3B8',
+  },
+  // Selo vermelho com o nº de notificações por ler na aba
+  // Notificações (modelo da interface do morador).
+  homeTabBadge: {
+    backgroundColor: '#DC2626',
+    borderRadius: 999,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 5,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 4,
+  },
+  homeTabBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
   },
   // -------------------------------------------------------------------------
   // Login (restyle 2026-12-05): fundo escuro da marca + logo completa.

@@ -17,6 +17,7 @@ import { GateModule } from './gate/gate.module';
 import { GuestLinkModule } from './guest-links/guest-link.module';
 import { GuestModule } from './guest/guest.module';
 import { InvitationsModule } from './invitations/invitations.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { HealthController } from './health/health.controller';
 import { HealthService } from './health/health.service';
 import { PushModule } from './push/push.module';
@@ -37,6 +38,7 @@ import { TurnModule } from './turn/turn.module';
     GateModule,
     GuestLinkModule,
     InvitationsModule,
+    NotificationsModule,
     CrashReportModule,
     PushModule,
     TurnModule,
@@ -61,6 +63,7 @@ import { TurnModule } from './turn/turn.module';
     GateModule,
     GuestLinkModule,
     InvitationsModule,
+    NotificationsModule,
     CrashReportModule,
     PushModule,
     TurnModule,

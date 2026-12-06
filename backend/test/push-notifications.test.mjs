@@ -267,6 +267,9 @@ test('PushService.sendIncomingCall: envia ao alvo e apaga o token inválido', as
       operation({
         query: async (text, params) => {
           seen.push({ text, params });
+          if (text.includes('INSERT INTO moravoz_core.mobile_notifications')) {
+            return { rowCount: 1 };
+          }
           if (text.includes('FROM moravoz_core.push_tokens p')) {
             return { rows: [{ token: TOKEN }, { token: 'token-morto-1234567890' }] };
           }

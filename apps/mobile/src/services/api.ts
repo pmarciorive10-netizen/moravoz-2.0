@@ -10,8 +10,9 @@
 // min, mas a sessão NÃO acaba — `refreshStoredSession()` troca o
 // refresh token guardado por um access token novo (e um refresh token
 // novo, por rotação). As chamadas autenticadas (`getSession`,
-// `listPendingVisits`, `listCallHistory`, `registerPushToken`,
-// `declineCall`, `openGate`)
+// `listPendingVisits`, `listCallHistory`, `listNotifications`,
+// `markNotificationRead`, `markAllNotificationsRead`,
+// `registerPushToken`, `declineCall`, `openGate`)
 // repetem o pedido original uma vez depois de um 401, com o token
 // renovado. O refresh corre em single-flight (uma só tentativa de
 // cada vez): dois refreshes concorrentes com o mesmo token fariam o
@@ -394,6 +395,123 @@ export async function listCallHistory(
       );
     }
     return (body as { calls: readonly CallHistoryEntry[] }).calls;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Notificações guardadas (GET /mobile/notifications). Uma entrada por
+// chamada dirigida ao morador — criada quando a chamada começa a
+// tocar, com o desfecho atualizado quando termina. A lista vem mais
+// recente primeiro (limite do servidor: 50 por omissão, máx. 100).
+// ---------------------------------------------------------------------------
+
+/** Desfecho de uma notificação guardada. */
+export type NotificationOutcome =
+  | 'ringing'
+  | 'answered'
+  | 'missed'
+  | 'canceled';
+
+/**
+ * Notificação guardada (`GET /mobile/notifications`): `readAt` é
+ * nulo enquanto não lida; `organizationName` é o condomínio da
+ * chamada.
+ */
+export interface MobileNotification {
+  readonly id: string;
+  readonly callId: string;
+  readonly visitorName: string;
+  readonly unitCode: string;
+  readonly organizationName: string;
+  readonly outcome: NotificationOutcome;
+  readonly deliveredAt: string;
+  readonly readAt: string | null;
+}
+
+export interface NotificationsListResult {
+  readonly notifications: readonly MobileNotification[];
+  readonly unreadCount: number;
+}
+
+/**
+ * GET /mobile/notifications?limit=. Lista as notificações do
+ * morador, mais recentes primeiro, com o nº de não lidas.
+ */
+export async function listNotifications(
+  token: string,
+  limit = 50,
+): Promise<NotificationsListResult> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(
+      `${API_BASE_URL}/mobile/notifications?limit=${limit}`,
+      {
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Notificações indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    return body as NotificationsListResult;
+  });
+}
+
+/**
+ * POST /mobile/notifications/:id/read. Marca uma notificação como
+ * lida.
+ */
+export async function markNotificationRead(
+  token: string,
+  notificationId: string,
+): Promise<{ read: boolean }> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(
+      `${API_BASE_URL}/mobile/notifications/${encodeURIComponent(notificationId)}/read`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Marcar notificação como lida falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as { read: boolean };
+  });
+}
+
+/**
+ * POST /mobile/notifications/read-all. Marca todas as notificações
+ * como lidas; devolve quantas foram marcadas.
+ */
+export async function markAllNotificationsRead(
+  token: string,
+): Promise<{ read: number }> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetch(
+      `${API_BASE_URL}/mobile/notifications/read-all`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Marcar notificações como lidas falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as { read: number };
   });
 }
 

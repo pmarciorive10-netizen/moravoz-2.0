@@ -24,6 +24,32 @@ export interface IncomingCallPushReport {
 }
 
 /**
+ * Destinatários da notificação guardada: só o morador-alvo quando a
+ * chamada é dirigida; quando não é (chamada para a unidade, sem
+ * `targetUserId`), todos os utilizadores com vínculo ativo na unidade
+ * chamada — os mesmos que recebem o push. O registo é idempotente:
+ * o índice único `(tenant_id, call_id, user_id)` impede duplicar a
+ * notificação de uma chamada reenviada (`ON CONFLICT DO NOTHING`).
+ */
+const RECORD_NOTIFICATION_SQL = `
+  INSERT INTO moravoz_core.mobile_notifications
+    (tenant_id, user_id, call_id, visitor_name, unit_code, organization_name)
+  SELECT $1, r.user_id, $4, $5, $6, $7
+    FROM (
+      SELECT $2::uuid AS user_id
+       WHERE $2::uuid IS NOT NULL
+      UNION
+      SELECT m.user_id
+        FROM moravoz_core.organization_memberships m
+       WHERE m.tenant_id = $1
+         AND $2::uuid IS NULL
+         AND m.unit_id = $3
+         AND m.status = 'active'
+    ) r
+  ON CONFLICT (tenant_id, call_id, user_id) DO NOTHING
+`;
+
+/**
  * Tokens FCM para os quais a chamada é dirigida: só o morador-alvo
  * quando a chamada é dirigida; quando não é (chamada para a unidade,
  * sem `targetUserId`), todos os utilizadores com vínculo ativo na
@@ -132,6 +158,12 @@ export class PushService {
    * Fail-safe: nunca lança — qualquer falha (sem FCM, sem tokens,
    * Firebase em baixo) devolve um relatório com zero envios e a
    * chamada continua por Socket.IO.
+   *
+   * Antes do envio, regista a notificação guardada da chamada
+   * (`recordIncomingCall`): uma linha por morador que recebeu o
+   * toque, mesmo sem token FCM — a notificação é o evento da chamada
+   * recebida, não só o push. O registo é fail-safe como o envio: uma
+   * falha aqui nunca impede o push nem a chamada.
    */
   async sendIncomingCall(
     call: CallCreated,
@@ -143,6 +175,7 @@ export class PushService {
       invalidTokensRemoved: 0,
     };
     try {
+      const notificationsRecorded = await this.recordIncomingCall(call);
       const tokens = await this.findTokensForCall(
         call.tenantId,
         call.targetUserId,
@@ -177,6 +210,7 @@ export class PushService {
         sent: result.successCount,
         failed: result.failureCount,
         invalidTokensRemoved,
+        notificationsRecorded,
       });
       return {
         tokensFound: tokens.length,
@@ -191,6 +225,46 @@ export class PushService {
         { callId: call.callId },
       );
       return empty;
+    }
+  }
+
+  /**
+   * Regista a notificação guardada da chamada recebida: uma linha em
+   * `moravoz_core.mobile_notifications` por morador que recebeu o
+   * toque — o morador-alvo quando a chamada é dirigida, ou cada
+   * membro ativo da unidade quando não é. O registo NÃO depende de
+   * haver token FCM: o morador sem aparelho registado também vê a
+   * chamada na lista de notificações. Fail-safe: nunca lança — uma
+   * falha aqui (banco em baixo, tabela por aplicar) só perde o
+   * registo; o push e a chamada continuam. Devolve quantas linhas
+   * foram inseridas (0 quando a chamada já tinha sido registada —
+   * o `ON CONFLICT DO NOTHING` impede duplicar).
+   */
+  private async recordIncomingCall(call: CallCreated): Promise<number> {
+    try {
+      const recorded =
+        await this.databaseAccessService.withCallSystemOperation(
+          async (executor: QueryExecutor) => {
+            const result = await executor.query(RECORD_NOTIFICATION_SQL, [
+              call.tenantId,
+              call.targetUserId,
+              call.targetUnitId,
+              call.callId,
+              call.visitorName,
+              call.unitCode,
+              call.organizationName,
+            ]);
+            return result.rowCount ?? 0;
+          },
+        );
+      return recorded;
+    } catch {
+      this.logger.warn(
+        'PushService',
+        'Falha ao registar a notificação guardada da chamada (o push continua).',
+        { callId: call.callId },
+      );
+      return 0;
     }
   }
 
