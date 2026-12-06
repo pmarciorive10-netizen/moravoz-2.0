@@ -1,7 +1,7 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useState, type FormEvent } from 'react';
 import {
   ORGANIZATION_TYPE_LABELS,
   createOrganization,
@@ -23,10 +23,27 @@ const TYPES: readonly OrganizationType[] = [
  * Grava mesmo na base (`POST /admin/organizations`) e abre o detalhe
  * do imóvel criado. O logótipo e a foto da entrada são URLs — o
  * envio de ficheiros ainda não existe.
+ *
+ * O tipo pode vir pré-selecionado na URL (`?tipo=residence`): os
+ * botões "Cadastrar …" de cada página de tipo usam-no, e nesse caso
+ * o seletor de tipo não aparece — o imóvel nasce já com esse tipo.
+ * Sem `tipo` (ex.: o botão "+ Cadastrar imóvel" do topo), o seletor
+ * aparece como antes. Um `tipo` inválido ignora-se e mostra-se o
+ * seletor.
  */
-export default function NovoImovelPage() {
+function NovoImovelForm() {
   const router = useRouter();
-  const [type, setType] = useState<OrganizationType>('condominium');
+  const searchParams = useSearchParams();
+  const presetRaw = searchParams.get('tipo');
+  const presetType: OrganizationType | null =
+    presetRaw !== null &&
+    (TYPES as readonly string[]).includes(presetRaw)
+      ? (presetRaw as OrganizationType)
+      : null;
+  const typeLocked = presetType !== null;
+  const [type, setType] = useState<OrganizationType>(
+    presetType ?? 'condominium',
+  );
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [latitude, setLatitude] = useState('');
@@ -148,7 +165,11 @@ export default function NovoImovelPage() {
     <>
       <div className="owner-section-head">
         <div>
-          <h2>Cadastrar imóvel</h2>
+          <h2>
+            {typeLocked
+              ? `Cadastrar ${ORGANIZATION_TYPE_LABELS[type].toLowerCase()}`
+              : 'Cadastrar imóvel'}
+          </h2>
           <p>Os dados do imóvel, a localização e a fotografia da entrada.</p>
         </div>
       </div>
@@ -174,23 +195,32 @@ export default function NovoImovelPage() {
             />
           </div>
 
-          <div className="owner-field full">
-            <label>Tipo</label>
-            <div className="owner-seg" role="group" aria-label="Tipo de imóvel">
-              {TYPES.map((candidate) => (
-                <button
-                  key={candidate}
-                  type="button"
-                  className={type === candidate ? 'active' : ''}
-                  aria-pressed={type === candidate}
-                  onClick={() => setType(candidate)}
-                  disabled={loading}
-                >
-                  {ORGANIZATION_TYPE_LABELS[candidate]}
-                </button>
-              ))}
+          {typeLocked ? (
+            <div className="owner-field full">
+              <label>Tipo</label>
+              <p style={{ margin: 0 }}>
+                <strong>{ORGANIZATION_TYPE_LABELS[type]}</strong>
+              </p>
             </div>
-          </div>
+          ) : (
+            <div className="owner-field full">
+              <label>Tipo</label>
+              <div className="owner-seg" role="group" aria-label="Tipo de imóvel">
+                {TYPES.map((candidate) => (
+                  <button
+                    key={candidate}
+                    type="button"
+                    className={type === candidate ? 'active' : ''}
+                    aria-pressed={type === candidate}
+                    onClick={() => setType(candidate)}
+                    disabled={loading}
+                  >
+                    {ORGANIZATION_TYPE_LABELS[candidate]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="owner-field full">
             <label htmlFor="novo-logo">
@@ -303,5 +333,13 @@ export default function NovoImovelPage() {
         </div>
       </form>
     </>
+  );
+}
+
+export default function NovoImovelPage() {
+  return (
+    <Suspense>
+      <NovoImovelForm />
+    </Suspense>
   );
 }

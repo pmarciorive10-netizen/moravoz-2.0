@@ -56,7 +56,10 @@ export default function PropertyTypePage({
             {subtitle ? ` · ${subtitle}` : ''}
           </p>
         </div>
-        <Link className="owner-btn owner-btn-primary" href="/painel/proprietario/novo">
+        <Link
+          className="owner-btn owner-btn-primary"
+          href={`/painel/proprietario/novo?tipo=${type}`}
+        >
           + Cadastrar {ORGANIZATION_TYPE_LABELS[type].toLowerCase()}
         </Link>
       </div>
