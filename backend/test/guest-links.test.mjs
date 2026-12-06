@@ -17,6 +17,7 @@ import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
 import { JwtAuthGuard } from '../dist/core/auth/auth.guard.js';
 import { InvalidAuthTokenError } from '../dist/core/auth/auth.errors.js';
 import { GateService } from '../dist/core/gate/gate.service.js';
+import { EmailService } from '../dist/core/email/email.service.js';
 import { GuestLinkService, hashGuestLinkToken } from '../dist/core/guest-links/guest-link.service.js';
 import { GuestLinkController } from '../dist/core/guest-links/guest-link.controller.js';
 import { GuestLinkRateLimiter } from '../dist/core/guest-links/guest-link-rate-limiter.js';
@@ -343,6 +344,17 @@ function handleGuestLinkQuery(store, nextId, nowIso, text, params) {
     }
     return { rows: [{ id: unit.id, code: unit.code }], rowCount: 1 };
   }
+  if (text.includes('guest-link:org-for-email')) {
+    const [tenantId] = params;
+    const org = store.organizations.find((o) => o.id === tenantId);
+    if (!org) {
+      return { rows: [], rowCount: 0 };
+    }
+    return {
+      rows: [{ name: org.name, timezone: org.timezone }],
+      rowCount: 1,
+    };
+  }
   return null;
 }
 
@@ -546,11 +558,15 @@ function createFakeAppPool(store) {
   };
 }
 
-async function makeStack(users, store, rateLimiter) {
+async function makeStack(users, store, rateLimiter, emailService) {
   // A URL do link usa o fallback quando GUEST_APP_URL não está
   // definida; sem isto, o ambiente onde os testes correm podia mudar
-  // o resultado esperado.
+  // o resultado esperado. O email também é isolado: sem chave, o
+  // `EmailService` real é um no-op honesto (`emailSent: false`).
   delete process.env.GUEST_APP_URL;
+  delete process.env.EMAIL_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.EMAIL_PROVIDER;
   const keyPair = makeTestKeyPair();
   const config = validateBackendEnv(createBaseTestEnv(keyPair));
   const configService = new AppConfigService(config);
@@ -580,11 +596,13 @@ async function makeStack(users, store, rateLimiter) {
   };
   const gateService = new GateService(dbAccess, authSessionService, publisherStub);
   const limiter = rateLimiter ?? new GuestLinkRateLimiter();
+  const email = emailService ?? makeFakeEmailService();
   const guestLinkService = new GuestLinkService(
     dbAccess,
     authSessionService,
     gateService,
     limiter,
+    email,
   );
   const guestLinkController = new GuestLinkController(guestLinkService);
   const guard = new JwtAuthGuard(tokenService);
@@ -595,9 +613,25 @@ async function makeStack(users, store, rateLimiter) {
     guestLinkService,
     guestLinkController,
     guard,
+    emailService: email,
     store,
     nextId: globalAdminPool.nextId,
     nowIso: globalAdminPool.nowIso,
+  };
+}
+
+/**
+ * Email falso (mesmo padrão dos testes de convites): regista os
+ * envios e responde `{sent: true}` — simula o Resend configurado.
+ */
+function makeFakeEmailService() {
+  const sent = [];
+  return {
+    sent,
+    async sendGuestLink(input) {
+      sent.push({ kind: 'guest-link', ...input });
+      return { sent: true };
+    },
   };
 }
 
@@ -681,11 +715,20 @@ test('2. validateCreateGuestLinkInput: válido e casos inválidos', () => {
   assert.equal(valid.visitorName, 'Ana Beatriz Souza');
   assert.equal(valid.unitId, null);
   assert.equal(valid.maxUses, null);
+  assert.equal(valid.visitorEmail, null);
   assert.ok(valid.validFrom instanceof Date);
   assert.ok(valid.validUntil > valid.validFrom);
 
   const withMaxUses = validateCreateGuestLinkInput({ ...LINK_BODY, maxUses: 2 });
   assert.equal(withMaxUses.maxUses, 2);
+
+  // visitorEmail é opcional; quando presente, é normalizado
+  // (espaços fora e minúsculas) e validado como email.
+  const withEmail = validateCreateGuestLinkInput({
+    ...LINK_BODY,
+    visitorEmail: '  Ana@Exemplo.COM ',
+  });
+  assert.equal(withEmail.visitorEmail, 'ana@exemplo.com');
 
   const cases = [
     [{ ...LINK_BODY, visitorName: 'A' }, 'nome curto'],
@@ -699,6 +742,12 @@ test('2. validateCreateGuestLinkInput: válido e casos inválidos', () => {
     [{ ...LINK_BODY, maxUses: 1.5 }, 'maxUses não inteiro'],
     [{ ...LINK_BODY, maxUses: '2' }, 'maxUses não é número'],
     [{ ...LINK_BODY, unitId: 42 }, 'unitId não é texto'],
+    [{ ...LINK_BODY, visitorEmail: 'nao-email' }, 'visitorEmail sem @'],
+    [{ ...LINK_BODY, visitorEmail: 'ana@' }, 'visitorEmail sem domínio'],
+    [{ ...LINK_BODY, visitorEmail: 'ana@exemplo' }, 'visitorEmail sem ponto no domínio'],
+    [{ ...LINK_BODY, visitorEmail: 'ana @exemplo.com' }, 'visitorEmail com espaço'],
+    [{ ...LINK_BODY, visitorEmail: 42 }, 'visitorEmail não é texto'],
+    [{ ...LINK_BODY, visitorEmail: 'a@b' }, 'visitorEmail curto demais e sem ponto'],
     [null, 'corpo ausente'],
   ];
   for (const [body, label] of cases) {
@@ -726,6 +775,9 @@ test('3. Moradora cria link: 201, URL completa com token, só o hash SHA-256 fic
   assert.equal(created.lastUsedAt, null);
   assert.ok(created.id);
   assert.ok(created.createdAt);
+  // Sem visitorEmail, o comportamento é o de sempre: o link é
+  // criado, a URL vem para partilha manual e emailSent é false.
+  assert.equal(created.emailSent, false);
 
   // A URL completa só existe na resposta de criação.
   assert.match(
@@ -1133,4 +1185,175 @@ test('11. Controller: sem token é 401; abertura pública e página pelo control
     () => guestLinkService.listGuestLinksForMobile(ownerToken(tokenService)),
     InvalidAuthTokenError,
   );
+});
+
+test('12. Com visitorEmail e email configurado: link enviado por email, emailSent true, email não guardado', async () => {
+  const { users, store } = makeSeededStack();
+  const stack = await makeStack(users, store);
+  const { tokenService, guestLinkService } = stack;
+  const token = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+
+  const created = await guestLinkService.createGuestLinkForMobile(token, {
+    ...LINK_BODY,
+    visitorEmail: 'ana@exemplo.com',
+  });
+  assert.equal(created.emailSent, true);
+  assert.ok(created.url.includes('/convidado?token='));
+
+  // O envio levou o essencial: condomínio, unidade, visitante, o
+  // link e a janela de validade.
+  assert.equal(stack.emailService.sent.length, 1);
+  const sent = stack.emailService.sent[0];
+  assert.equal(sent.kind, 'guest-link');
+  assert.equal(sent.toEmail, 'ana@exemplo.com');
+  assert.equal(sent.visitorName, 'Ana Beatriz Souza');
+  assert.equal(sent.organizationName, 'Residencial Vista Alegre');
+  assert.equal(sent.unitCode, '101 Bloco A');
+  assert.equal(sent.guestLinkUrl, created.url);
+  assert.ok(sent.validFrom instanceof Date);
+  assert.ok(sent.validUntil instanceof Date);
+  assert.equal(sent.validUntil.getTime(), new Date(LINK_BODY.validUntil).getTime());
+  assert.equal(sent.timeZone, 'America/Sao_Paulo');
+
+  // O link ficou guardado como sempre — e o email do visitante NÃO
+  // ficou guardado em lado nenhum (transiente, como o WhatsApp).
+  assert.equal(store.guestLinks.length, 1);
+  assert.equal(JSON.stringify(store).includes('ana@exemplo.com'), false);
+  assert.equal('visitor_email' in store.guestLinks[0], false);
+  assert.equal('visitorEmail' in store.guestLinks[0], false);
+
+  // A listagem continua sem URL nem email.
+  const listed = await guestLinkService.listGuestLinksForMobile(token);
+  assert.equal(listed.length, 1);
+  assert.equal('url' in listed[0], false);
+  assert.equal(JSON.stringify(listed).includes('ana@exemplo.com'), false);
+});
+
+test('13. Com visitorEmail mas sem email configurado (EmailService real, sem chave): link criado com emailSent false + URL para partilha manual', async () => {
+  const { users, store } = makeSeededStack();
+  const stack = await makeStack(users, store, undefined, new EmailService());
+  const { tokenService, guestLinkService } = stack;
+  const token = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+
+  const created = await guestLinkService.createGuestLinkForMobile(token, {
+    ...LINK_BODY,
+    visitorEmail: 'ana@exemplo.com',
+  });
+  // Nunca se diz que o email saiu quando não saiu.
+  assert.equal(created.emailSent, false);
+  assert.match(
+    created.url,
+    /^https:\/\/moravoz-guest\.onrender\.com\/convidado\?token=[A-Za-z0-9_-]{43}$/,
+  );
+  assert.equal(store.guestLinks.length, 1);
+  assert.equal(store.guestLinks[0].visitor_name, 'Ana Beatriz Souza');
+
+  // O link funciona na mesma: a página e a abertura não dependem do email.
+  const linkToken = tokenFromUrl(created.url);
+  const page = await guestLinkService.findGuestLinkPage(linkToken);
+  assert.equal(page.organizationName, 'Residencial Vista Alegre');
+  const opened = await guestLinkService.openWithGuestLink(linkToken, '203.0.113.40');
+  assert.equal(opened.opened, true);
+  assert.equal(opened.result, 'device_offline');
+});
+
+test('14. visitorEmail inválido é 400 e não cria link nem tenta enviar', async () => {
+  const { users, store } = makeSeededStack();
+  const stack = await makeStack(users, store);
+  const { tokenService, guestLinkService } = stack;
+  const token = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+
+  for (const badEmail of ['nao-email', 'ana@', 'ana@exemplo', 42]) {
+    await assert.rejects(
+      () =>
+        guestLinkService.createGuestLinkForMobile(token, {
+          ...LINK_BODY,
+          visitorEmail: badEmail,
+        }),
+      (error) => error.status === 400,
+      `visitorEmail inválido: ${String(badEmail)}`,
+    );
+  }
+  assert.equal(store.guestLinks.length, 0);
+  assert.equal(stack.emailService.sent.length, 0);
+});
+
+test('15. Sem visitorEmail, o email nunca é tentado (comportamento de sempre)', async () => {
+  const { users, store } = makeSeededStack();
+  const stack = await makeStack(users, store);
+  const { tokenService, guestLinkService } = stack;
+  const token = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+
+  const created = await guestLinkService.createGuestLinkForMobile(token, LINK_BODY);
+  assert.equal(created.emailSent, false);
+  assert.ok(created.url.includes('/convidado?token='));
+  assert.equal(stack.emailService.sent.length, 0);
+  assert.equal(store.guestLinks.length, 1);
+});
+
+test('16. EmailService.sendGuestLink: assunto e corpo em PT-BR com condomínio, visitante, link e validade', async () => {
+  // O envio real (Resend) é verificado com o `fetch` intercetado:
+  // sem chave, é no-op honesto; com chave, o pedido leva o corpo
+  // esperado. Não há rede nestes testes.
+  delete process.env.EMAIL_API_KEY;
+  delete process.env.EMAIL_FROM;
+  delete process.env.EMAIL_PROVIDER;
+  const unconfigured = new EmailService();
+  const notSent = await unconfigured.sendGuestLink({
+    toEmail: 'ana@exemplo.com',
+    visitorName: 'Ana Beatriz Souza',
+    organizationName: 'Residencial Vista Alegre',
+    unitCode: '101 Bloco A',
+    guestLinkUrl: 'https://moravoz-guest.onrender.com/convidado?token=abc',
+    validFrom: new Date('2026-12-05T08:00:00.000Z'),
+    validUntil: new Date('2026-12-08T08:00:00.000Z'),
+  });
+  assert.deepEqual(notSent, { sent: false, reason: 'email_not_configured' });
+
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, status: 200 };
+  };
+  try {
+    process.env.EMAIL_API_KEY = 're_test_key';
+    process.env.EMAIL_FROM = 'MoraVoz <ola@moravoz.app>';
+    const configured = new EmailService();
+    const sent = await configured.sendGuestLink({
+      toEmail: 'ana@exemplo.com',
+      visitorName: 'Ana Beatriz Souza',
+      organizationName: 'Residencial Vista Alegre',
+      unitCode: '101 Bloco A',
+      guestLinkUrl: 'https://moravoz-guest.onrender.com/convidado?token=abc',
+      validFrom: new Date('2026-12-05T08:00:00.000Z'),
+      validUntil: new Date('2026-12-08T08:00:00.000Z'),
+    });
+    assert.deepEqual(sent, { sent: true });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, 'https://api.resend.com/emails');
+    const body = JSON.parse(requests[0].options.body);
+    assert.equal(body.from, 'MoraVoz <ola@moravoz.app>');
+    assert.deepEqual(body.to, ['ana@exemplo.com']);
+    assert.match(body.subject, /Residencial Vista Alegre/);
+    assert.match(body.text, /Ana Beatriz Souza/);
+    assert.match(body.text, /Residencial Vista Alegre/);
+    assert.match(body.text, /101 Bloco A/);
+    assert.match(body.text, /https:\/\/moravoz-guest\.onrender\.com\/convidado\?token=abc/);
+    // A validade é mostrada em PT-BR no fuso do condomínio
+    // («5 de dez. de 2026, 05:00» até «8 de dez. de 2026, 05:00»,
+    // America/Sao_Paulo = UTC-3).
+    assert.match(body.text, /5 de dez\. de 2026, 05:00/);
+    assert.match(body.text, /8 de dez\. de 2026, 05:00/);
+    assert.match(body.html, /Residencial Vista Alegre/);
+    assert.match(body.html, /convidado\?token=abc/);
+    // A chave nunca vai no corpo; vai no cabeçalho Authorization.
+    assert.equal(JSON.stringify(body).includes('re_test_key'), false);
+    assert.equal(requests[0].options.headers.Authorization, 'Bearer re_test_key');
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.EMAIL_API_KEY;
+    delete process.env.EMAIL_FROM;
+    delete process.env.EMAIL_PROVIDER;
+  }
 });

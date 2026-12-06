@@ -783,6 +783,11 @@ export interface CreateGuestLinkBody {
   readonly validFrom: string;
   readonly validUntil: string;
   readonly maxUses?: number;
+  /**
+   * Email do visitante (opcional). Quando presente, o backend tenta
+   * enviar o link por email; email inválido → 400.
+   */
+  readonly visitorEmail?: string;
 }
 
 export interface CreatedGuestLink {
@@ -795,6 +800,14 @@ export interface CreatedGuestLink {
   readonly validUntil: string;
   /** A URL completa do convidado — só vem nesta resposta, nunca mais. */
   readonly url: string;
+  /**
+   * true quando o link foi mesmo enviado por email; false quando foi
+   * pedido email mas o serviço de email não está configurado (o link
+   * tem então de ser partilhado manualmente). Ausente nas respostas
+   * do backend anterior a esta opção — nesse caso nada se afirma
+   * sobre o envio.
+   */
+  readonly emailSent?: boolean;
 }
 
 /**

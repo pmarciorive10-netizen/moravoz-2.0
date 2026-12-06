@@ -35,9 +35,15 @@ export interface GuestLinkView {
  * Link criado (o que `POST /mobile/guest-links` devolve, 201): a
  * visão mais a URL completa, devolvida UMA ÚNICA VEZ. Quem a recebe
  * tem de a partilhar nessa altura — a API nunca a volta a devolver.
+ *
+ * `emailSent` é `true` só quando o email do link saiu de facto para
+ * o `visitorEmail` indicado; sem email configurado (ou sem
+ * `visitorEmail`) é `false` e a URL vem na mesma para partilha
+ * manual — nunca se diz que o email saiu quando não saiu.
  */
 export interface GuestLinkCreatedView extends GuestLinkView {
   readonly url: string;
+  readonly emailSent: boolean;
 }
 
 /**
@@ -61,7 +67,18 @@ export interface CreateGuestLinkInput {
   readonly validUntil: Date;
   /** Nº máximo de aberturas; `null` = ilimitado dentro da janela. */
   readonly maxUses: number | null;
+  /**
+   * Email do visitante (opcional): quando indicado, o link é enviado
+   * automaticamente por email. `null` = sem envio automático (o
+   * morador partilha o link manualmente). É TRANSIENTE: só serve
+   * para o envio e NÃO é guardado na tabela `guest_links` (como o
+   * número de WhatsApp, que também não é guardado).
+   */
+  readonly visitorEmail: string | null;
 }
+
+/** Mesma regra de email dos convites (`invitation.types.ts`). */
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -87,7 +104,9 @@ function parseGuestLinkDate(value: unknown, field: string): Date {
  *
  * Nota: o número de WhatsApp do visitante NÃO faz parte do corpo —
  * é só o destino da partilha no app do morador e não é guardado no
- * servidor.
+ * servidor. O mesmo vale para o email do visitante (`visitorEmail`):
+ * é só o destino do envio automático e não é guardado — depois do
+ * envio, nada fica na tabela.
  */
 export function validateCreateGuestLinkInput(
   body: unknown,
@@ -131,5 +150,24 @@ export function validateCreateGuestLinkInput(
     }
     maxUses = body.maxUses;
   }
-  return { unitId, visitorName, validFrom, validUntil, maxUses };
+  let visitorEmail: string | null = null;
+  if (body.visitorEmail !== undefined && body.visitorEmail !== null) {
+    if (typeof body.visitorEmail !== 'string') {
+      throw new BadRequestException(
+        'O campo "visitorEmail" tem de ser um email válido.',
+      );
+    }
+    const normalized = body.visitorEmail.trim().toLowerCase();
+    if (
+      normalized.length < 5 ||
+      normalized.length > 254 ||
+      !EMAIL_REGEX.test(normalized)
+    ) {
+      throw new BadRequestException(
+        'O campo "visitorEmail" tem de ser um email válido.',
+      );
+    }
+    visitorEmail = normalized;
+  }
+  return { unitId, visitorName, validFrom, validUntil, maxUses, visitorEmail };
 }

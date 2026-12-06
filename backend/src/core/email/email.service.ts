@@ -40,19 +40,40 @@ export interface PasswordResetEmailInput {
   readonly validMinutes: number;
 }
 
+export interface GuestLinkEmailInput {
+  /** Email do visitante (destinatário). */
+  readonly toEmail: string;
+  /** Nome do visitante. */
+  readonly visitorName: string;
+  /** Nome do condomínio / imóvel. */
+  readonly organizationName: string;
+  /** Código da unidade (ex.: «101 Bloco A»). */
+  readonly unitCode: string;
+  /** URL completa do link de convidado (com o token, uma só vez). */
+  readonly guestLinkUrl: string;
+  /** Início da janela de validade do link. */
+  readonly validFrom: Date;
+  /** Fim da janela de validade do link. */
+  readonly validUntil: Date;
+  /** Fuso horário para formatar a validade (omissão: America/Sao_Paulo). */
+  readonly timeZone?: string;
+}
+
 /**
- * Envio de email transacional (convites + recuperação de senha).
+ * Envio de email transacional (convites + recuperação de senha +
+ * links de convidado).
  *
  * Implementação preferida: **Resend** (`EMAIL_PROVIDER=resend`, a
  * omissão quando há `EMAIL_API_KEY`), via a sua API HTTPS — sem
  * dependências novas (usa o `fetch` global do Node 22).
  *
  * Sem chave configurada, o envio é um no-op honesto: devolve
- * `{sent: false, reason: 'email_not_configured'}` e o convite/reset
- * é criado na mesma, com o link devolvido a quem convidou para
- * partilha manual. O serviço NUNCA lança por falha de email (a
- * criação do convite não pode depender do envio) e NUNCA regista o
- * token nem a chave — o URL só existe no corpo do email enviado.
+ * `{sent: false, reason: 'email_not_configured'}` e o convite/reset/
+ * link é criado na mesma, com o link devolvido a quem o pediu, com
+ * `emailSent: false`, para partilha manual. O serviço NUNCA lança
+ * por falha de email (a criação do convite/link não pode depender
+ * do envio) e NUNCA regista o token nem a chave — o URL só existe
+ * no corpo do email enviado.
  *
  * O que o Marcio tem de criar para o email sair de facto (ver
  * `docs/architecture/invites-and-recovery.md`):
@@ -101,6 +122,45 @@ export class EmailService {
       `<p><a href="${escapeHtml(input.resetUrl)}">${escapeHtml(input.resetUrl)}</a></p>` +
       `<p>O link é válido por ${input.validMinutes} minutos e só pode ser usado uma vez.</p>` +
       `<p>Se não foi você que pediu, ignore este email — a sua senha continua a mesma.</p>` +
+      `<p>MoraVoz — Sua casa sempre ao seu alcance.</p>`;
+    return this.send({ toEmail: input.toEmail, subject, text, html });
+  }
+
+  /**
+   * Email automático do link de convidado: o morador gera o link e
+   * indica o email do visitante; o visitante recebe o link pronto a
+   * abrir, sem precisar de partilha manual. A validade é mostrada no
+   * fuso horário do condomínio (omissão: America/Sao_Paulo).
+   *
+   * Degradação igual aos convites: sem `EMAIL_API_KEY` + `EMAIL_FROM`
+   * o envio é um no-op honesto (`{sent: false, reason:
+   * 'email_not_configured'}`) — o link é criado na mesma e a URL é
+   * devolvida com `emailSent: false` para partilha manual.
+   */
+  async sendGuestLink(input: GuestLinkEmailInput): Promise<EmailSendResult> {
+    const timeZone = input.timeZone?.trim() || 'America/Sao_Paulo';
+    const formatValidity = (value: Date): string =>
+      new Intl.DateTimeFormat('pt-BR', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone,
+      }).format(value);
+    const validity = `${formatValidity(input.validFrom)} até ${formatValidity(input.validUntil)}`;
+    const subject = `Link de acesso ao portão — ${input.organizationName} — MoraVoz`;
+    const text =
+      `Olá ${input.visitorName},\n\n` +
+      `Você foi convidado para ${input.organizationName} (unidade ${input.unitCode}) no MoraVoz.\n\n` +
+      `Para abrir o portão, abra este link:\n${input.guestLinkUrl}\n\n` +
+      `O link é válido de ${validity}. Depois disso, peça um novo link a quem convidou você.\n\n` +
+      `Se não estava à espera deste convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
+    const html =
+      `<p>Olá ${escapeHtml(input.visitorName)},</p>` +
+      `<p>Você foi convidado para <strong>${escapeHtml(input.organizationName)}</strong> ` +
+      `(unidade ${escapeHtml(input.unitCode)}) no MoraVoz.</p>` +
+      `<p>Para abrir o portão, abra este link:</p>` +
+      `<p><a href="${escapeHtml(input.guestLinkUrl)}">${escapeHtml(input.guestLinkUrl)}</a></p>` +
+      `<p>O link é válido de <strong>${escapeHtml(validity)}</strong>. Depois disso, peça um novo link a quem convidou você.</p>` +
+      `<p>Se não estava à espera deste convite, ignore este email.</p>` +
       `<p>MoraVoz — Sua casa sempre ao seu alcance.</p>`;
     return this.send({ toEmail: input.toEmail, subject, text, html });
   }

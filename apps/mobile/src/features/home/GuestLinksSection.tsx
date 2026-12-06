@@ -1,14 +1,19 @@
 // Tela "Visitante" do morador (condomínio/residência, interface 1).
 //
 // Formulário, por esta ordem: NOME do visitante, WHATSAPP (número
-// do visitante) e PERÍODO de validade como intervalo de datas
-// (Válido de / Válido até, escolhidas pelo morador), e o botão
-// ENVIAR o link. Os presets (2h/8h/24h/3 dias) são só atalhos
-// opcionais que preenchem as datas do período (início = agora, fim
-// = agora + duração); o que vai ao backend são sempre as datas
-// explícitas (`validFrom`/`validUntil` em ISO). O número de
-// WhatsApp NÃO vai ao backend — só é usado no lado do cliente para
-// compor o link wa.me na hora de enviar.
+// do visitante), EMAIL do visitante (opcional) e PERÍODO de validade
+// como intervalo de datas (Válido de / Válido até, escolhidas pelo
+// morador), e o botão ENVIAR o link. Os presets (2h/8h/24h/3 dias)
+// são só atalhos opcionais que preenchem as datas do período
+// (início = agora, fim = agora + duração); o que vai ao backend são
+// sempre as datas explícitas (`validFrom`/`validUntil` em ISO). O
+// número de WhatsApp NÃO vai ao backend — só é usado no lado do
+// cliente para compor o link wa.me na hora de enviar. O EMAIL, quando
+// preenchido, vai ao backend como `visitorEmail`: o backend tenta
+// enviar o link por email e responde `emailSent` — true quando o
+// email foi mesmo enviado, false quando o serviço de email não está
+// configurado (nesse caso o link tem de ser partilhado manualmente,
+// como sem email).
 //
 // O visitante abre o link e toca em "Abrir Portão", sem chamada e
 // sem instalar o app. A URL completa só vem na resposta da criação
@@ -68,6 +73,11 @@ const guestLinkStyles = StyleSheet.create({
 });
 
 const DATETIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+
+// Validação simples de email no cliente (o backend valida de novo e
+// responde 400 quando inválido): tem de ter algo antes e depois do
+// "@" e um ponto no domínio.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Valida "AAAA-MM-DD HH:mm" e converte para ISO (hora local do
@@ -172,6 +182,9 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
   const [listError, setListError] = useState<string | null>(null);
   const [visitorName, setVisitorName] = useState('');
   const [phone, setPhone] = useState('');
+  // Email do visitante (opcional): só vai ao backend quando
+  // preenchido; vazio mantém o fluxo manual de hoje.
+  const [visitorEmail, setVisitorEmail] = useState('');
   // Período de validade: datas explícitas (Válido de / Válido até).
   // Os presets são atalhos opcionais que preenchem as datas (início
   // = agora, fim = agora + duração); editar uma data à mão desmarca
@@ -188,6 +201,12 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<CreatedGuestLink | null>(null);
+  // Email que foi enviado com o link criado (null quando o link foi
+  // criado sem email): serve só para o texto do resultado — o estado
+  // do formulário é limpo na criação, como o nome.
+  const [createdVisitorEmail, setCreatedVisitorEmail] = useState<
+    string | null
+  >(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -227,6 +246,13 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
       setFormError('Escreve o nome do visitante.');
       return;
     }
+    // Email opcional: vazio = fluxo manual de hoje; preenchido tem
+    // de ter formato válido (o backend rejeita com 400 se não tiver).
+    const email = visitorEmail.trim();
+    if (email && !EMAIL_PATTERN.test(email)) {
+      setFormError('O email do visitante é inválido.');
+      return;
+    }
     // O período é sempre explícito (Válido de / Válido até): os
     // presets só preenchem os campos, nunca substituem as datas.
     const explicitFromValue = explicitFrom.trim();
@@ -263,9 +289,12 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
         visitorName: name,
         validFrom: fromIso,
         validUntil: untilIso,
+        ...(email ? { visitorEmail: email } : {}),
       });
       setCreated(createdLink);
+      setCreatedVisitorEmail(email || null);
       setVisitorName('');
+      setVisitorEmail('');
       await loadLinks();
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
@@ -358,7 +387,9 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
       <Text style={styles.bodyText}>
         Cria um link para o visitante abrir o portão sem chamada — ele
         abre o link e toca em “Abrir Portão”. O link só funciona dentro
-        da validade.
+        da validade. Se preencheres o email do visitante, o link é
+        enviado por email; senão, partilha-o por WhatsApp ou pela
+        partilha do sistema.
       </Text>
 
       {created ? (
@@ -369,6 +400,16 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
           <Text style={guestLinkStyles.url} selectable>
             {created.url}
           </Text>
+          {created.emailSent === true && createdVisitorEmail ? (
+            <Text style={styles.infoText}>
+              Link enviado por email para {createdVisitorEmail}.
+            </Text>
+          ) : null}
+          {created.emailSent === false && createdVisitorEmail ? (
+            <Text style={styles.warningText}>
+              O email não está configurado — partilha o link manualmente.
+            </Text>
+          ) : null}
           <Text style={styles.warningText}>
             Envia este link agora — ele só aparece uma vez. Depois de
             saíres deste ecrã, não volta a aparecer.
@@ -395,7 +436,10 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
           </Pressable>
           <Pressable
             style={styles.buttonSecondary}
-            onPress={() => setCreated(null)}
+            onPress={() => {
+              setCreated(null);
+              setCreatedVisitorEmail(null);
+            }}
           >
             <Text style={styles.buttonSecondaryText}>Já enviei</Text>
           </Pressable>
@@ -417,6 +461,16 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
         onChangeText={setPhone}
         placeholder="(11) 98765-4321"
         keyboardType="phone-pad"
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+      <Text style={styles.label}>Email do visitante (opcional)</Text>
+      <TextInput
+        style={styles.input}
+        value={visitorEmail}
+        onChangeText={setVisitorEmail}
+        placeholder="exemplo@email.com"
+        keyboardType="email-address"
         autoCapitalize="none"
         autoCorrect={false}
       />

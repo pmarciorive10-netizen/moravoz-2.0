@@ -10,9 +10,12 @@ com um botão **"Abrir Portão"**; depois da validade, o link é
 inválido. Não há chamada nem é preciso instalar a app.
 
 - **Criação**: `POST /mobile/guest-links` com `{visitorName,
-  validFrom, validUntil, maxUses?}`. Devolve 201 com a URL completa
+  validFrom, validUntil, maxUses?, visitorEmail?}`. Devolve 201 com a URL completa
   (`${GUEST_APP_URL}/convidado?token=<token>`) **uma única vez** — a
-  listagem nunca a volta a devolver.
+  listagem nunca a volta a devolver. Com `visitorEmail`, o link é
+  também enviado automaticamente por email ao visitante (ver
+  «Envio automático por email»); sem ele, o morador partilha o link
+  manualmente, como antes.
 - **Validade**: janela `validFrom`/`validUntil` escolhida pelo
   morador (datas de início/fim). Fora dela, o link responde com a
   mesma resposta genérica do link inválido.
@@ -26,7 +29,49 @@ inválido. Não há chamada nem é preciso instalar a app.
   responde 200 `{revoked: true}` nas duas).
 - **Número de WhatsApp**: é só o destino da partilha no app do
   morador — **não é guardado no servidor** nem faz parte do corpo de
-  criação.
+  criação. O mesmo vale para o **email do visitante**
+  (`visitorEmail`): é só o destino do envio automático e **não é
+  guardado** — depois do envio, nada fica na tabela (ver «Envio
+  automático por email»).
+
+## Envio automático por email
+
+Quando a criação inclui `visitorEmail` (opcional, validado como
+email — mesma regra dos convites — inválido responde 400), o
+backend envia o link ao visitante por email, em PT-BR, com o nome
+do condomínio/residência, o nome do visitante, o link completo e a
+janela de validade formatada no fuso horário do condomínio
+(`EmailService.sendGuestLink`, em
+`backend/src/core/email/email.service.ts`).
+
+- **Resposta**: a criação devolve sempre `emailSent` — `true` só
+  quando o email saiu de facto; `false` quando não há `visitorEmail`
+  ou quando o email não está configurado. Sem `visitorEmail`, o
+  comportamento é o de sempre (link criado + URL para partilha
+  manual, com `emailSent: false`).
+- **Degradação honesta (igual aos convites)**: sem `EMAIL_API_KEY`
+  + `EMAIL_FROM`, o envio é um no-op (`{sent: false, reason:
+  'email_not_configured'}`) — o link é criado na mesma e a URL é
+  devolvida com `emailSent: false` para partilha manual. **Nunca se
+  diz que o email saiu quando não saiu.** Uma falha do Resend
+  (`resend_http_*`, `email_send_failed`) também não impede a
+  criação do link: o morador recebe a URL e partilha manualmente.
+- **Dependência**: conta no Resend + API key (`EMAIL_API_KEY`) e um
+  domínio remetente verificado (`EMAIL_FROM`) — o mesmo que os
+  convites já exigem (ver `docs/architecture/invites-and-recovery.md`).
+  **A conta Resend ainda não existe** (5 Dez 2026): até o Marcio a
+  criar, todos os envios degradam para `emailSent: false` + partilha
+  manual, sem erro.
+- **Decisão de armazenamento — TRANSIENTE (sem migration)**:
+  o email do visitante **não é guardado** na tabela `guest_links`
+  nem em nenhuma outra: só existe durante o envio. Razões: (1) não
+  há necessidade — depois do envio, nada precisa dele (o link
+  continua válido e revogável sem saber o email); (2) coerência com
+  o WhatsApp, que também não é guardado; (3) menos dados pessoais
+  retidos (LGPD); (4) sem migration nova — a tabela 0012 fica
+  intacta. Se um dia for preciso reenviar ou auditar para que email
+  foi o link, aí sim será preciso guardar — com migration nova e
+  decisão do Marcio.
 
 ## Dados (`moravoz_core.guest_links`, migration 0012)
 
@@ -96,7 +141,9 @@ antigas, como a 0011 fez): passa a aceitar `'guest_link'`.
     (`org_admin`/`syndic`), vê os links do condomínio todo.
   - A criação devolve `{...view, url}` — a URL completa **só aqui**.
     Sem auditoria no Relatório: o `admin_audit_log` só aceita o
-    âmbito `global_admin`.
+    âmbito `global_admin`. Com `visitorEmail`, devolve também
+    `emailSent` (`true` só quando o email saiu de facto); sem
+    `visitorEmail`, `emailSent` é `false`.
 
 `GuestLinkView`:
 
@@ -157,6 +204,10 @@ antigas, como a 0011 fez): passa a aceitar `'guest_link'`.
   link. Quando não está definida, usa
   `https://moravoz-guest.onrender.com`. (Em produção, definir a
   variável no Render do backend quando a página mudar de origem.)
+- `EMAIL_API_KEY` + `EMAIL_FROM` (Resend): sem eles, o envio
+  automático do link é um no-op honesto (`emailSent: false`) e o
+  link é criado na mesma para partilha manual — ver «Envio
+  automático por email».
 
 ## Ficheiros
 
@@ -164,6 +215,8 @@ antigas, como a 0011 fez): passa a aceitar `'guest_link'`.
 - Módulo: `backend/src/core/guest-links/` (`guest-link.module.ts`,
   `guest-link.controller.ts`, `guest-link.service.ts`,
   `guest-link.types.ts`, `guest-link-rate-limiter.ts`)
+- Envio de email: `backend/src/core/email/email.service.ts`
+  (`sendGuestLink`) — partilhado com os convites
 - Despacho partilhado: `backend/src/core/gate/gate.service.ts`
   (`dispatchGuestLinkCommand`)
 - Testes: `backend/test/guest-links.test.mjs`

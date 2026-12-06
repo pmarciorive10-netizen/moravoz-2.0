@@ -15,6 +15,7 @@ import type {
 } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
+import { EmailService } from '../email/email.service';
 import { GateService, type GateOpenResult } from '../gate/gate.service';
 import { GuestLinkRateLimiter } from './guest-link-rate-limiter';
 import {
@@ -88,6 +89,11 @@ interface GuestLinkLookupRow {
   readonly valid_until: Date | string;
   readonly max_uses: number | string | null;
   readonly use_count: number | string;
+}
+
+interface OrganizationRow {
+  readonly name: string;
+  readonly timezone: string | null;
 }
 
 interface UnitRow {
@@ -208,6 +214,11 @@ function isLinkUsableNow(
  *   genérico, sem revelar se o token existe.
  * - `/mobile/guest-links` (sessão de tenant, papéis de gestão):
  *   criar, listar e revogar os links do próprio condomínio no app.
+ *   Na criação, `visitorEmail` (opcional) dispara o envio
+ *   automático do link por email (`EmailService.sendGuestLink`) —
+ *   sem email configurado, o link é criado na mesma com
+ *   `emailSent: false` e a URL para partilha manual, como nos
+ *   convites. O email do visitante é TRANSIENTE: não é guardado.
  *
  * Segurança: o token em claro só existe na resposta de criação
  * (dentro da URL, uma vez); o hash SHA-256 nunca sai do banco; o
@@ -226,6 +237,7 @@ export class GuestLinkService {
     private readonly authSessionService: AuthSessionService,
     private readonly gateService: GateService,
     private readonly guestLinkRateLimiter: GuestLinkRateLimiter,
+    private readonly emailService: EmailService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -353,7 +365,7 @@ export class GuestLinkService {
           session,
           input.unitId,
         );
-        return this.insertGuestLink(executor, {
+        const created = await this.insertGuestLink(executor, {
           tenantId: session.tenantId,
           unit,
           visitorName: input.visitorName,
@@ -362,6 +374,31 @@ export class GuestLinkService {
           maxUses: input.maxUses,
           createdBy: session.userId,
         });
+        // Envio automático por email (opcional): só quando o morador
+        // indicou o email do visitante. Sem email configurado, o
+        // `EmailService` devolve `sent: false` e o link é devolvido
+        // na mesma com a URL para partilha manual — nunca se diz que
+        // o email saiu quando não saiu. O email do visitante não é
+        // guardado: só existe neste envio (transiente).
+        let emailSent = false;
+        if (input.visitorEmail !== null) {
+          const organization = await this.loadOrganizationForEmail(
+            executor,
+            session.tenantId,
+          );
+          const emailResult = await this.emailService.sendGuestLink({
+            toEmail: input.visitorEmail,
+            visitorName: input.visitorName,
+            organizationName: organization.name,
+            unitCode: unit.code,
+            guestLinkUrl: created.url,
+            validFrom: input.validFrom,
+            validUntil: input.validUntil,
+            timeZone: organization.timezone ?? undefined,
+          });
+          emailSent = emailResult.sent;
+        }
+        return { ...created, emailSent };
       },
     );
   }
@@ -481,7 +518,7 @@ export class GuestLinkService {
       maxUses: number | null;
       createdBy: string;
     },
-  ): Promise<GuestLinkCreatedView> {
+  ): Promise<Omit<GuestLinkCreatedView, 'emailSent'>> {
     const token = randomBytes(32).toString('base64url');
     const tokenHash = hashGuestLinkToken(token);
     let inserted: QueryResult<GuestLinkRow>;
@@ -527,6 +564,30 @@ export class GuestLinkService {
       ...mapGuestLinkRow({ ...row, unit_code: input.unit.code }),
       url: `${guestAppBaseUrl()}/convidado?token=${token}`,
     };
+  }
+
+  /**
+   * Nome e fuso horário do condomínio, para o email do link (o nome
+   * vai no assunto/corpo e o fuso formata a janela de validade).
+   * A sessão de tenant já provou que o condomínio existe e está
+   * ativo, por isso a ausência aqui é um erro interno, não 404.
+   */
+  private async loadOrganizationForEmail(
+    executor: QueryExecutor,
+    tenantId: string,
+  ): Promise<OrganizationRow> {
+    const found = await executor.query<OrganizationRow>(
+      `-- guest-link:org-for-email
+       SELECT name, timezone
+         FROM moravoz_core.organizations
+        WHERE id = $1`,
+      [tenantId],
+    );
+    const row = found.rows[0];
+    if (!row) {
+      throw new NotFoundException('Condomínio não encontrado.');
+    }
+    return row;
   }
 
   /**
