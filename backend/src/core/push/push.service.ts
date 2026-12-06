@@ -29,7 +29,14 @@ export interface IncomingCallPushReport {
  * `targetUserId`), todos os utilizadores com vínculo ativo na unidade
  * chamada — os mesmos que recebem o push. O registo é idempotente:
  * o índice único `(tenant_id, call_id, user_id)` impede duplicar a
- * notificação de uma chamada reenviada (`ON CONFLICT DO NOTHING`).
+ * notificação de uma chamada reenviada. O `ON CONFLICT` é SEM lista
+ * de colunas: a inferência (`ON CONFLICT (colunas)`) exige SELECT na
+ * tabela, privilégio que o pool `moravoz_global_admin` NÃO tem por
+ * desenho da migração 0015 (INSERT-only; SELECT+UPDATE são do
+ * `moravoz_app`) — com a lista, cada chamada falhava o registo com
+ * `permission denied for table mobile_notifications`. Sem a lista, o
+ * `DO NOTHING` usa o único índice único da tabela como árbitro, por
+ * isso a idempotência mantém-se.
  */
 const RECORD_NOTIFICATION_SQL = `
   INSERT INTO moravoz_core.mobile_notifications
@@ -46,7 +53,7 @@ const RECORD_NOTIFICATION_SQL = `
          AND m.unit_id = $3
          AND m.status = 'active'
     ) r
-  ON CONFLICT (tenant_id, call_id, user_id) DO NOTHING
+  ON CONFLICT DO NOTHING
 `;
 
 /**

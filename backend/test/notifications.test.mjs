@@ -466,10 +466,17 @@ test('PushService.sendIncomingCall: regista a notificação mesmo sem tokens FCM
   );
   assert.equal(inserts.length, 1);
   const { text, params } = inserts[0];
-  assert.match(
-    text,
-    /ON CONFLICT \(tenant_id, call_id, user_id\) DO NOTHING/,
-  );
+  // `ON CONFLICT` SEM lista de colunas: a inferência
+  // (`ON CONFLICT (colunas)`) exige SELECT na tabela, privilégio que
+  // o pool `moravoz_global_admin` não tem (migração 0015: INSERT-only).
+  // Com a lista, o registo falhava em produção com `permission denied`
+  // e nenhuma notificação era criada. Sem a lista, o `DO NOTHING` usa
+  // o único índice único da tabela como árbitro — a idempotência
+  // mantém-se. A suite corre contra um executor mockado, por isso não
+  // consegue detetar o erro de privilégios: a forma do SQL é afirmada
+  // aqui como guarda de regressão.
+  assert.match(text, /ON CONFLICT DO NOTHING/);
+  assert.doesNotMatch(text, /ON CONFLICT\s*\(/);
   assert.match(text, /FROM moravoz_core\.organization_memberships m/);
   assert.match(text, /m\.status = 'active'/);
   assert.deepEqual(params, [
