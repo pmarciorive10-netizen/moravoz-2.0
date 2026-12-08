@@ -22,11 +22,13 @@
 import messaging from '@react-native-firebase/messaging';
 import notifee, { EventType } from '@notifee/react-native';
 import {
+  NOTIFICATION_ACTION_ANSWER,
   NOTIFICATION_ACTION_DECLINE,
   declineCallFromNotification,
   displayIncomingCallNotification,
   parseIncomingCallMessage,
   parseNotifeeCallData,
+  storePendingAutoAccept,
 } from './push-notifications';
 
 /** Regista o handler de mensagens FCM em segundo plano (uma só vez). */
@@ -37,18 +39,30 @@ export function registerPushBackgroundHandler(): void {
       await displayIncomingCallNotification(call);
     }
   });
-  // Ações da notificação com o app fechado/em segundo plano: só a
-  // recusa chega aqui (o "Atender" abre o app e o App trata dele).
+  // Ações da notificação com o app fechado/em segundo plano. A
+  // recusa chega aqui e recusa por REST sem abrir o app. O
+  // "Atender" também chega aqui quando o app está em segundo plano
+  // (não fechado): o evento NÃO vai para o `onForegroundEvent` nem
+  // fica como notificação inicial, por isso a correção anterior
+  // (ler `getInitialPushCall` ao voltar ao primeiro plano) não o
+  // via — o app abria na tela da chamada e o morador tinha de tocar
+  // em Atender outra vez. Este handler corre num contexto headless
+  // (sem estado do React nem socket), por isso não pode atender
+  // aqui: guarda a intenção (`storePendingAutoAccept`) e o App lê-a
+  // ao voltar ao primeiro plano e atende sozinho. O `launchActivity`
+  // do botão continua a abrir o app.
   notifee.onBackgroundEvent(async ({ type, detail }) => {
     if (type !== EventType.ACTION_PRESS) {
       return;
     }
-    if (detail.pressAction?.id !== NOTIFICATION_ACTION_DECLINE) {
+    const call = parseNotifeeCallData(detail.notification?.data);
+    if (!call) {
       return;
     }
-    const call = parseNotifeeCallData(detail.notification?.data);
-    if (call) {
+    if (detail.pressAction?.id === NOTIFICATION_ACTION_DECLINE) {
       await declineCallFromNotification(call);
+    } else if (detail.pressAction?.id === NOTIFICATION_ACTION_ANSWER) {
+      await storePendingAutoAccept(call);
     }
   });
 }

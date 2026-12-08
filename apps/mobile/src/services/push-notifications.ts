@@ -44,6 +44,7 @@ import notifee, {
   EventType,
   type Notification,
 } from '@notifee/react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { declineCall, registerPushToken, unregisterPushToken } from './api';
 import { readToken } from './auth-storage';
 import type { IncomingCallEvent } from './calls';
@@ -482,6 +483,71 @@ export function subscribeToPushCalls(
 }
 
 /**
+ * Intenção de "Atender" guardada pelo handler em segundo plano (ver
+ * `push-background.ts`): com o app em segundo plano, o toque em
+ * "Atender" chega ao `onBackgroundEvent` do Notifee — não ao
+ * `onForegroundEvent` nem ao `getInitialNotification` (que só cobre
+ * o arranque a frio). O handler headless não pode atender sozinho
+ * (sem estado do React nem socket), por isso guarda a intenção aqui
+ * e o App lê-a ao voltar ao primeiro plano. Consumo único e com
+ * prazo (120 s): uma intenção velha nunca atende uma chamada que
+ * já acabou.
+ */
+const PENDING_AUTO_ACCEPT_KEY = '@moravoz/pending-auto-accept';
+const PENDING_AUTO_ACCEPT_MAX_AGE_MS = 120_000;
+
+export async function storePendingAutoAccept(
+  call: IncomingCallEvent,
+): Promise<void> {
+  try {
+    await AsyncStorage.setItem(
+      PENDING_AUTO_ACCEPT_KEY,
+      JSON.stringify({ call, at: Date.now() }),
+    );
+  } catch {
+    // Sem a intenção guardada, o App abre na tela da chamada e o
+    // morador atende com o botão — o comportamento anterior.
+  }
+}
+
+export async function readPendingAutoAccept(): Promise<PushCallDelivery | null> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_AUTO_ACCEPT_KEY);
+    if (!raw) {
+      return null;
+    }
+    await AsyncStorage.removeItem(PENDING_AUTO_ACCEPT_KEY);
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    const record = parsed as { call?: unknown; at?: unknown };
+    if (typeof record.at !== 'number' || Date.now() - record.at > PENDING_AUTO_ACCEPT_MAX_AGE_MS) {
+      return null;
+    }
+    if (!record.call || typeof record.call !== 'object') {
+      return null;
+    }
+    // Revalida a chamada guardada com o mesmo parser das mensagens
+    // FCM — uma intenção corrompida nunca vira auto-accept.
+    const stored = record.call as Record<string, unknown>;
+    const call = parseIncomingCallMessage({
+      type: INCOMING_CALL_MESSAGE_TYPE,
+      callId: stored['callId'],
+      roomId: stored['roomId'],
+      visitorName: stored['visitorName'],
+      unitCode: stored['unitCode'],
+      organizationName: stored['organizationName'],
+      targetUserId: stored['targetUserId'],
+      createdAt: stored['createdAt'],
+    } as FirebaseMessagingTypes.RemoteMessage['data']);
+    return call ? { call, autoAccept: true } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Chamada recebida que lançou o app a partir da notificação (app
  * fechado): a notificação do Notifee que o utilizador tocou, ou a
  * mensagem FCM inicial. Devolve `null` quando o app não foi lançado
@@ -489,6 +555,10 @@ export function subscribeToPushCalls(
  * socket de sinalização ligar (o toque por socket já passou quando o
  * app estava fechado). Quando o lançamento veio do botão "Atender"
  * da notificação, `autoAccept` vem `true` (o App atende sozinho).
+ * Com o app em segundo plano (não fechado), nenhuma das duas
+ * leituras acima devolve nada — ver o comentário do AppState em
+ * `App.tsx` — por isso lê-se por fim a intenção guardada pelo
+ * handler em segundo plano (`readPendingAutoAccept`).
  */
 export async function getInitialPushCall(): Promise<PushCallDelivery | null> {
   try {
@@ -508,8 +578,11 @@ export async function getInitialPushCall(): Promise<PushCallDelivery | null> {
   try {
     const initialMessage = await messaging().getInitialNotification();
     const call = parseIncomingCallMessage(initialMessage?.data);
-    return call ? { call, autoAccept: false } : null;
+    if (call) {
+      return { call, autoAccept: false };
+    }
   } catch {
-    return null;
+    // Continua para a intenção guardada em segundo plano.
   }
+  return readPendingAutoAccept();
 }

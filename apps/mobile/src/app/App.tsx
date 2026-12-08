@@ -466,11 +466,14 @@ export function App() {
   // O app voltou ao primeiro plano depois de o morador tocar em
   // "Atender" na notificação com o app em segundo plano: nesse
   // estado, o evento ACTION_PRESS vai para o handler em segundo
-  // plano do Notifee (que ignora o "Atender") e o App nunca o vê
-  // pelo `onForegroundEvent` — mas o toque fica como notificação
-  // inicial. Relê-la aqui para o auto-accept não se perder. Sem
-  // isto, o app abria na tela da chamada (o socket já a tinha
-  // entregue) e o morador tinha de tocar em Atender outra vez.
+  // plano do Notifee e o App nunca o vê pelo `onForegroundEvent`.
+  // A primeira versão desta correção assumia que o toque ficava
+  // como notificação inicial (`getInitialNotification`) — mas isso
+  // só vale no arranque a frio; em segundo plano não há notificação
+  // inicial, e o app abria na tela da chamada sem atender. Agora
+  // o handler em segundo plano guarda a intenção no AsyncStorage
+  // (`storePendingAutoAccept`) e `getInitialPushCall` lê-a aqui
+  // como último recurso, para o auto-accept não se perder.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state !== 'active') {
