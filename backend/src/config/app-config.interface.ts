@@ -91,6 +91,33 @@ export interface TurnConfig {
   readonly enabled: boolean;
 }
 
+/**
+ * Credenciais Tuya Cloud (IoT Platform) para acionar o portão por um
+ * Intelbras EWS 222 — ver `docs/architecture/gate-tuya.md`.
+ *
+ * - `accessId`/`accessSecret` são o Access ID/Secret do projeto cloud
+ *   da Tuya (nunca vão para logs nem respostas).
+ * - `endpoint` é a base regional da OpenAPI; Brasil = América =
+ *   `https://openapi.tuyaus.com` (o data center do projeto tem de ser o
+ *   da conta do app — ver o doc).
+ * - Sem os dois, a integração fica desativada (fail-safe) e `POST
+ *   /gate/open` num dispositivo `tuya` responde `device_offline` com
+ *   `result_code: 'tuya_not_configured'` — o caminho MQTT não é
+ *   afetado. O arranque nunca falha por falta de Tuya.
+ */
+export interface TuyaConfig {
+  /** Access ID do projeto cloud da Tuya ou `null` quando não configurado. */
+  readonly accessId: string | null;
+  /** Access Secret do projeto cloud da Tuya ou `null` quando não configurado. */
+  readonly accessSecret: string | null;
+  /** Base URL regional da OpenAPI da Tuya (América por omissão). */
+  readonly endpoint: string;
+  /** Timeout (ms) de cada chamada à API da Tuya. */
+  readonly requestTimeoutMs: number;
+  /** Atalho: há credenciais Tuya configuradas. */
+  readonly enabled: boolean;
+}
+
 export interface MqttConfig {
   /**
    * URL do broker MQTT (`mqtt://`, `mqtts://`, `ws://` ou `wss://`),
@@ -131,6 +158,7 @@ export interface AppConfig {
   readonly authJwt: AuthJwtConfig;
   readonly firebase: FirebaseConfig;
   readonly mqtt: MqttConfig;
+  readonly tuya: TuyaConfig;
   readonly turn: TurnConfig;
 }
 
@@ -158,6 +186,8 @@ export interface SafeAppConfigSummary {
   readonly firebaseConfigured: boolean;
   /** Há broker MQTT configurado (sem revelar URL nem credenciais). */
   readonly mqttConfigured: boolean;
+  /** Há credenciais Tuya configuradas (sem revelar valores). */
+  readonly tuyaConfigured: boolean;
   /** Há TURN configurado (sem revelar chave nem segredo). */
   readonly turnConfigured: boolean;
 }

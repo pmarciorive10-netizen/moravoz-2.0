@@ -66,11 +66,12 @@ export function isActivationType(value: unknown): value is ActivationType {
   );
 }
 
-/** Tipos de hardware (`gate_devices.device_type`, valores da 0001). */
+/** Tipos de hardware (`gate_devices.device_type`, valores da 0001 + 0016). */
 export const DEVICE_TYPES = [
   'esp32_relay',
   'esp32_intercom_bridge',
   'access_controller',
+  'tuya_switch',
 ] as const;
 
 export type DeviceType = (typeof DEVICE_TYPES)[number];
@@ -80,6 +81,31 @@ export function isDeviceType(value: unknown): value is DeviceType {
     typeof value === 'string' &&
     (DEVICE_TYPES as readonly string[]).includes(value)
   );
+}
+
+/**
+ * Provedores de comando do portão (`gate_devices.provider`, migration
+ * 0016): `mqtt` = módulo ESP32 pelo broker MQTT; `tuya` = Intelbras
+ * EWS 222 pela Tuya Cloud API.
+ */
+export const GATE_DEVICE_PROVIDERS = ['mqtt', 'tuya'] as const;
+
+export type GateDeviceProvider = (typeof GATE_DEVICE_PROVIDERS)[number];
+
+export function isGateDeviceProvider(
+  value: unknown,
+): value is GateDeviceProvider {
+  return (
+    typeof value === 'string' &&
+    (GATE_DEVICE_PROVIDERS as readonly string[]).includes(value)
+  );
+}
+
+/** Código de canal Tuya (`gate_devices.tuya_switch_code`). */
+export const TUYA_SWITCH_CODE_PATTERN = /^switch_[1-9][0-9]?$/;
+
+export function isTuyaSwitchCode(value: unknown): value is string {
+  return typeof value === 'string' && TUYA_SWITCH_CODE_PATTERN.test(value);
 }
 
 /**
@@ -150,6 +176,12 @@ export interface GateDeviceView {
   readonly deviceCode: string;
   readonly hardwareUid: string;
   readonly deviceType: DeviceType;
+  /** Provedor de comando (`mqtt` = ESP32; `tuya` = EWS 222). */
+  readonly provider: GateDeviceProvider;
+  /** Device id da Tuya (`tuya` apenas; `null` quando `mqtt`). */
+  readonly tuyaDeviceId: string | null;
+  /** Canal Tuya (`switch_1`/`switch_2`; `null` quando `mqtt`). */
+  readonly tuyaSwitchCode: string | null;
   readonly activationType: ActivationType;
   readonly relayChannel: number;
   readonly pulseDurationMs: number;
@@ -275,6 +307,9 @@ export interface CreateGateDeviceInput {
   readonly deviceCode: string | null;
   readonly hardwareUid: string;
   readonly deviceType: DeviceType;
+  readonly provider: GateDeviceProvider;
+  readonly tuyaDeviceId: string | null;
+  readonly tuyaSwitchCode: string | null;
   readonly activationType: ActivationType;
   readonly relayChannel: number;
   readonly pulseDurationMs: number;
@@ -286,6 +321,9 @@ type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export interface UpdateGateDeviceInput {
   readonly name?: string;
+  readonly provider?: GateDeviceProvider;
+  readonly tuyaDeviceId?: string | null;
+  readonly tuyaSwitchCode?: string | null;
   readonly activationType?: ActivationType;
   readonly relayChannel?: number;
   readonly pulseDurationMs?: number;
@@ -492,6 +530,57 @@ export function validateUpdateOrganizationInput(
   return patch;
 }
 
+/**
+ * Coerência provedor <-> campos Tuya de um módulo (a mesma regra do
+ * CHECK `chk_gate_devices_tuya_fields` da migration 0016, validada
+ * antes de chegar ao banco): um módulo `tuya` é sempre
+ * `tuya_switch` com device id + canal, e o canal corresponde ao
+ * canal do relé (`switch_1` ↔ canal 1); um módulo `mqtt` nunca tem
+ * campos Tuya. Usada na criação e, no serviço, sobre a linha fundida
+ * na atualização.
+ */
+export function assertGateDeviceTuyaCoherence(input: {
+  provider: GateDeviceProvider;
+  deviceType: DeviceType;
+  relayChannel: number;
+  tuyaDeviceId: string | null;
+  tuyaSwitchCode: string | null;
+}): void {
+  // Tolerante a `undefined` (linhas de teste sem as colunas novas):
+  // "ausente" é `null`, nunca `undefined`.
+  const tuyaDeviceId = input.tuyaDeviceId ?? null;
+  const tuyaSwitchCode = input.tuyaSwitchCode ?? null;
+  if (input.provider === 'tuya') {
+    if (input.deviceType !== 'tuya_switch') {
+      throw badRequest('Um módulo "tuya" tem de ter o tipo "tuya_switch".');
+    }
+    if (!tuyaDeviceId) {
+      throw badRequest(
+        'Um módulo "tuya" tem de ter o "device id" da Tuya.',
+      );
+    }
+    if (!tuyaSwitchCode) {
+      throw badRequest(
+        'Um módulo "tuya" tem de ter o canal Tuya ("switch_1" ou "switch_2").',
+      );
+    }
+    if (tuyaSwitchCode !== `switch_${input.relayChannel}`) {
+      throw badRequest(
+        'O canal Tuya tem de corresponder ao canal do relé (ex.: canal 1 → "switch_1").',
+      );
+    }
+    return;
+  }
+  if (input.deviceType === 'tuya_switch') {
+    throw badRequest('O tipo "tuya_switch" exige o provedor "tuya".');
+  }
+  if (tuyaDeviceId !== null || tuyaSwitchCode !== null) {
+    throw badRequest(
+      'Os campos da Tuya só podem ser informados com o provedor "tuya".',
+    );
+  }
+}
+
 export function validateCreateGateDeviceInput(
   body: unknown,
 ): CreateGateDeviceInput {
@@ -519,23 +608,61 @@ export function validateCreateGateDeviceInput(
       'O campo "tipo de acionamento" tem de ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
     );
   }
+  let provider: GateDeviceProvider = 'mqtt';
+  if (body.provider !== undefined && body.provider !== null) {
+    if (!isGateDeviceProvider(body.provider)) {
+      throw badRequest(
+        'O campo "provedor" tem de ser "mqtt" ou "tuya".',
+      );
+    }
+    provider = body.provider;
+  }
   let deviceType: DeviceType = 'esp32_relay';
   if (body.deviceType !== undefined && body.deviceType !== null) {
     if (!isDeviceType(body.deviceType)) {
       throw badRequest(
-        'O campo "tipo de módulo" tem de ser "esp32_relay", "esp32_intercom_bridge" ou "access_controller".',
+        'O campo "tipo de módulo" tem de ser "esp32_relay", "esp32_intercom_bridge", "access_controller" ou "tuya_switch".',
       );
     }
     deviceType = body.deviceType;
   }
+  if (
+    provider === 'tuya' &&
+    (body.deviceType === undefined || body.deviceType === null)
+  ) {
+    // Sem tipo explícito, um módulo Tuya é sempre `tuya_switch`.
+    deviceType = 'tuya_switch';
+  }
   const relayChannel = optionalInteger(body.relayChannel, 'canal do relé', 1, 16) ?? 1;
   const pulseDurationMs =
     optionalInteger(body.pulseDurationMs, 'duração do pulso (ms)', 100, 15000) ?? 1000;
+  const tuyaDeviceId = optionalTrimmedString(body.tuyaDeviceId, 'device id da Tuya', 64);
+  if (tuyaDeviceId !== null && !/^[A-Za-z0-9]{6,64}$/.test(tuyaDeviceId)) {
+    throw badRequest(
+      'O campo "device id da Tuya" só aceita letras e números (6 a 64 caracteres).',
+    );
+  }
+  const tuyaSwitchCode = optionalTrimmedString(body.tuyaSwitchCode, 'canal Tuya', 16);
+  if (tuyaSwitchCode !== null && !isTuyaSwitchCode(tuyaSwitchCode)) {
+    throw badRequest(
+      'O campo "canal Tuya" tem de ser "switch_1", "switch_2" (ou outro "switch_N").',
+    );
+  }
+  assertGateDeviceTuyaCoherence({
+    provider,
+    deviceType,
+    relayChannel,
+    tuyaDeviceId,
+    tuyaSwitchCode,
+  });
   return {
     name,
     deviceCode,
     hardwareUid,
     deviceType,
+    provider,
+    tuyaDeviceId,
+    tuyaSwitchCode,
     activationType: body.activationType,
     relayChannel,
     pulseDurationMs,
@@ -553,6 +680,32 @@ export function validateUpdateGateDeviceInput(
   const patch: Mutable<UpdateGateDeviceInput> = {};
   if (body.name !== undefined) {
     patch.name = requiredTrimmedString(body.name, 'nome', 2, 120);
+  }
+  if (body.provider !== undefined) {
+    if (!isGateDeviceProvider(body.provider)) {
+      throw badRequest(
+        'O campo "provedor" tem de ser "mqtt" ou "tuya".',
+      );
+    }
+    patch.provider = body.provider;
+  }
+  if (body.tuyaDeviceId !== undefined) {
+    const tuyaDeviceId = optionalTrimmedString(body.tuyaDeviceId, 'device id da Tuya', 64);
+    if (tuyaDeviceId !== null && !/^[A-Za-z0-9]{6,64}$/.test(tuyaDeviceId)) {
+      throw badRequest(
+        'O campo "device id da Tuya" só aceita letras e números (6 a 64 caracteres).',
+      );
+    }
+    patch.tuyaDeviceId = tuyaDeviceId;
+  }
+  if (body.tuyaSwitchCode !== undefined) {
+    const tuyaSwitchCode = optionalTrimmedString(body.tuyaSwitchCode, 'canal Tuya', 16);
+    if (tuyaSwitchCode !== null && !isTuyaSwitchCode(tuyaSwitchCode)) {
+      throw badRequest(
+        'O campo "canal Tuya" tem de ser "switch_1", "switch_2" (ou outro "switch_N").',
+      );
+    }
+    patch.tuyaSwitchCode = tuyaSwitchCode;
   }
   if (body.activationType !== undefined) {
     if (!isActivationType(body.activationType)) {

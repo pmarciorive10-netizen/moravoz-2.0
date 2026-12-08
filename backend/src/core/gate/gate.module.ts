@@ -8,6 +8,8 @@ import {
 } from './gate-command-publisher';
 import { GateController } from './gate.controller';
 import { GateService } from './gate.service';
+import { TuyaClientService } from './tuya-client.service';
+import { TuyaGateCommandService } from './tuya-gate-command.service';
 
 /**
  * Abertura do portão (auditoria `gate_access_logs`).
@@ -25,6 +27,13 @@ import { GateService } from './gate.service';
  * Exporta o `GateService` para o módulo de senhas de acesso
  * (`AccessCodeModule`) e o de links de convidado (`GuestLinkModule`),
  * que despacham a abertura pelo mesmo caminho de `POST /gate/open`.
+ *
+ * O provedor Tuya (`TuyaClientService` + `TuyaGateCommandService`)
+ * comanda o EWS 222 pela Tuya Cloud API quando o dispositivo tem
+ * `provider = 'tuya'` (migration 0016; ver
+ * `docs/architecture/gate-tuya.md`). Sem credenciais Tuya
+ * configuradas o serviço fica desativado (fail-safe) e os comandos
+ * Tuya ficam registados como `device_offline`.
  */
 @Module({
   imports: [AuthModule],
@@ -33,6 +42,8 @@ import { GateService } from './gate.service';
     GateService,
     GateAckService,
     MqttGateCommandPublisher,
+    TuyaClientService,
+    TuyaGateCommandService,
     {
       provide: GATE_COMMAND_PUBLISHER_TOKEN,
       useExisting: MqttGateCommandPublisher,

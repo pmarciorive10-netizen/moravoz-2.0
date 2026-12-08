@@ -8,6 +8,7 @@ import type {
   MqttConfig,
   NodeEnvironment,
   SafeAppConfigSummary,
+  TuyaConfig,
   TurnConfig,
 } from './app-config.interface';
 
@@ -60,6 +61,10 @@ export class AppConfigService {
     return this.config.mqtt;
   }
 
+  get tuya(): TuyaConfig {
+    return this.config.tuya;
+  }
+
   get turn(): TurnConfig {
     return this.config.turn;
   }
@@ -93,6 +98,7 @@ export class AppConfigService {
         this.config.firebase.serviceAccountJson !== null ||
         this.config.firebase.serviceAccountPath !== null,
       mqttConfigured: this.config.mqtt.enabled,
+      tuyaConfigured: this.config.tuya.enabled,
       turnConfigured: this.config.turn.enabled,
     };
   }

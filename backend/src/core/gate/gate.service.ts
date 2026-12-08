@@ -17,6 +17,8 @@ import {
   GATE_COMMAND_PUBLISHER_TOKEN,
   type GateCommandPublisher,
 } from './gate-command-publisher';
+import { TuyaGateCommandService } from './tuya-gate-command.service';
+import type { TuyaPulseReason } from './tuya-gate-command.service';
 
 /** Papéis que podem pedir a abertura do portão. */
 export const GATE_OPEN_ROLES: readonly MembershipRole[] = [
@@ -40,15 +42,38 @@ export interface GateOpenResult {
   readonly gateDeviceId: string;
   readonly deviceCode: string;
   /**
-   * `dispatched` quando o broker MQTT confirma a receção do comando
-   * (PUBACK, QoS 1); `device_offline` nos outros casos — sem broker
-   * configurado (`result_code: 'device_offline_no_mqtt'`) ou com
-   * falha de publicação (`result_code: 'mqtt_publish_failed'`). Em
-   * nenhum dos casos se finge que o portão abriu.
+   * Provedor do dispositivo (`mqtt` = ESP32; `tuya` = EWS 222 via
+   * Tuya Cloud). O caminho de envio depende dele — ver
+   * `dispatchCommand`.
+   */
+  readonly provider: 'mqtt' | 'tuya';
+  /**
+   * `dispatched` quando o comando foi aceite pelo meio de envio
+   * (PUBACK do broker MQTT, ou aceitação pela nuvem Tuya);
+   * `device_offline` nos outros casos. Em nenhum dos casos se finge
+   * que o portão abriu — e no caso Tuya, `dispatched` significa SÓ
+   * que a nuvem aceitou ligar e desligar o canal, não que o relé
+   * executou (ver a mensagem da resposta).
    */
   readonly status: 'device_offline' | 'dispatched';
   readonly result: 'device_offline' | 'dispatched';
-  readonly resultCode: 'device_offline_no_mqtt' | 'mqtt_publish_failed' | null;
+  readonly resultCode:
+    | 'device_offline_no_mqtt'
+    | 'mqtt_publish_failed'
+    | 'tuya_not_configured'
+    | 'tuya_device_offline'
+    | 'tuya_device_not_found'
+    | 'tuya_request_failed'
+    | 'tuya_auth_failed'
+    | 'tuya_service_expired'
+    | 'pulse_failed'
+    | null;
+  /**
+   * Estado online do módulo na nuvem Tuya no momento do comando
+   * (`tuya` apenas; `null` quando desconhecido ou quando o provedor
+   * é `mqtt` — o MQTT não tem este sinal).
+   */
+  readonly deviceOnline: boolean | null;
   readonly callSessionId: string | null;
   readonly message: string;
 }
@@ -59,6 +84,9 @@ interface GateDeviceRow {
   readonly relay_channel: number;
   readonly pulse_duration_ms: number;
   readonly mqtt_topic_prefix: string;
+  readonly provider: string;
+  readonly tuya_device_id: string | null;
+  readonly tuya_switch_code: string | null;
   readonly status: string;
 }
 
@@ -67,6 +95,7 @@ interface GateDeviceListRow {
   readonly id: string;
   readonly name: string;
   readonly device_code: string;
+  readonly provider: string;
   readonly status: string;
   readonly last_seen_at: string | Date | null;
 }
@@ -82,6 +111,7 @@ export interface GateDeviceView {
   readonly id: string;
   readonly name: string;
   readonly deviceCode: string;
+  readonly provider: 'mqtt' | 'tuya';
   readonly status: string;
   readonly online: boolean;
   readonly lastSeenAt: string | null;
@@ -89,6 +119,28 @@ export interface GateDeviceView {
 
 /** Janela de "visto recentemente" para um módulo contar como online. */
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Mensagens honestas para cada falha do caminho Tuya (o `result_code`
+ * vai na auditoria; a mensagem vai na resposta — nenhuma finge que o
+ * portão abriu).
+ */
+const TUYA_RESULT_MESSAGES: Record<TuyaPulseReason, string> = {
+  tuya_not_configured:
+    'A integração Tuya não está configurada no backend (TUYA_ACCESS_ID/TUYA_ACCESS_SECRET): o comando foi registado na auditoria, mas o portão não abriu.',
+  tuya_device_offline:
+    'O módulo Tuya está offline na nuvem: o comando foi registado na auditoria, mas o portão não abriu.',
+  tuya_device_not_found:
+    'O módulo Tuya não foi encontrado no projeto cloud: o comando foi registado na auditoria, mas o portão não abriu.',
+  tuya_request_failed:
+    'Não foi possível falar com a nuvem Tuya: o comando foi registado na auditoria, mas o portão não abriu.',
+  tuya_auth_failed:
+    'A nuvem Tuya recusou a autenticação (Access ID/Secret inválidos ou token expirado): o comando foi registado na auditoria, mas o portão não abriu.',
+  tuya_service_expired:
+    'A assinatura IoT Core da Tuya expirou (trial por renovar no console da Tuya): o comando foi registado na auditoria, mas o portão não abriu.',
+  pulse_failed:
+    'O pulso Tuya não se completou (o canal pode ter ficado ligado — desliga-o no app Izy/Mibo Smart): o comando foi registado na auditoria.',
+};
 
 interface CallGateRow {
   readonly qr_call_point_id: string;
@@ -112,14 +164,16 @@ interface CallGateRow {
  *   dispositivo do condomínio quando o ponto não tem nenhum.
  * - Sem chamada, a origem é `web_admin` e usa-se o dispositivo
  *   indicado (`gateDeviceId`) ou o primeiro do condomínio.
- * - O comando é publicado pelo `GateCommandPublisher` (MQTT real
- *   quando há broker configurado; sem broker, a implementação
- *   desativada). Sem broker, o comando fica registado na auditoria
- *   append-only como `device_offline` (`result_code:
- *   'device_offline_no_mqtt'`) e NENHUM portão abre; com broker mas
- *   falha de publicação, o `result_code` é `'mqtt_publish_failed'`.
- *   A resposta diz isso com clareza — nunca se devolve `dispatched`
- *   sem um broker confirmar o envio.
+ * - O comando é enviado pelo provedor do dispositivo
+ *   (`gate_devices.provider`, migration 0016): `mqtt` publica pelo
+ *   `GateCommandPublisher` (MQTT real quando há broker configurado;
+ *   sem broker, a implementação desativada) e `tuya` dispara o pulso
+ *   pela Tuya Cloud API (`TuyaGateCommandService`). Sem meio de envio,
+ *   o comando fica registado na auditoria append-only como
+ *   `device_offline` e NENHUM portão abre. A resposta diz isso com
+ *   clareza — nunca se devolve `dispatched` sem o meio de envio
+ *   confirmar; no caso Tuya, `dispatched` significa só que a nuvem
+ *   aceitou o comando, não que o relé executou.
  */
 @Injectable()
 export class GateService {
@@ -128,6 +182,7 @@ export class GateService {
     private readonly authSessionService: AuthSessionService,
     @Inject(GATE_COMMAND_PUBLISHER_TOKEN)
     private readonly gateCommandPublisher: GateCommandPublisher,
+    private readonly tuyaGateCommandService: TuyaGateCommandService,
   ) {}
 
   async openGate(
@@ -192,7 +247,7 @@ export class GateService {
       async (executor, session: VerifiedAuthSession) => {
         const result = await executor.query(
           `-- gate:list-devices
-           SELECT id, name, device_code, status, last_seen_at
+           SELECT id, name, device_code, provider, status, last_seen_at
              FROM moravoz_core.gate_devices
             WHERE tenant_id = $1
               AND status <> 'revoked'
@@ -210,6 +265,7 @@ export class GateService {
             id: row.id,
             name: row.name,
             deviceCode: row.device_code,
+            provider: row.provider === 'tuya' ? 'tuya' : 'mqtt',
             status: row.status,
             online,
             lastSeenAt,
@@ -279,6 +335,15 @@ export class GateService {
    * auditoria append-only. Partilhado por `openGate`, pela abertura
    * por senha e pela abertura por link: a única diferença é a origem
    * e o ator.
+   *
+   * O meio de envio depende do provedor do dispositivo
+   * (`gate_devices.provider`, migration 0016):
+   * - `mqtt` (ESP32): o caminho de sempre — `GateCommandPublisher`
+   *   publica no tópico do módulo e espera o PUBACK.
+   * - `tuya` (EWS 222): `TuyaGateCommandService.pulseGateCommand`
+   *   liga o canal, espera o pulso e desliga-o pela Tuya Cloud API.
+   *   `dispatched` aqui significa SÓ que a nuvem aceitou ligar e
+   *   desligar — não que o relé executou (ver `gate-tuya.md`).
    */
   private async dispatchCommand(
     executor: QueryExecutor,
@@ -293,6 +358,9 @@ export class GateService {
     },
   ): Promise<GateOpenResult> {
     const commandId = randomUUID();
+    if (input.device.provider === 'tuya') {
+      return this.dispatchTuyaCommand(executor, input, commandId);
+    }
     const publish = await this.gateCommandPublisher.publishGateCommand({
       commandId,
       tenantId: input.tenantId,
@@ -306,10 +374,117 @@ export class GateService {
     // mas falha de publicação, o motivo fica no `result_code`.
     const result = publish.published ? 'dispatched' : 'device_offline';
     const resultCode = publish.published
-      ? undefined
+      ? null
       : publish.reason === 'publish_failed'
         ? 'mqtt_publish_failed'
         : 'device_offline_no_mqtt';
+    await this.insertDispatchAudit(executor, input, commandId, result, resultCode);
+    return {
+      commandId,
+      gateDeviceId: input.device.id,
+      deviceCode: input.device.device_code,
+      provider: 'mqtt',
+      status: result,
+      result,
+      resultCode,
+      deviceOnline: null,
+      callSessionId: input.callSessionId,
+      message: publish.published
+        ? 'Comando enviado ao dispositivo do portão.'
+        : publish.reason === 'publish_failed'
+          ? 'Não foi possível enviar o comando ao dispositivo do portão: o comando foi registado na auditoria, mas o portão não abriu.'
+          : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
+    };
+  }
+
+  /**
+   * Despacha um comando de abertura por Tuya Cloud (EWS 222).
+   *
+   * O CHECK `chk_gate_devices_tuya_fields` (migration 0016) garante
+   * que um dispositivo `tuya` tem sempre `tuya_device_id` e
+   * `tuya_switch_code`; a guarda abaixo só existe para o caso de
+   * uma linha anterior à migration ser lida sem as colunas.
+   */
+  private async dispatchTuyaCommand(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      device: GateDeviceRow;
+      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
+      triggeredByUserId: string | null;
+      triggeredByMembershipId: string | null;
+      callSessionId: string | null;
+      qrCallPointId: string | null;
+    },
+    commandId: string,
+  ): Promise<GateOpenResult> {
+    const base = {
+      commandId,
+      gateDeviceId: input.device.id,
+      deviceCode: input.device.device_code,
+      provider: 'tuya' as const,
+      callSessionId: input.callSessionId,
+    };
+    if (!input.device.tuya_device_id || !input.device.tuya_switch_code) {
+      await this.insertDispatchAudit(
+        executor,
+        input,
+        commandId,
+        'device_offline',
+        'tuya_request_failed',
+      );
+      return {
+        ...base,
+        status: 'device_offline',
+        result: 'device_offline',
+        resultCode: 'tuya_request_failed',
+        deviceOnline: null,
+        message:
+          'O dispositivo Tuya não tem device id nem canal configurados: o comando foi registado na auditoria, mas o portão não abriu.',
+      };
+    }
+    const pulse = await this.tuyaGateCommandService.pulseGateCommand({
+      deviceId: input.device.tuya_device_id,
+      switchCode: input.device.tuya_switch_code,
+      pulseDurationMs: input.device.pulse_duration_ms,
+    });
+    const result = pulse.ok ? 'dispatched' : 'device_offline';
+    const resultCode = pulse.ok ? null : pulse.reason;
+    await this.insertDispatchAudit(executor, input, commandId, result, resultCode);
+    return {
+      ...base,
+      status: result,
+      result,
+      resultCode,
+      deviceOnline: pulse.deviceOnline,
+      message: pulse.ok
+        ? 'Comando aceite pela nuvem Tuya: o canal foi ligado e desligado. ' +
+          'Isto NÃO confirma que o relé executou — confirma o estado do módulo no app Izy/Mibo Smart.' +
+          (pulse.switchOffAfterPulse === true
+            ? ' A leitura a seguir confirmou o canal desligado.'
+            : pulse.switchOffAfterPulse === false
+              ? ' Atenção: a leitura a seguir encontrou o canal ainda ligado — desliga-o no app.'
+              : '')
+        : TUYA_RESULT_MESSAGES[pulse.reason],
+    };
+  }
+
+  /** Regista o estágio `command_dispatch` na auditoria append-only. */
+  private async insertDispatchAudit(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      device: GateDeviceRow;
+      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
+      triggeredByUserId: string | null;
+      triggeredByMembershipId: string | null;
+      callSessionId: string | null;
+      qrCallPointId: string | null;
+    },
+    commandId: string,
+    result: 'device_offline' | 'dispatched',
+    resultCode: GateOpenResult['resultCode'],
+  ): Promise<void> {
     await executor.query(
       `-- gate:insert-access-log
        INSERT INTO moravoz_core.gate_access_logs
@@ -333,20 +508,6 @@ export class GateService {
         resultCode ?? null,
       ],
     );
-    return {
-      commandId,
-      gateDeviceId: input.device.id,
-      deviceCode: input.device.device_code,
-      status: result,
-      result,
-      resultCode: resultCode ?? null,
-      callSessionId: input.callSessionId,
-      message: publish.published
-        ? 'Comando enviado ao dispositivo do portão.'
-        : publish.reason === 'publish_failed'
-          ? 'Não foi possível enviar o comando ao dispositivo do portão: o comando foi registado na auditoria, mas o portão não abriu.'
-          : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
-    };
   }
 
   private async findActiveMembershipId(
@@ -435,7 +596,8 @@ export class GateService {
   ): Promise<GateDeviceRow> {
     const first = await executor.query(
       `-- gate:first-device
-       SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix, status
+       SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+              provider, tuya_device_id, tuya_switch_code, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
           AND status IN ('active', 'provisioning')
@@ -458,7 +620,8 @@ export class GateService {
     deviceId: string,
   ): Promise<GateDeviceRow | null> {
     const result = await executor.query(
-      `SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix, status
+      `SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+              provider, tuya_device_id, tuya_switch_code, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
           AND id = $2`,

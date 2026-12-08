@@ -34,6 +34,16 @@ o módulo confirma de volta. Contrato de tipos em
   `moravoz-prod-`). Sessão limpa (`clean: true`), keepalive 30 s,
   reconexão automática de 1 s.
 
+## Portão por Tuya Cloud (Intelbras EWS 222)
+
+O EWS 222 **não** usa este caminho MQTT: é comandado pela Tuya
+Cloud API (ver `docs/architecture/gate-tuya.md`). O dispositivo de
+portão tem `provider = 'tuya'` (migration 0016) e o
+`GateService.dispatchCommand` desvia para o
+`TuyaGateCommandService` (ligar → esperar o pulso → desligar), em
+vez de publicar no broker. O caminho MQTT desta página fica intacto
+para os módulos ESP32 (`provider = 'mqtt'`).
+
 ## Configuração (só env vars — nunca segredos no repo)
 
 | Var | Obrigatória | Omisso | Notas |
@@ -230,7 +240,7 @@ só com opt-in):
   (`openssl s_client` a `broker.emqx.io:8883` falha igual, sem código
   nosso). Corre-se numa rede normal ou no Render.
 
-Suite completa: `node --test test/*.test.mjs` (162 a passar + 1
+Suite completa: `node --test test/*.test.mjs` (259 a passar + 1
 skipped opt-in); typecheck: `tsc --noEmit` limpo.
 
 ## O que falta alinhar com o firmware
@@ -253,7 +263,14 @@ skipped opt-in); typecheck: `tsc --noEmit` limpo.
   ele já tem (Basic ESP8266 e MINIR4 ESP32-C3) ficam para depois
   (instalações de clientes): nenhum tem saída de contacto seco de
   fábrica — o botão do portão precisa de um relé de contacto seco
-  intermédio entre o Sonoff e o portão.
+  intermédio entre o Sonoff e o portão. **Novo (08/12/2026): o Marcio
+  tem um Intelbras EWS 222** (2 canais, Wi-Fi, app Izy/Mibo Smart) e
+  já o emparelhou no app e confirmou que responde a ligar/desligar —
+  ver `docs/architecture/gate-tuya.md`. Tal como os Sonoff, as saídas
+  L1/L2 são com tensão de rede (não são contacto seco): precisa do
+  relé intermediário e da integração Tuya no backend (feita; faltam
+  os passos do Marcio — conta/projeto cloud, ligação da conta do
+  app, device id e credenciais no Render).
 - **Produção:** falta criar a conta EMQX Cloud Serverless e pôr
   `MQTT_BROKER_URL`/`MQTT_USERNAME`/`MQTT_PASSWORD` nas env vars do
   `moravoz-backend-prod` no Render (nunca no repo). Sem isso, a

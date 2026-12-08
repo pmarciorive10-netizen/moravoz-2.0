@@ -16,6 +16,7 @@ import {
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
+  assertGateDeviceTuyaCoherence,
   isAuditCategory,
   isOrganizationType,
   slugifyOrganizationName,
@@ -30,6 +31,7 @@ import {
   type CreateGateDeviceInput,
   type CreateOrganizationInput,
   type CreateUnitInput,
+  type GateDeviceProvider,
   type GateDeviceView,
   type OrganizationType,
   type OrganizationView,
@@ -82,6 +84,9 @@ interface GateDeviceRow {
   readonly device_code: string;
   readonly hardware_uid: string;
   readonly device_type: string;
+  readonly provider: string;
+  readonly tuya_device_id: string | null;
+  readonly tuya_switch_code: string | null;
   readonly activation_type: string;
   readonly relay_channel: number | string;
   readonly pulse_duration_ms: number | string;
@@ -178,6 +183,9 @@ function mapGateDeviceRow(row: GateDeviceRow): GateDeviceView {
     deviceCode: row.device_code,
     hardwareUid: row.hardware_uid,
     deviceType: row.device_type as GateDeviceView['deviceType'],
+    provider: (row.provider === 'tuya' ? 'tuya' : 'mqtt') as GateDeviceProvider,
+    tuyaDeviceId: row.tuya_device_id ?? null,
+    tuyaSwitchCode: row.tuya_switch_code ?? null,
     activationType: row.activation_type as GateDeviceView['activationType'],
     relayChannel: toNumber(row.relay_channel) ?? 1,
     pulseDurationMs: toNumber(row.pulse_duration_ms) ?? 1000,
@@ -224,6 +232,7 @@ const ORGANIZATION_SELECT = `
 
 const GATE_DEVICE_SELECT = `
   SELECT id, tenant_id, name, device_code, hardware_uid, device_type,
+         provider, tuya_device_id, tuya_switch_code,
          activation_type, relay_channel, pulse_duration_ms, wifi_ssid,
          firmware_version, status, last_seen_at, created_at, updated_at
     FROM moravoz_core.gate_devices`;
@@ -781,11 +790,13 @@ export class AdminService {
           `-- admin:insert-gate-device
            INSERT INTO moravoz_core.gate_devices
              (tenant_id, name, device_code, hardware_uid, device_type,
+              provider, tuya_device_id, tuya_switch_code,
               activation_type, relay_channel, pulse_duration_ms,
               mqtt_client_id, mqtt_topic_prefix, firmware_version,
               wifi_ssid, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'provisioning')
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'provisioning')
            RETURNING id, tenant_id, name, device_code, hardware_uid, device_type,
+             provider, tuya_device_id, tuya_switch_code,
              activation_type, relay_channel, pulse_duration_ms, wifi_ssid,
              firmware_version, status, last_seen_at, created_at, updated_at`,
           [
@@ -794,6 +805,9 @@ export class AdminService {
             deviceCode,
             input.hardwareUid,
             input.deviceType,
+            input.provider,
+            input.tuyaDeviceId,
+            input.tuyaSwitchCode,
             input.activationType,
             input.relayChannel,
             input.pulseDurationMs,
@@ -820,7 +834,10 @@ export class AdminService {
         entityName: inserted.name,
         details:
           `${org.name} · ${ACTIVATION_TYPE_LABELS[input.activationType]} · ` +
-          `pulso ${input.pulseDurationMs} ms · ${deviceCode}`,
+          `pulso ${input.pulseDurationMs} ms · ${deviceCode}` +
+          (input.provider === 'tuya'
+            ? ` · Tuya ${input.tuyaSwitchCode ?? ''}`
+            : ''),
       });
       return mapGateDeviceRow(inserted);
     });
@@ -845,6 +862,16 @@ export class AdminService {
       );
       const merged = {
         name: patch.name ?? current.name,
+        provider: patch.provider ?? current.provider,
+        tuyaDeviceId:
+          patch.tuyaDeviceId !== undefined
+            ? patch.tuyaDeviceId
+            : current.tuyaDeviceId,
+        tuyaSwitchCode:
+          patch.tuyaSwitchCode !== undefined
+            ? patch.tuyaSwitchCode
+            : current.tuyaSwitchCode,
+        deviceType: current.deviceType,
         activationType: patch.activationType ?? current.activationType,
         relayChannel: patch.relayChannel ?? current.relayChannel,
         pulseDurationMs: patch.pulseDurationMs ?? current.pulseDurationMs,
@@ -855,17 +882,37 @@ export class AdminService {
             : current.firmwareVersion,
         status: patch.status ?? current.status,
       };
+      // Mudar o provedor implica mudar o hardware: um módulo Tuya é
+      // sempre `tuya_switch`; ao voltar a `mqtt`, volta a `esp32_relay`.
+      if (merged.provider === 'tuya') {
+        merged.deviceType = 'tuya_switch';
+      } else if (merged.deviceType === 'tuya_switch') {
+        merged.deviceType = 'esp32_relay';
+      }
+      assertGateDeviceTuyaCoherence({
+        provider: merged.provider,
+        deviceType: merged.deviceType,
+        relayChannel: merged.relayChannel,
+        tuyaDeviceId: merged.tuyaDeviceId,
+        tuyaSwitchCode: merged.tuyaSwitchCode,
+      });
       await executor.query(
         `-- admin:update-gate-device
          UPDATE moravoz_core.gate_devices
-            SET name = $3, activation_type = $4, relay_channel = $5,
-                pulse_duration_ms = $6, wifi_ssid = $7,
-                firmware_version = $8, status = $9
+            SET name = $3, device_type = $4, provider = $5,
+                tuya_device_id = $6, tuya_switch_code = $7,
+                activation_type = $8, relay_channel = $9,
+                pulse_duration_ms = $10, wifi_ssid = $11,
+                firmware_version = $12, status = $13
           WHERE tenant_id = $1 AND id = $2`,
         [
           organizationId,
           deviceId,
           merged.name,
+          merged.deviceType,
+          merged.provider,
+          merged.tuyaDeviceId,
+          merged.tuyaSwitchCode,
           merged.activationType,
           merged.relayChannel,
           merged.pulseDurationMs,
@@ -877,6 +924,14 @@ export class AdminService {
       const changes: string[] = [];
       if (merged.name !== current.name) {
         changes.push(`Nome: ${current.name} → ${merged.name}`);
+      }
+      if (merged.provider !== current.provider) {
+        changes.push(`Provedor: ${current.provider} → ${merged.provider}`);
+      }
+      if (merged.tuyaSwitchCode !== current.tuyaSwitchCode) {
+        changes.push(
+          `Canal Tuya: ${current.tuyaSwitchCode ?? '—'} → ${merged.tuyaSwitchCode ?? '—'}`,
+        );
       }
       if (merged.activationType !== current.activationType) {
         changes.push(

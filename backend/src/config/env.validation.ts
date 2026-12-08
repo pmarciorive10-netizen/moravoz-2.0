@@ -7,6 +7,7 @@ import type {
   DatabaseSslMode,
   MqttConfig,
   NodeEnvironment,
+  TuyaConfig,
   TurnConfig,
 } from './app-config.interface';
 
@@ -278,6 +279,74 @@ function parseTurnConfig(
 }
 
 /**
+ * Valida a configuração Tuya Cloud do portão (opcional e fail-safe).
+ *
+ * - Sem `TUYA_ACCESS_ID` nem `TUYA_ACCESS_SECRET`, a integração fica
+ *   desativada e `POST /gate/open` num dispositivo `tuya` responde
+ *   `device_offline` — o arranque nunca falha por falta de Tuya e o
+ *   caminho MQTT não é afetado.
+ * - Com um dos dois, o outro é obrigatório (vêm em par).
+ * - `TUYA_ENDPOINT` é a base regional da OpenAPI; Brasil = América =
+ *   `https://openapi.tuyaus.com` (omissão). Tem de ser `https://` e
+ *   um dos hosts oficiais da Tuya (`openapi.tuyaus.com`,
+ *   `openapi.tuyaeu.com`, `openapi.tuyacn.com`, `openapi.tuyain.com`
+ *   ou as variantes `-us-e`/`-weaz`/`-ueaz`).
+ * - Nenhum valor sensível aparece nas mensagens de erro — ver
+ *   `docs/architecture/gate-tuya.md`.
+ */
+function parseTuyaConfig(
+  env: NodeJS.ProcessEnv,
+  issues: string[],
+): TuyaConfig {
+  const accessId = env['TUYA_ACCESS_ID']?.trim() || null;
+  const accessSecret = env['TUYA_ACCESS_SECRET']?.trim() || null;
+  const endpoint =
+    env['TUYA_ENDPOINT']?.trim() || 'https://openapi.tuyaus.com';
+  const requestTimeoutMs = readPositiveInt(
+    env,
+    'TUYA_REQUEST_TIMEOUT_MS',
+    5000,
+    1000,
+    30000,
+    issues,
+  );
+
+  if ((accessId === null) !== (accessSecret === null)) {
+    issues.push(
+      'TUYA_ACCESS_ID e TUYA_ACCESS_SECRET devem ser definidos em par',
+    );
+  }
+  if (accessId && !/^[A-Za-z0-9]{8,64}$/.test(accessId)) {
+    issues.push('TUYA_ACCESS_ID tem um formato inválido');
+  }
+  let parsedEndpoint: URL | null = null;
+  try {
+    parsedEndpoint = new URL(endpoint);
+  } catch {
+    parsedEndpoint = null;
+  }
+  if (!parsedEndpoint || parsedEndpoint.protocol !== 'https:') {
+    issues.push('TUYA_ENDPOINT deve ser uma URL https válida');
+  } else if (
+    !/^(openapi\.tuyaus\.com|openapi-us-e\.tuyaus\.com|openapi\.tuyaeu\.com|openapi-weaz\.tuyaeu\.com|openapi\.tuyacn\.com|openapi\.tuyain\.com)$/.test(
+      parsedEndpoint.hostname,
+    )
+  ) {
+    issues.push(
+      'TUYA_ENDPOINT tem de ser um host oficial da OpenAPI da Tuya (ex.: https://openapi.tuyaus.com)',
+    );
+  }
+
+  return Object.freeze({
+    accessId,
+    accessSecret,
+    endpoint,
+    requestTimeoutMs,
+    enabled: accessId !== null && accessSecret !== null,
+  });
+}
+
+/**
  * Valida a configuração MQTT do portão (opcional e fail-safe).
  *
  * - Sem `MQTT_BROKER_URL`, o publicador fica desativado e `POST
@@ -490,6 +559,8 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
 
   const mqtt = parseMqttConfig(env, issues);
 
+  const tuya = parseTuyaConfig(env, issues);
+
   const turn = parseTurnConfig(env, issues);
 
   if (issues.length > 0) {
@@ -522,6 +593,7 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
       serviceAccountPath: firebaseServiceAccountPath,
     }),
     mqtt,
+    tuya,
     turn,
   });
 }
