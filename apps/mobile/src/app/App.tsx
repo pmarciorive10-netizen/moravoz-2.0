@@ -71,6 +71,7 @@ import { startRingtone, stopRingtone } from '../services/ringtone';
 import {
   cancelIncomingCallNotification,
   getInitialPushCall,
+  readPendingAutoAccept,
   registerCurrentPushToken,
   subscribeToPushCalls,
   unregisterCurrentPushToken,
@@ -167,6 +168,10 @@ export function App() {
   // mesma notificação em leituras repetidas (o App relê-a ao voltar
   // ao primeiro plano), por isso cada callId só é tratado uma vez.
   const handledInitialCallIdsRef = useRef<Set<string>>(new Set());
+  // Chamadas já resolvidas (atendidas, recusadas ou expiradas): uma
+  // leitura tardia da intenção guardada ("Atender" com o app em
+  // segundo plano) nunca as mostra de novo.
+  const resolvedCallIdsRef = useRef<Set<string>>(new Set());
   // O socket foi desligado pelo servidor e já se tentou renovar a
   // sessão para ligar de novo (uma só tentativa por desligamento:
   // sem isto, um token recusado entraria em ciclo de renovação).
@@ -285,17 +290,32 @@ export function App() {
   const handlePushDelivery = useCallback(
     (delivery: PushCallDelivery) => {
       const callId = delivery.call.callId;
+      // A chamada já terminou (recusada, atendida noutro lado ou
+      // expirada): uma leitura tardia da intenção guardada nunca a
+      // mostra de novo.
       if (
-        handledInitialCallIdsRef.current.has(callId) ||
+        resolvedCallIdsRef.current.has(callId) ||
         activeCallRef.current?.callId === callId
       ) {
         return;
       }
+      const alreadyHandled = handledInitialCallIdsRef.current.has(callId);
       handledInitialCallIdsRef.current.add(callId);
       if (delivery.autoAccept) {
         pendingAutoAcceptRef.current = callId;
+        // A tela pode já estar a mostrar esta chamada (veio pelo
+        // socket, ou uma leitura anterior entregou-a sem
+        // auto-accept): nesse caso `showIncomingCall` não muda
+        // nenhum estado e o efeito de auto-accept, que só corre
+        // após um render, nunca dispara. Forçar um render com o
+        // mesmo conteúdo para o efeito correr e atender sozinho.
+        setIncomingCall((current) =>
+          current && current.callId === callId ? { ...current } : current,
+        );
       }
-      showIncomingCall(delivery.call);
+      if (!alreadyHandled) {
+        showIncomingCall(delivery.call);
+      }
     },
     [showIncomingCall],
   );
@@ -350,6 +370,7 @@ export function App() {
         'incoming-call-resolved',
         (event: IncomingCallResolvedEvent) => {
           void cancelIncomingCallNotification(event.callId);
+          resolvedCallIdsRef.current.add(event.callId);
           setIncomingCall((current) =>
             current && current.callId === event.callId ? null : current,
           );
@@ -449,11 +470,11 @@ export function App() {
   // existia) e o app abria na tela inicial; só o segundo toque, já
   // com a subscrição ativa, abria a tela da chamada.
   useEffect(() => {
+    // Todas as entregas do push passam por `handlePushDelivery` (o
+    // mesmo caminho da leitura inicial): dedupe, guarda de chamadas
+    // resolvidas e o render que dispara o auto-accept.
     const unsubscribe = subscribeToPushCalls((delivery) => {
-      if (delivery.autoAccept) {
-        pendingAutoAcceptRef.current = delivery.call.callId;
-      }
-      showIncomingCall(delivery.call);
+      handlePushDelivery(delivery);
     });
     void getInitialPushCall().then((delivery) => {
       if (delivery) {
@@ -484,6 +505,29 @@ export function App() {
           handlePushDelivery(delivery);
         }
       });
+      // A escrita da intenção pelo handler em segundo plano
+      // (`storePendingAutoAccept`) corre em paralelo com o regresso
+      // ao primeiro plano: a leitura imediata acima chega quase
+      // sempre primeiro e devolve `null`, e a intenção guardada
+      // ficava por ler — o "Atender" abria a tela da chamada sem
+      // atender. Voltar a ler só a intenção guardada com atraso (a
+      // escrita headless aterra nessa janela); `handlePushDelivery`
+      // aceita a atualização para auto-accept mesmo que a chamada
+      // já tenha sido mostrada. A leitura é de consumo único, por
+      // isso uma leitura que não encontra nada não estraga a
+      // seguinte. Corre sempre, mesmo quando a leitura imediata
+      // devolveu alguma coisa: ela pode ter vindo do
+      // `getInitialNotification` sem auto-accept, com a intenção
+      // guardada ainda por ler.
+      for (const delay of [500, 1500]) {
+        setTimeout(() => {
+          void readPendingAutoAccept().then((delivery) => {
+            if (delivery) {
+              handlePushDelivery(delivery);
+            }
+          });
+        }, delay);
+      }
     });
     return () => subscription.remove();
   }, [handlePushDelivery]);
@@ -693,6 +737,9 @@ export function App() {
     pendingAutoAcceptRef.current = null;
     setAcceptQueued(false);
     if (call) {
+      // Recusa local: uma leitura tardia da intenção guardada não
+      // pode voltar a mostrar esta chamada.
+      resolvedCallIdsRef.current.add(call.callId);
       void cancelIncomingCallNotification(call.callId);
     }
     const socket = socketRef.current;
