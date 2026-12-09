@@ -2,7 +2,11 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
-import AddressPicker from '@/components/owner/address-picker';
+import AddressPicker, {
+  composeAddress,
+  EMPTY_ADDRESS_PARTS,
+  type AddressParts,
+} from '@/components/owner/address-picker';
 import {
   ORGANIZATION_TYPE_LABELS,
   createOrganization,
@@ -32,10 +36,13 @@ const TYPES: readonly OrganizationType[] = [
  * aparece como antes. Um `tipo` inválido ignora-se e mostra-se o
  * seletor.
  *
- * O endereço pode ser escolhido no mapa (Google Maps): o seletor
- * vive em `components/owner/address-picker.tsx` e só carrega a API
- * do Google quando `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` está
- * configurada; sem a chave, o campo é só texto, como antes.
+ * O endereço é estruturado (rua, número, bairro, cidade, estado) e
+ * pode ser escolhido no mapa (Google Maps): o seletor vive em
+ * `components/owner/address-picker.tsx` e só carrega a API do Google
+ * quando `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` está configurada; sem a
+ * chave, os campos são só texto, como antes. Não há latitude nem
+ * longitude — o GPS não é pedido nem guardado; o endereço é composto
+ * a partir das partes e gravado como uma só string.
  */
 function NovoImovelForm() {
   const router = useRouter();
@@ -51,9 +58,12 @@ function NovoImovelForm() {
     presetType ?? 'condominium',
   );
   const [name, setName] = useState('');
-  const [address, setAddress] = useState('');
-  const [latitude, setLatitude] = useState('');
-  const [longitude, setLongitude] = useState('');
+  // Endereço estruturado (rua, número, bairro, cidade, estado). Sem
+  // latitude/longitude: o GPS não é pedido nem guardado.
+  const [addressParts, setAddressParts] = useState<AddressParts>({
+    ...EMPTY_ADDRESS_PARTS,
+    state: 'RN',
+  });
   const [declaredUnitCount, setDeclaredUnitCount] = useState('');
   const [plan, setPlan] = useState<Plan>('professional');
   const [logoUrl, setLogoUrl] = useState('');
@@ -82,9 +92,9 @@ function NovoImovelForm() {
         name: name.trim(),
         type,
         plan,
-        address: address.trim() || null,
-        latitude: latitude.trim() === '' ? null : Number(latitude),
-        longitude: longitude.trim() === '' ? null : Number(longitude),
+        address: composeAddress(addressParts) || null,
+        latitude: null,
+        longitude: null,
         declaredUnitCount:
           declaredUnitCount.trim() === '' ? null : Number(declaredUnitCount),
         logoUrl: logoUrl.trim() || null,
@@ -243,43 +253,11 @@ function NovoImovelForm() {
           </div>
 
           <AddressPicker
-            address={address}
-            latitude={latitude}
-            longitude={longitude}
+            parts={addressParts}
+            onPartsChange={setAddressParts}
             disabled={loading}
-            onAddressChange={setAddress}
-            onLatitudeChange={setLatitude}
-            onLongitudeChange={setLongitude}
+            idPrefix="novo"
           />
-
-          <div className="owner-field">
-            <label htmlFor="novo-lat">Latitude <small>(GPS)</small></label>
-            <input
-              id="novo-lat"
-              type="number"
-              step="any"
-              min="-90"
-              max="90"
-              placeholder="-23.5614"
-              value={latitude}
-              onChange={(event) => setLatitude(event.target.value)}
-              disabled={loading}
-            />
-          </div>
-          <div className="owner-field">
-            <label htmlFor="novo-lon">Longitude <small>(GPS)</small></label>
-            <input
-              id="novo-lon"
-              type="number"
-              step="any"
-              min="-180"
-              max="180"
-              placeholder="-46.6559"
-              value={longitude}
-              onChange={(event) => setLongitude(event.target.value)}
-              disabled={loading}
-            />
-          </div>
 
           <div className="owner-field">
             <label htmlFor="novo-unidades">Quantidade de unidades</label>

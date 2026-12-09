@@ -49,6 +49,12 @@ import {
 import { readToken } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 import { apiErrorMessage, formatDateTime, initials } from '@/components/owner/owner-helpers';
+import AddressPicker, {
+  composeAddress,
+  parseAddress,
+  EMPTY_ADDRESS_PARTS,
+  type AddressParts,
+} from '@/components/owner/address-picker';
 
 /** Valor `YYYY-MM-DDTHH:mm` para um input datetime-local. */
 function toDatetimeLocalValue(date: Date): string {
@@ -248,9 +254,11 @@ export default function ImovelDetailPage() {
 
   // Formulário de edição do imóvel.
   const [editName, setEditName] = useState('');
-  const [editAddress, setEditAddress] = useState('');
-  const [editLatitude, setEditLatitude] = useState('');
-  const [editLongitude, setEditLongitude] = useState('');
+  // Endereço estruturado (rua, número, bairro, cidade, estado). Sem
+  // latitude/longitude no formulário: o GPS antigo, se existir, fica
+  // guardado mas não se mostra nem se edita.
+  const [editAddressParts, setEditAddressParts] =
+    useState<AddressParts>(EMPTY_ADDRESS_PARTS);
   const [editUnits, setEditUnits] = useState('');
   const [editPlan, setEditPlan] = useState<Plan>('basic');
   const [editLogoUrl, setEditLogoUrl] = useState('');
@@ -331,9 +339,7 @@ export default function ImovelDetailPage() {
       setOrg(orgResult);
       setDevices(devicesResult);
       setEditName(orgResult.name);
-      setEditAddress(orgResult.address ?? '');
-      setEditLatitude(orgResult.latitude !== null ? String(orgResult.latitude) : '');
-      setEditLongitude(orgResult.longitude !== null ? String(orgResult.longitude) : '');
+      setEditAddressParts(parseAddress(orgResult.address ?? ''));
       setEditUnits(orgResult.declaredUnitCount !== null ? String(orgResult.declaredUnitCount) : '');
       setEditPlan(orgResult.plan);
       setEditLogoUrl(orgResult.logoUrl ?? '');
@@ -400,9 +406,7 @@ export default function ImovelDetailPage() {
     try {
       const updated = await updateOrganization(token, org.id, {
         name: editName.trim(),
-        address: editAddress.trim() || null,
-        latitude: editLatitude.trim() === '' ? null : Number(editLatitude),
-        longitude: editLongitude.trim() === '' ? null : Number(editLongitude),
+        address: composeAddress(editAddressParts) || null,
         declaredUnitCount: editUnits.trim() === '' ? null : Number(editUnits),
         plan: editPlan,
         logoUrl: editLogoUrl.trim() || null,
@@ -823,14 +827,6 @@ export default function ImovelDetailPage() {
           <b>{PLAN_LABELS[org.plan]}</b>
         </div>
         <div className="owner-kv">
-          <span>Localização (GPS)</span>
-          <b>
-            {org.latitude !== null && org.longitude !== null
-              ? `${org.latitude}, ${org.longitude}`
-              : 'Não marcada'}
-          </b>
-        </div>
-        <div className="owner-kv">
           <span>QR Code</span>
           <b>Fixo · instalado na entrada</b>
         </div>
@@ -1002,42 +998,12 @@ export default function ImovelDetailPage() {
               disabled={savingEdit}
             />
           </div>
-          <div className="owner-field full">
-            <label htmlFor="edit-endereco">Endereço</label>
-            <input
-              id="edit-endereco"
-              type="text"
-              value={editAddress}
-              onChange={(event) => setEditAddress(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
-          <div className="owner-field">
-            <label htmlFor="edit-lat">Latitude</label>
-            <input
-              id="edit-lat"
-              type="number"
-              step="any"
-              min="-90"
-              max="90"
-              value={editLatitude}
-              onChange={(event) => setEditLatitude(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
-          <div className="owner-field">
-            <label htmlFor="edit-lon">Longitude</label>
-            <input
-              id="edit-lon"
-              type="number"
-              step="any"
-              min="-180"
-              max="180"
-              value={editLongitude}
-              onChange={(event) => setEditLongitude(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
+          <AddressPicker
+            parts={editAddressParts}
+            onPartsChange={setEditAddressParts}
+            disabled={savingEdit}
+            idPrefix="edit"
+          />
           <div className="owner-field">
             <label htmlFor="edit-unidades">Quantidade de unidades</label>
             <input
