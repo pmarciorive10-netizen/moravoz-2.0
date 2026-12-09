@@ -203,11 +203,48 @@ function tokenEnvelope(accessToken = 'tok-1') {
     result: {
       access_token: accessToken,
       refresh_token: 'ref-1',
-      expire: 7200,
+      // A API real devolve `expire_time` (não `expire`): foi este o
+      // campo que partiu a integração ao vivo a 2026-12-08 — o token
+      // vinha, mas isTokenResult rejeitava-o e o cliente devolvia
+      // tuya_auth_failed. `expire` continua aceite como alternativa.
+      expire_time: 7200,
       uid: 'uid-1',
     },
   };
 }
+
+test('TuyaClientService: token com expire_time (formato real da API) é aceite e guardado', async () => {
+  const client = new TuyaClientService(configStub(), loggerStub);
+  client.setFetchForTests(async (url) => {
+    if (url.includes('/v1.0/token')) {
+      return jsonResponse(tokenEnvelope('tok-real'));
+    }
+    return jsonResponse({ success: true, result: { online: true }, t: 1 });
+  });
+  const device = await client.getDevice(TUYA_DEVICE_ID);
+  assert.equal(device.ok, true);
+  assert.equal(device.data.online, true);
+});
+
+test('TuyaClientService: token com expire (formato antigo dos exemplos) continua aceite', async () => {
+  const client = new TuyaClientService(configStub(), loggerStub);
+  client.setFetchForTests(async (url) => {
+    if (url.includes('/v1.0/token')) {
+      const envelope = tokenEnvelope('tok-legacy');
+      envelope.result = {
+        access_token: 'tok-legacy',
+        refresh_token: 'ref-1',
+        expire: 7200,
+        uid: 'uid-1',
+      };
+      return jsonResponse(envelope);
+    }
+    return jsonResponse({ success: true, result: { online: true }, t: 1 });
+  });
+  const device = await client.getDevice(TUYA_DEVICE_ID);
+  assert.equal(device.ok, true);
+  assert.equal(device.data.online, true);
+});
 
 test('TuyaClientService: sem credenciais não chama a rede (tuya_not_configured)', async () => {
   const config = validateBackendEnv(baseEnv());

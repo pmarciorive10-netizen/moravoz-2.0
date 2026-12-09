@@ -37,6 +37,16 @@ POST /gate/open (ou senha de temporada, ou link de convidado)
 O dispositivo de portão tem `provider = 'tuya'` e guarda o
 `device_id` da Tuya + o código do canal (`switch_1` ou `switch_2`).
 O canal Tuya corresponde sempre ao canal do relé
+
+> **Armadilha real (2026-12-08):** a resposta do token da Tuya
+> devolve o tempo de validade como `expire_time` (segundos
+> restantes), e não `expire` como mostram exemplos/docs. O cliente
+> original só aceitava `expire`, por isso rejeitava o token válido
+> e `POST /gate/open` devolvia `tuya_auth_failed` — apesar de as
+> credenciais estarem certas e o deploy estar no ar. O cliente
+> aceita agora `expire_time` (preferido) e `expire` (legado), e há
+> testes para os dois formatos. Nunca confiar no nome do campo dos
+> exemplos: validar contra a resposta real.
 (`switch_1` ↔ canal 1) — a validação do painel do dono e o CHECK
 `chk_gate_devices_tuya_fields` impõem isto.
 

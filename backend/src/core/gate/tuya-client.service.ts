@@ -471,12 +471,23 @@ export class TuyaClientService {
   private storeToken(data: {
     access_token: string;
     refresh_token: string;
-    expire: number;
+    expire?: number;
+    expire_time?: number;
   }): void {
+    // A API real da Tuya devolve `expire_time` (segundos de validade
+    // restantes); `expire` é o nome que aparece em exemplos/docs e é
+    // aceite como alternativa. Sem nenhum dos dois, o token não é
+    // guardado como válido (ver isTokenResult).
+    const lifetimeSeconds =
+      typeof data.expire_time === 'number'
+        ? data.expire_time
+        : typeof data.expire === 'number'
+          ? data.expire
+          : 0;
     this.cachedToken = {
       accessToken: data.access_token,
       refreshToken: data.refresh_token || null,
-      expiresAtMs: Date.now() + Math.max(0, data.expire) * 1000,
+      expiresAtMs: Date.now() + Math.max(0, lifetimeSeconds) * 1000,
     };
   }
 }
@@ -484,7 +495,8 @@ export class TuyaClientService {
 function isTokenResult(data: unknown): data is {
   access_token: string;
   refresh_token: string;
-  expire: number;
+  expire?: number;
+  expire_time?: number;
 } {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) {
     return false;
@@ -493,6 +505,7 @@ function isTokenResult(data: unknown): data is {
   return (
     typeof record['access_token'] === 'string' &&
     record['access_token'].length > 0 &&
-    typeof record['expire'] === 'number'
+    (typeof record['expire'] === 'number' ||
+      typeof record['expire_time'] === 'number')
   );
 }
