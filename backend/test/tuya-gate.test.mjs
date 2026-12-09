@@ -721,3 +721,68 @@ test('GateService.openGate Tuya: sem device id configurado não chama a Tuya', a
   assert.equal(result.status, 'device_offline');
   assert.equal(result.resultCode, 'tuya_request_failed');
 });
+
+test('GateService.openGate Tuya: predefinido revogado no ponto QR cai para o módulo Tuya', async () => {
+  // Regressão 2026-12-08: o ponto QR de teste apontava para um módulo
+  // MQTT revogado; o botão da chamada ia sempre para ele (dispatched
+  // sem hardware) enquanto o botão da home já usava o EWS 222.
+  // Um predefinido revogado tem de ser ignorado e cair para o primeiro
+  // dispositivo do condomínio.
+  const audits = [];
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.organization_memberships')) {
+            return { rows: [{ id: 'mem-1' }] };
+          }
+          if (text.includes('FROM moravoz_core.call_sessions')) {
+            return {
+              rows: [
+                {
+                  qr_call_point_id: 'qr-1',
+                  default_gate_device_id: 'dev-revoked',
+                  status: 'answered',
+                  answered_by_user_id: USER,
+                },
+              ],
+            };
+          }
+          if (text.includes('FROM moravoz_core.gate_devices')) {
+            // findDeviceById do predefinido revogado -> nada;
+            // resolveFirstDevice -> o módulo Tuya.
+            if (params && params[1] === 'dev-revoked') {
+              return { rows: [] };
+            }
+            return { rows: [tuyaDeviceRow()] };
+          }
+          if (text.includes('INSERT INTO moravoz_core.gate_access_logs')) {
+            audits.push({ text, params });
+            return { rows: [] };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+        { tenantId: TENANT, userId: USER, role: 'resident', unitId: null },
+      ),
+  };
+  const tuyaStub = {
+    isEnabled: () => true,
+    pulseGateCommand: async () => ({
+      ok: true,
+      reason: 'dispatched',
+      deviceOnline: true,
+      switchOffAfterPulse: true,
+    }),
+  };
+  const service = new GateService({}, authStub, null, tuyaStub);
+  const result = await service.openGate('jwt-de-teste', {
+    callSessionId: 'call-1',
+  });
+  assert.equal(result.status, 'dispatched');
+  assert.equal(result.result, 'dispatched');
+  assert.equal(result.provider, 'tuya');
+  assert.equal(result.deviceOnline, true);
+  assert.equal(result.deviceCode, 'portao-tuya');
+  assert.equal(result.callSessionId, 'call-1');
+  assert.equal(audits.length, 1);
+});

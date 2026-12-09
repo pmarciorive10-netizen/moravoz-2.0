@@ -236,6 +236,11 @@ módulo está provada. Falta:
 - Sem `device_ack`: não há confirmação de execução nem
   `last_seen_at` — `GET /gate/devices` mostra o módulo Tuya sempre
   offline.
+- Um módulo revogado nunca é usado como predefinido do ponto QR:
+  se o `default_gate_device_id` apontar para um módulo revogado, o
+  botão da chamada cai para o primeiro dispositivo do condomínio
+  (2026-12-08: era este o motivo de o botão da chamada não fazer
+  nada enquanto o botão da home já abria o EWS 222).
 - Dependência da nuvem: sem internet no módulo ou na Tuya, nada
   abre; a latência é a da nuvem (o pulso de 1 s é medido no
   backend, entre os dois comandos).

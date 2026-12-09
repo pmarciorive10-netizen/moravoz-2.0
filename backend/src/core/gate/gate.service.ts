@@ -161,7 +161,8 @@ interface CallGateRow {
  *   sido atendida por quem pede — a mesma regra que o trigger de
  *   `gate_access_logs` exige para um `dispatched`. O dispositivo
  *   usado é o predefinido do ponto QR dessa chamada, ou o primeiro
- *   dispositivo do condomínio quando o ponto não tem nenhum.
+ *   dispositivo do condomínio quando o ponto não tem nenhum — e um
+ *   predefinido revogado é ignorado e cai para o primeiro dispositivo.
  * - Sem chamada, a origem é `web_admin` e usa-se o dispositivo
  *   indicado (`gateDeviceId`) ou o primeiro do condomínio.
  * - O comando é enviado pelo provedor do dispositivo
@@ -619,12 +620,19 @@ export class GateService {
     tenantId: string,
     deviceId: string,
   ): Promise<GateDeviceRow | null> {
+    // Um módulo revogado nunca é devolvido: no caminho da chamada, um
+    // predefinido revogado no ponto QR cai para o primeiro dispositivo
+    // do condomínio; num pedido explícito, o chamador recebe 404.
+    // (2026-12-08: o ponto QR de teste apontava para um módulo MQTT
+    // revogado e o botão da chamada ia sempre para ele, sem nada
+    // acontecer, enquanto o botão da home já usava o EWS 222.)
     const result = await executor.query(
       `SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
               provider, tuya_device_id, tuya_switch_code, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
-          AND id = $2`,
+          AND id = $2
+          AND status <> 'revoked'`,
       [tenantId, deviceId],
     );
     return (result.rows[0] as GateDeviceRow | undefined) ?? null;
