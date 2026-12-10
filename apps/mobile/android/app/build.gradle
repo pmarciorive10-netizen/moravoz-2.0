@@ -113,6 +113,111 @@ android {
     }
 }
 
+// ===========================================================================
+// Ícone oficial do launcher (MoraVoz) — gerado em tempo de build.
+// ===========================================================================
+// O push por snapshot do GitHub só aceita ficheiros UTF-8: os PNGs do ícone
+// não vão para o repo. A imagem oficial (master PNG 512x512) vive como
+// base64 em launcher-icon-base64.txt e esta tarefa descodifica-a com o
+// ImageIO do JDK e gera os recursos do launcher num diretório gerado, que
+// entra como fonte de recursos (ver o bloco android/sourceSets abaixo).
+// Gera:
+//  - mipmap-mdpi/hdpi/xhdpi/xxhdpi/xxxhdpi/ic_launcher.png (48/72/96/144/192)
+//  - mipmap-*/ic_launcher_round.png (mesmos tamanhos, recorte circular)
+//  - mipmap-xxxhdpi/ic_launcher_foreground.png (432 px) +
+//    mipmap-anydpi-v26/ic_launcher.xml (ícone adaptativo, API 26+) com
+//    fundo @color/ic_launcher_background (#081421, cor dos cantos da imagem)
+// A tarefa corre no preBuild, antes de fundir os recursos. O símbolo ocupa
+// o meio da imagem original, por isso sobrevive às máscaras adaptativas
+// (círculo e squircle) sem cortes. O drawable/ic_launcher.xml antigo NÃO
+// é apagado: continua a ser o largeIcon das notificações push
+// (src/services/push-notifications.ts).
+// ===========================================================================
+
+def launcherIconGeneratedResDir = layout.buildDirectory.dir("generated/res/launcherIcon")
+
+tasks.register("generateLauncherIcon") {
+    def base64File = file("launcher-icon-base64.txt")
+    def outDir = launcherIconGeneratedResDir
+    inputs.file(base64File)
+    outputs.dir(outDir)
+    doLast {
+        System.setProperty("java.awt.headless", "true")
+        def lines = base64File.readLines().findAll { !it.startsWith("#") }
+        def imageBytes = lines.join("").replaceAll("\\s", "").decodeBase64()
+        def master = javax.imageio.ImageIO.read(new ByteArrayInputStream(imageBytes))
+        if (master == null) {
+            throw new GradleException("launcher-icon-base64.txt: não foi possível ler a imagem (base64 inválido?)")
+        }
+        def out = outDir.get().asFile
+        def densities = ["mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192]
+        densities.each { name, px ->
+            def dir = new File(out, "mipmap-${name}")
+            dir.mkdirs()
+            writeLauncherPng(scaleLauncherImage(master, px, px), new File(dir, "ic_launcher.png"))
+            writeLauncherPng(roundLauncherImage(scaleLauncherImage(master, px, px)), new File(dir, "ic_launcher_round.png"))
+        }
+        // Ícone adaptativo (API 26+): foreground 432 px em xxxhdpi.
+        def fgDir = new File(out, "mipmap-xxxhdpi")
+        writeLauncherPng(scaleLauncherImage(master, 432, 432), new File(fgDir, "ic_launcher_foreground.png"))
+        def anyDpiDir = new File(out, "mipmap-anydpi-v26")
+        anyDpiDir.mkdirs()
+        new File(anyDpiDir, "ic_launcher.xml").text = """<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>
+"""
+        def valuesDir = new File(out, "values")
+        valuesDir.mkdirs()
+        new File(valuesDir, "ic_launcher_colors.xml").text = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#081421</color>
+</resources>
+"""
+    }
+}
+
+// Escala com interpolação bicúbica (boa qualidade em ícones pequenos).
+def scaleLauncherImage(java.awt.image.BufferedImage src, int w, int h) {
+    def scaled = new java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+    def g = scaled.createGraphics()
+    g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+    g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+    g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+    g.drawImage(src, 0, 0, w, h, null)
+    g.dispose()
+    return scaled
+}
+
+// Recorte circular (ícone redondo legacy): cantos transparentes.
+def roundLauncherImage(java.awt.image.BufferedImage src) {
+    def size = src.width
+    def out = new java.awt.image.BufferedImage(size, size, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+    def g = out.createGraphics()
+    g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+    g.setClip(new java.awt.geom.Ellipse2D.Double(0, 0, size, size))
+    g.drawImage(src, 0, 0, null)
+    g.dispose()
+    return out
+}
+
+def writeLauncherPng(java.awt.image.BufferedImage image, File file) {
+    javax.imageio.ImageIO.write(image, "png", file)
+}
+
+android {
+    sourceSets {
+        main {
+            res.srcDirs += [launcherIconGeneratedResDir.get().asFile]
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("generateLauncherIcon")
+}
+
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
