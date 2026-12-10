@@ -954,7 +954,7 @@ button.owner-stat:hover {
   color: var(--owner-ink-3);
 }
 
-/* Campo de imagem do imóvel: upload do dispositivo ou colar URL. */
+/* Campo de imagem do imóvel: upload do ficheiro do dispositivo. */
 .owner-image-upload {
   display: flex;
   flex-direction: column;
@@ -981,11 +981,6 @@ button.owner-stat:hover {
 
 .owner-image-input {
   display: none;
-}
-
-.owner-image-url-toggle {
-  align-self: flex-start;
-  padding: 0;
 }
 
 .owner-image-error {

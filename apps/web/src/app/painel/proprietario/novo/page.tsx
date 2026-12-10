@@ -27,9 +27,8 @@ const TYPES: readonly OrganizationType[] = [
 /**
  * Cadastro de imóvel (condomínio, residência ou casa de temporada).
  * Grava mesmo na base (`POST /admin/organizations`) e abre o detalhe
- * do imóvel criado. O logótipo e a foto da entrada podem ser
- * carregados do dispositivo (comprimidos no navegador) ou colados
- * como URL.
+ * do imóvel criado. O logótipo e a foto da entrada são
+ * carregados do dispositivo (comprimidos no navegador).
  *
  * O tipo pode vir pré-selecionado na URL (`?tipo=residence`): os
  * botões "Cadastrar …" de cada página de tipo usam-no, e nesse caso

@@ -4,7 +4,7 @@ import { useRef, useState, type ChangeEvent } from 'react';
 
 /**
  * Campo de imagem do imóvel (logótipo / fotografia da entrada):
- * carregar do dispositivo ou colar URL.
+ * só carregar do dispositivo.
  *
  * O dono escolhe a imagem nos ficheiros do telemóvel ou do
  * computador ("Escolher imagem", `accept="image/*"`); a imagem é
@@ -12,12 +12,14 @@ import { useRef, useState, type ChangeEvent } from 'react';
  * PNG mantém PNG) e reduzida por passos até a data URL ficar abaixo
  * de ~300 KB — o backend aceita até 300 000 caracteres e o banco
  * (migration 0019) até 400 000. A pré-visualização mostra a imagem
- * atual (data URL ou URL http/https) e o botão "Remover" limpa o
- * campo. Por baixo fica sempre a alternativa "ou colar URL", para
- * não perder a funcionalidade anterior.
+ * atual e o botão "Remover" limpa o campo.
+ *
+ * Não há opção de colar URL (removida a pedido do Marcio, que não
+ * a usa). O backend continua a aceitar URLs http/https já
+ * guardadas, e a pré-visualização mostra-as na mesma.
  *
  * O valor que sai daqui é a mesma string de sempre (`logoUrl` /
- * `entrancePhotoUrl`): data URL ou URL — a API não mudou.
+ * `entrancePhotoUrl`): data URL da imagem escolhida — a API não mudou.
  */
 
 const MAX_DATA_URL_CHARS = 300000;
@@ -101,8 +103,6 @@ export default function ImageUploadField({
   const [processing, setProcessing] = useState(false);
   const [previewBroken, setPreviewBroken] = useState(false);
 
-  const isDataUrl = value.startsWith('data:image/');
-
   async function onFileSelected(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     // Limpa o input para permitir escolher o mesmo ficheiro outra vez.
@@ -139,7 +139,7 @@ export default function ImageUploadField({
 
   return (
     <div className="owner-field full">
-      <label htmlFor={isDataUrl ? undefined : `${id}-url`}>
+      <label>
         {label}
         {hint ? <small> ({hint})</small> : null}
       </label>
@@ -186,28 +186,6 @@ export default function ImageUploadField({
           aria-label={`Escolher ${label.toLowerCase()} do dispositivo`}
           tabIndex={-1}
         />
-        {isDataUrl ? (
-          <button
-            type="button"
-            className="owner-link-btn owner-image-url-toggle"
-            onClick={onRemove}
-            disabled={disabled || processing}
-          >
-            ou colar URL em vez disto
-          </button>
-        ) : (
-          <input
-            id={`${id}-url`}
-            type="url"
-            placeholder="ou colar URL: https://…/imagem.jpg"
-            value={value}
-            onChange={(event) => {
-              setPreviewBroken(false);
-              onChange(event.target.value);
-            }}
-            disabled={disabled || processing}
-          />
-        )}
         {error ? (
           <p className="owner-image-error" role="alert">
             {error}
