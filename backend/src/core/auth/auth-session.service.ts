@@ -41,8 +41,53 @@ export class AuthSessionService {
     return this.withAuthenticatedOperation(
       rawToken,
       async (executor, _context, session) =>
-        toAuthSessionView(session, await this.loadFullName(executor, session.userId)),
+        toAuthSessionView(
+          session,
+          await this.loadFullName(executor, session.userId),
+          await this.loadOrganizationImages(executor, session.tenantId),
+        ),
     );
+  }
+
+  /**
+   * Imagens do imóvel do tenant (`organizations.logo_url` /
+   * `entrance_photo_url`) para `GET /auth/me` — o app móvel lê-as da
+   * sessão para o futuro redesenho do visual. Só apresentação: uma
+   * linha em falta ou valores vazios dão `null` e nunca invalidam a
+   * sessão. O proprietário não tem tenant: `null` nos dois campos.
+   */
+  private async loadOrganizationImages(
+    executor: QueryExecutor,
+    tenantId: string | null,
+  ): Promise<{ logoUrl: string | null; entrancePhotoUrl: string | null }> {
+    const empty = { logoUrl: null, entrancePhotoUrl: null };
+    if (tenantId === null) {
+      return empty;
+    }
+    const result = await executor.query<{
+      logo_url?: unknown;
+      entrance_photo_url?: unknown;
+    }>(
+      `SELECT logo_url, entrance_photo_url
+         FROM moravoz_core.organizations
+        WHERE id = $1`,
+      [tenantId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return empty;
+    }
+    return {
+      logoUrl:
+        typeof row.logo_url === 'string' && row.logo_url.trim().length > 0
+          ? row.logo_url
+          : null,
+      entrancePhotoUrl:
+        typeof row.entrance_photo_url === 'string' &&
+        row.entrance_photo_url.trim().length > 0
+          ? row.entrance_photo_url
+          : null,
+    };
   }
 
   /**
@@ -134,6 +179,7 @@ export class AuthSessionService {
         toAuthSessionView(
           tenantSession,
           await this.loadFullName(executor, tenantSession.userId),
+          await this.loadOrganizationImages(executor, tenantSession.tenantId),
         ),
     );
   }

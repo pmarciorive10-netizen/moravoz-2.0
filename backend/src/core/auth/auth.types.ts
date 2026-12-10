@@ -115,11 +115,31 @@ export interface AuthSessionView {
   readonly unitId: string | null;
   /** Nome completo (`moravoz_core.users.full_name`); `null` sem nome. */
   readonly fullName: string | null;
+  /**
+   * Logótipo do imóvel do tenant (`organizations.logo_url`); `null`
+   * sem imagem ou sem tenant (proprietário). O app móvel lê-o da
+   * sessão para o futuro redesenho do visual — uma data URL
+   * `data:image/…` renderiza no componente Image do React Native.
+   */
+  readonly organizationLogoUrl: string | null;
+  /**
+   * Fotografia da entrada do imóvel do tenant
+   * (`organizations.entrance_photo_url`); `null` sem imagem ou sem
+   * tenant (proprietário).
+   */
+  readonly organizationEntrancePhotoUrl: string | null;
+}
+
+/** Imagens do imóvel do tenant, para a visão da sessão. */
+export interface OrganizationImages {
+  readonly logoUrl: string | null;
+  readonly entrancePhotoUrl: string | null;
 }
 
 export function toAuthSessionView(
   session: AnyVerifiedAuthSession,
   fullName: string | null,
+  organizationImages: OrganizationImages | null = null,
 ): AuthSessionView {
   return {
     userId: session.userId,
@@ -127,6 +147,8 @@ export function toAuthSessionView(
     role: session.role,
     unitId: session.unitId,
     fullName,
+    organizationLogoUrl: organizationImages?.logoUrl ?? null,
+    organizationEntrancePhotoUrl: organizationImages?.entrancePhotoUrl ?? null,
   };
 }
 

@@ -80,6 +80,14 @@ export interface SessionView {
   readonly unitId: string | null;
   /** Nome completo do utilizador (acrescentado ao contrato). */
   readonly fullName: string | null;
+  /**
+   * Logótipo do imóvel (`organizations.logo_url`); `null` sem imagem.
+   * Uma data URL `data:image/…` renderiza no componente Image do
+   * React Native — o futuro redesenho do visual do app lê-a daqui.
+   */
+  readonly organizationLogoUrl: string | null;
+  /** Fotografia da entrada do imóvel (`organizations.entrance_photo_url`); `null` sem imagem. */
+  readonly organizationEntrancePhotoUrl: string | null;
 }
 
 export interface PendingVisit {

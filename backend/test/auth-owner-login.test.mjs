@@ -632,6 +632,8 @@ test('6. GET /auth/me do dono: 200 com tenantId null; sem a marca ou suspenso é
     role: 'global_admin',
     unitId: null,
     fullName: 'Dono MoraVoz',
+    organizationLogoUrl: null,
+    organizationEntrancePhotoUrl: null,
   });
 
   // Marca retirada depois do login: /auth/me passa a recusar.
@@ -814,5 +816,7 @@ test('11. HTTP (controller): login do dono devolve user.tenantId null e /auth/me
     role: 'global_admin',
     unitId: null,
     fullName: 'Dono MoraVoz',
+    organizationLogoUrl: null,
+    organizationEntrancePhotoUrl: null,
   });
 });
