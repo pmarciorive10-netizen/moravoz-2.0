@@ -1,15 +1,23 @@
-// Tela principal do morador (apps/mobile) — redesenho 2026-12-05.
+// Tela principal do morador (apps/mobile) — redesign Black Premium
+// 2026-12-10 (a estrutura é a do redesenho 2026-12-05, com a nova
+// identidade: fundo #020B1A, cartões #102344, botões em gradiente
+// #087BEB -> #00C9E8).
 //
 // Modelo em workspace/user/moravoz-modelo-interface-morador.md, com a
 // paleta da logo (fundo #001020, gradiente #0080F0 -> #00F0D0, "Voz"
 // em ciano #00E5F0): cabeçalho escuro com a marca "M" + "MoraVoz" +
 // slogan e o avatar do perfil (sem sino no topo — as notificações
-// ficam só na navegação inferior), cartão de boas-vindas, cartão
-// Portão com o estado real dos módulos (GET /gate/devices), Visitas
-// Recentes e abas internas Início / Histórico / Notificações / Mais.
-// Os dados — sessão, visitas pendentes, histórico de chamadas,
-// módulos — carregam-se uma vez no HomeScreen. A chamada em si abre nas telas de toque e de
-// chamada; este ecrã não atende chamadas.
+// ficam só na navegação inferior), foto de destaque do imóvel,
+// cartão Portão com o estado real dos módulos (GET /gate/devices),
+// Visitas Recentes e abas internas Início / Histórico / Notificações /
+// Mais. Os dados — sessão, visitas pendentes, histórico de chamadas,
+// módulos — carregam-se uma vez no HomeScreen. A chamada em si abre
+// nas telas de toque e de chamada; este ecrã não atende chamadas.
+//
+// A foto de destaque vem de GET /auth/me (organizationEntrancePhotoUrl
+// e, se só ele existir, organizationLogoUrl): é a imagem cadastrada
+// do imóvel, nunca uma imagem genérica fixa no código; sem imagem,
+// um painel da identidade MoraVoz.
 import { useEffect, useRef, useState } from 'react';
 import {
   Image,
@@ -42,10 +50,10 @@ import {
   openFullScreenIntentSettings,
 } from '../../services/full-screen-intent';
 import { styles } from '../../app/styles';
-import {
-  MORAVOZ_GRADIENT_BUTTON_URI,
-  MORAVOZ_LOGO_ICON_URI,
-} from '../../assets/brand-images';
+import { theme } from '../../app/theme';
+import { GradientButton } from '../../app/GradientButton';
+import { Icon, type IconName } from '../../app/icons';
+import { MORAVOZ_LOGO_ICON_URI } from '../../assets/brand-images';
 import { GuestLinksSection } from './GuestLinksSection';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -71,11 +79,15 @@ const GUEST_LINK_ALLOWED_ROLES = [
 
 type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'mais';
 
-const TABS: readonly { readonly id: HomeTab; readonly label: string }[] = [
-  { id: 'inicio', label: 'Início' },
-  { id: 'historico', label: 'Histórico' },
-  { id: 'notificacoes', label: 'Notificações' },
-  { id: 'mais', label: 'Mais' },
+const TABS: readonly {
+  readonly id: HomeTab;
+  readonly label: string;
+  readonly icon: IconName;
+}[] = [
+  { id: 'inicio', label: 'Início', icon: 'home' },
+  { id: 'historico', label: 'Histórico', icon: 'history' },
+  { id: 'notificacoes', label: 'Notificações', icon: 'bell' },
+  { id: 'mais', label: 'Mais', icon: 'more' },
 ];
 
 const RECENT_VISITS_LIMIT = 5;
@@ -175,9 +187,11 @@ const NOTIFICATION_OUTCOME_LABELS: Record<
 function NotificationRow({
   notification,
   onPress,
+  last = false,
 }: {
   readonly notification: MobileNotification;
   readonly onPress: () => void;
+  readonly last?: boolean;
 }) {
   const unread = notification.readAt === null;
   const detail =
@@ -188,6 +202,7 @@ function NotificationRow({
       style={[
         styles.homeVisitRow,
         unread ? styles.homeNotificationRowUnread : null,
+        last ? styles.homeVisitRowLast : null,
       ]}
       onPress={onPress}
       accessibilityLabel={`Notificação de ${notification.visitorName || 'Visitante'}`}
@@ -211,14 +226,20 @@ function NotificationRow({
   );
 }
 
-function CallHistoryRow({ call }: { readonly call: CallHistoryEntry }) {
+function CallHistoryRow({
+  call,
+  last = false,
+}: {
+  readonly call: CallHistoryEntry;
+  readonly last?: boolean;
+}) {
   const detail =
     `${unitLabel(call)} · ${CALL_OUTCOME_LABELS[call.outcome]}` +
     (call.durationSeconds !== null
       ? ` · ${formatDuration(call.durationSeconds)}`
       : '');
   return (
-    <View style={styles.homeVisitRow}>
+    <View style={[styles.homeVisitRow, last ? styles.homeVisitRowLast : null]}>
       <View style={styles.homeVisitAvatar}>
         <Text style={styles.homeVisitAvatarText}>
           {initialOf(call.visitorName)}
@@ -237,9 +258,15 @@ function CallHistoryRow({ call }: { readonly call: CallHistoryEntry }) {
   );
 }
 
-function VisitRow({ visit }: { readonly visit: PendingVisit }) {
+function VisitRow({
+  visit,
+  last = false,
+}: {
+  readonly visit: PendingVisit;
+  readonly last?: boolean;
+}) {
   return (
-    <View style={styles.homeVisitRow}>
+    <View style={[styles.homeVisitRow, last ? styles.homeVisitRowLast : null]}>
       <View style={styles.homeVisitAvatar}>
         <Text style={styles.homeVisitAvatarText}>
           {initialOf(visit.visitorName)}
@@ -310,6 +337,9 @@ export function HomeScreen({
   // contraída, sem os botões Atender/Recusar visíveis.
   const [fullScreenIntentBlocked, setFullScreenIntentBlocked] =
     useState(false);
+  // A foto de destaque falhou a carregar (URL inválida ou sem rede):
+  // mostra-se o painel padrão em vez de um espaço vazio.
+  const [heroImageFailed, setHeroImageFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -562,6 +592,39 @@ export function HomeScreen({
 
   const firstName = firstNameOf(session?.fullName ?? null);
 
+  // Foto de destaque da tela inicial: a fotografia da entrada
+  // cadastrada do imóvel; se só o logótipo existir, usa-se ele; sem
+  // imagem nenhuma, o painel padrão da identidade MoraVoz. Quando a
+  // sessão muda (novo login), volta a tentar carregar a foto.
+  const heroPhotoUri =
+    session?.organizationEntrancePhotoUrl ??
+    session?.organizationLogoUrl ??
+    null;
+  useEffect(() => {
+    setHeroImageFailed(false);
+  }, [heroPhotoUri]);
+
+  const heroContent = (
+    <>
+      <Text style={styles.heroGreeting}>
+        {firstName ? `Olá, ${firstName}!` : 'Olá!'}
+      </Text>
+      <Text style={styles.heroSubtitle}>Tudo certo por aqui</Text>
+      <View style={styles.heroStatusPill}>
+        <View
+          style={
+            signalingConnected
+              ? styles.heroStatusDot
+              : styles.heroStatusDotOff
+          }
+        />
+        <Text style={styles.heroStatusText}>
+          {signalingConnected ? 'Sistema Online' : 'A ligar ao servidor…'}
+        </Text>
+      </View>
+    </>
+  );
+
   return (
     <View style={styles.homeRoot}>
       <View style={styles.homeHeader}>
@@ -624,7 +687,7 @@ export function HomeScreen({
                 </Pressable>
               </View>
             ) : null}
-            {loading ? <Text>Carregando dados da sessão…</Text> : null}
+            {loading ? <Text style={styles.bodyText}>Carregando dados da sessão…</Text> : null}
             {error ? (
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{error}</Text>
@@ -632,23 +695,34 @@ export function HomeScreen({
             ) : null}
             {session ? (
               <>
-                <View style={styles.homeWelcomeCard}>
-                  <Text style={styles.homeWelcomeTitle}>
-                    {firstName ? `Olá, ${firstName}!` : 'Olá!'}
-                  </Text>
-                  <Text style={styles.homeWelcomeSubtitle}>
-                    Seja bem-vindo de volta ao MoraVoz
-                  </Text>
-                </View>
-                <Text style={styles.homeStatusLine}>
-                  {signalingConnected
-                    ? 'Aguardando chamadas — o app está ligado e recebe as chamadas da portaria enquanto estiver aberto.'
-                    : 'Ligando ao servidor de chamadas…'}
-                </Text>
+                {heroPhotoUri && !heroImageFailed ? (
+                  <ImageBackground
+                    source={{ uri: heroPhotoUri }}
+                    style={styles.heroImage}
+                    imageStyle={styles.heroImageBackground}
+                    resizeMode="cover"
+                    onError={() => setHeroImageFailed(true)}
+                  >
+                    <View style={styles.heroOverlay} />
+                    <View style={styles.heroContent}>{heroContent}</View>
+                  </ImageBackground>
+                ) : (
+                  <View style={styles.heroFallback}>
+                    <View style={styles.heroContent}>{heroContent}</View>
+                  </View>
+                )}
 
                 <View style={styles.card}>
                   <View style={styles.homeGateHeader}>
-                    <Text style={styles.homeGateTitle}>Portão</Text>
+                    <View style={styles.homeCardIconTile}>
+                      <Icon name="gate" size={26} color="#FFFFFF" />
+                    </View>
+                    <View style={styles.homeCardTitleBlock}>
+                      <Text style={styles.homeGateTitle}>Portão</Text>
+                      <Text style={styles.homeGateSubtitle}>
+                        Controle de acesso
+                      </Text>
+                    </View>
                     {gateStatus === 'online' ? (
                       <View
                         style={[styles.homeBadge, styles.homeBadgeOnline]}
@@ -673,9 +747,6 @@ export function HomeScreen({
                       </View>
                     ) : null}
                   </View>
-                  <Text style={styles.homeGateSubtitle}>
-                    Controle de acesso
-                  </Text>
                   {devicesError ? (
                     <View style={styles.errorBox}>
                       <Text style={styles.errorText}>{devicesError}</Text>
@@ -683,22 +754,11 @@ export function HomeScreen({
                   ) : null}
                   {canOpenGate ? (
                     <>
-                      <ImageBackground
-                        source={{ uri: MORAVOZ_GRADIENT_BUTTON_URI }}
-                        style={styles.homeGateButton}
-                        imageStyle={styles.homeGateButtonImage}
-                        resizeMode="stretch"
-                      >
-                        <Pressable
-                          style={styles.homeGateButtonPressable}
-                          onPress={() => void openGateNow()}
-                          disabled={gateLoading}
-                        >
-                          <Text style={styles.homeGateButtonText}>
-                            {gateLoading ? 'Enviando…' : 'Abrir Portão'}
-                          </Text>
-                        </Pressable>
-                      </ImageBackground>
+                      <GradientButton
+                        label={gateLoading ? 'Enviando…' : 'Abrir Portão'}
+                        onPress={() => void openGateNow()}
+                        disabled={gateLoading}
+                      />
                       {gateResult ? (
                         <View style={styles.infoBox}>
                           <Text style={styles.infoText}>
@@ -721,19 +781,22 @@ export function HomeScreen({
 
                 {canUseGuestLinks ? (
                   <View style={[styles.card, { marginTop: 16 }]}>
-                    <Text style={styles.homeGateTitle}>Visitante</Text>
-                    <Text style={styles.homeGateSubtitle}>
-                      Cria um link para o visitante abrir o portão sem
-                      chamada.
-                    </Text>
-                    <Pressable
-                      style={styles.buttonPrimary}
+                    <View style={styles.homeGateHeader}>
+                      <View style={styles.homeCardIconTileVisitor}>
+                        <Icon name="user" size={26} color="#FFFFFF" />
+                      </View>
+                      <View style={styles.homeCardTitleBlock}>
+                        <Text style={styles.homeGateTitle}>Visitante</Text>
+                        <Text style={styles.homeGateSubtitle}>
+                          Cria um link para o visitante abrir o portão sem
+                          chamada.
+                        </Text>
+                      </View>
+                    </View>
+                    <GradientButton
+                      label="Criar link de convidado"
                       onPress={() => setGuestLinksOpen(true)}
-                    >
-                      <Text style={styles.buttonPrimaryText}>
-                        Criar link de convidado
-                      </Text>
-                    </Pressable>
+                    />
                   </View>
                 ) : null}
 
@@ -754,9 +817,17 @@ export function HomeScreen({
                     Nenhum pedido de visita pendente.
                   </Text>
                 ) : (
-                  visits
-                    .slice(0, RECENT_VISITS_LIMIT)
-                    .map((visit) => <VisitRow key={visit.id} visit={visit} />)
+                  <View style={styles.homeListCard}>
+                    {visits
+                      .slice(0, RECENT_VISITS_LIMIT)
+                      .map((visit, index, list) => (
+                        <VisitRow
+                          key={visit.id}
+                          visit={visit}
+                          last={index === list.length - 1}
+                        />
+                      ))}
+                  </View>
                 )}
               </>
             ) : null}
@@ -779,9 +850,15 @@ export function HomeScreen({
                 Nenhuma chamada registada.
               </Text>
             ) : (
-              calls.map((call) => (
-                <CallHistoryRow key={call.callId} call={call} />
-              ))
+              <View style={styles.homeListCard}>
+                {calls.map((call, index) => (
+                  <CallHistoryRow
+                    key={call.callId}
+                    call={call}
+                    last={index === calls.length - 1}
+                  />
+                ))}
+              </View>
             )}
             <Text style={styles.homeSectionTitle}>Pedidos de visita</Text>
             {visitsError ? (
@@ -793,7 +870,15 @@ export function HomeScreen({
                 Nenhum pedido de visita pendente.
               </Text>
             ) : (
-              visits.map((visit) => <VisitRow key={visit.id} visit={visit} />)
+              <View style={styles.homeListCard}>
+                {visits.map((visit, index) => (
+                  <VisitRow
+                    key={visit.id}
+                    visit={visit}
+                    last={index === visits.length - 1}
+                  />
+                ))}
+              </View>
             )}
           </>
         ) : null}
@@ -823,13 +908,16 @@ export function HomeScreen({
             ) : notifications.length === 0 ? (
               <Text style={styles.bodyText}>Nenhuma notificação.</Text>
             ) : (
-              notifications.map((notification) => (
-                <NotificationRow
-                  key={notification.id}
-                  notification={notification}
-                  onPress={() => void markNotificationAsRead(notification)}
-                />
-              ))
+              <View style={styles.homeListCard}>
+                {notifications.map((notification, index) => (
+                  <NotificationRow
+                    key={notification.id}
+                    notification={notification}
+                    onPress={() => void markNotificationAsRead(notification)}
+                    last={index === notifications.length - 1}
+                  />
+                ))}
+              </View>
             )}
           </>
         ) : null}
@@ -875,7 +963,7 @@ export function HomeScreen({
                 </Pressable>
               </View>
             ) : loading ? (
-              <Text>Carregando dados da sessão…</Text>
+              <Text style={styles.bodyText}>Carregando dados da sessão…</Text>
             ) : (
               <Text style={styles.bodyText}>
                 Não foi possível carregar os dados da sessão.
@@ -888,37 +976,49 @@ export function HomeScreen({
       </ScrollView>
 
       <View style={styles.homeTabBar}>
-        {TABS.map((tab) => (
-          <Pressable
-            key={tab.id}
-            style={styles.homeTabButton}
-            onPress={() => {
-              setGuestLinksOpen(false);
-              if (tab.id === 'notificacoes') {
-                void refreshNotifications();
-              }
-              setActiveTab(tab.id);
-            }}
-          >
-            <Text
-              style={[
-                styles.homeTabLabel,
-                tab.id === activeTab
-                  ? styles.homeTabLabelActive
-                  : styles.homeTabLabelInactive,
-              ]}
+        {TABS.map((tab) => {
+          const active = tab.id === activeTab;
+          return (
+            <Pressable
+              key={tab.id}
+              style={styles.homeTabButton}
+              onPress={() => {
+                setGuestLinksOpen(false);
+                if (tab.id === 'notificacoes') {
+                  void refreshNotifications();
+                }
+                setActiveTab(tab.id);
+              }}
             >
-              {tab.label}
-            </Text>
-            {tab.id === 'notificacoes' && unreadCount > 0 ? (
-              <View style={styles.homeTabBadge}>
-                <Text style={styles.homeTabBadgeText}>
-                  {unreadCount > 99 ? '99+' : String(unreadCount)}
-                </Text>
+              <View style={styles.homeTabIcon}>
+                <Icon
+                  name={tab.icon}
+                  size={22}
+                  color={active ? theme.secondary : theme.muted}
+                />
               </View>
-            ) : null}
-          </Pressable>
-        ))}
+              <View style={styles.homeTabLabelRow}>
+                <Text
+                  style={[
+                    styles.homeTabLabel,
+                    active
+                      ? styles.homeTabLabelActive
+                      : styles.homeTabLabelInactive,
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+                {tab.id === 'notificacoes' && unreadCount > 0 ? (
+                  <View style={styles.homeTabBadge}>
+                    <Text style={styles.homeTabBadgeText}>
+                      {unreadCount > 99 ? '99+' : String(unreadCount)}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );

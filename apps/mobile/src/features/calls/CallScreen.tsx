@@ -17,6 +17,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { RTCView, type MediaStream } from 'react-native-webrtc';
 import type { GateOpenResult } from '../../services/api';
+import { GradientButton } from '../../app/GradientButton';
 import { styles } from '../../app/styles';
 
 interface CallScreenProps {
@@ -92,15 +93,11 @@ export function CallScreen({
           <Text style={styles.errorText}>{gateError}</Text>
         </View>
       ) : null}
-      <Pressable
-        style={styles.buttonPrimary}
+      <GradientButton
+        label={gateLoading ? 'Enviando…' : 'Abrir portão'}
         onPress={onOpenGate}
         disabled={gateLoading}
-      >
-        <Text style={styles.buttonPrimaryText}>
-          {gateLoading ? 'Enviando…' : 'Abrir portão'}
-        </Text>
-      </Pressable>
+      />
       <Pressable style={styles.buttonSecondary} onPress={onToggleCamera}>
         <Text style={styles.buttonSecondaryText}>
           {localVideoEnabled ? 'Fechar câmera' : 'Abrir câmera'}

@@ -802,7 +802,7 @@ export function App() {
   if (screen === 'loading') {
     return (
       <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#00F0D0" />
+        <ActivityIndicator size="large" color="#00C9E8" />
       </View>
     );
   }

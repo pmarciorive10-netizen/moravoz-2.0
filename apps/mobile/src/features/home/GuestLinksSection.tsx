@@ -47,6 +47,7 @@ import {
   type GuestLinkView,
 } from '../../services/api';
 import { styles } from '../../app/styles';
+import { GradientButton } from '../../app/GradientButton';
 
 const PRESETS: readonly {
   readonly id: string;
@@ -66,7 +67,7 @@ const DEFAULT_PRESET_ID = '8h';
 const guestLinkStyles = StyleSheet.create({
   url: {
     fontSize: 14,
-    color: '#0A1E3F',
+    color: '#FFFFFF',
     marginVertical: 8,
     textAlign: 'center',
   },
@@ -414,14 +415,10 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
             Envia este link agora — ele só aparece uma vez. Depois de
             saíres deste ecrã, não volta a aparecer.
           </Text>
-          <Pressable
-            style={styles.buttonPrimary}
+          <GradientButton
+            label="Enviar por WhatsApp"
             onPress={() => void shareViaWhatsApp()}
-          >
-            <Text style={styles.buttonPrimaryText}>
-              Enviar por WhatsApp
-            </Text>
-          </Pressable>
+          />
           <Pressable
             style={styles.buttonSecondary}
             onPress={() => void shareSystem(created.url)}
@@ -534,15 +531,11 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
           <Text style={styles.errorText}>{formError}</Text>
         </View>
       ) : null}
-      <Pressable
-        style={styles.buttonPrimary}
+      <GradientButton
+        label={creating ? 'Enviando…' : 'Enviar link'}
         onPress={() => void createLink()}
         disabled={creating}
-      >
-        <Text style={styles.buttonPrimaryText}>
-          {creating ? 'Enviando…' : 'Enviar link'}
-        </Text>
-      </Pressable>
+      />
 
       {loading ? <Text>Carregando links de convidado…</Text> : null}
       {listError ? (

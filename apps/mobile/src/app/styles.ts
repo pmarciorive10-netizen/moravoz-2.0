@@ -1,8 +1,12 @@
-// Estilos partilhados das telas do app (tokens de @moravoz/brand).
+// Estilos partilhados das telas do app — redesign Black Premium
+// (2026-12-10). Só apresentação: nenhum estilo aqui muda lógica,
+// dados ou navegação. Paleta em `app/theme.ts` (Background #020B1A,
+// Surface #0B1930, Card #102344, Primary #087BEB, Secondary #00C9E8,
+// Accent #00D6C2, Success #00D68F, Text #FFFFFF, Secondary Text
+// #AAB9CE). Botões de ação usam o gradiente #087BEB -> #00C9E8
+// (ImageBackground com o PNG embutido — ver GradientButton).
 import { StatusBar, StyleSheet } from 'react-native';
-import { MORAVOZ_BRAND } from '@moravoz/brand';
-
-const { colors } = MORAVOZ_BRAND;
+import { theme } from './theme';
 
 // Altura da barra de estado do Android. A app desenha edge-to-edge
 // (Android 15) e, sem este recuo, o conteúdo ficava por baixo da barra
@@ -13,48 +17,53 @@ const STATUS_BAR_HEIGHT = StatusBar.currentHeight ?? 0;
 export const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: colors.neutral[50],
+    backgroundColor: theme.background,
     padding: 20,
     paddingTop: 20 + STATUS_BAR_HEIGHT,
   },
   card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
+    backgroundColor: theme.card,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: colors.neutral[200],
+    borderColor: theme.border,
     padding: 20,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 4,
   },
   title: {
     fontSize: 24,
     fontWeight: '800',
-    color: colors.navy[900],
+    color: theme.text,
     marginBottom: 8,
   },
   subtitle: {
     fontSize: 15,
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     marginBottom: 20,
   },
   label: {
     fontSize: 14,
     fontWeight: '700',
-    color: colors.navy[800],
+    color: theme.text,
     marginBottom: 6,
   },
   input: {
     borderWidth: 1,
-    borderColor: colors.neutral[200],
-    borderRadius: 8,
+    borderColor: theme.border,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontSize: 16,
     marginBottom: 16,
-    color: colors.neutral[900],
-    backgroundColor: '#FFFFFF',
+    color: theme.text,
+    backgroundColor: theme.surface,
   },
   buttonPrimary: {
-    backgroundColor: colors.aqua[500],
-    borderRadius: 8,
+    backgroundColor: theme.primary,
+    borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
     marginBottom: 12,
@@ -65,22 +74,22 @@ export const styles = StyleSheet.create({
     fontWeight: '700',
   },
   buttonSecondary: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: theme.surface,
     borderWidth: 1,
-    borderColor: colors.neutral[200],
-    borderRadius: 8,
+    borderColor: theme.border,
+    borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
     marginBottom: 12,
   },
   buttonSecondaryText: {
-    color: colors.navy[900],
+    color: theme.text,
     fontSize: 16,
     fontWeight: '700',
   },
   buttonDanger: {
-    backgroundColor: '#B91C1C',
-    borderRadius: 8,
+    backgroundColor: theme.danger,
+    borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
     marginBottom: 12,
@@ -91,40 +100,40 @@ export const styles = StyleSheet.create({
     fontWeight: '700',
   },
   errorBox: {
-    backgroundColor: '#FEF2F2',
+    backgroundColor: theme.errorBackground,
     borderWidth: 1,
-    borderColor: '#FECACA',
-    borderRadius: 8,
+    borderColor: theme.errorBorder,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 16,
   },
   errorText: {
-    color: '#991B1B',
+    color: theme.errorText,
     fontSize: 14,
   },
   infoBox: {
-    backgroundColor: '#EFF6FF',
+    backgroundColor: theme.infoBackground,
     borderWidth: 1,
-    borderColor: '#BFDBFE',
-    borderRadius: 8,
+    borderColor: theme.infoBorder,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 16,
   },
   infoText: {
-    color: '#1E40AF',
+    color: theme.infoText,
     fontSize: 14,
   },
   // Aviso (não é erro): ex. a permissão de ecrã inteiro por conceder.
   warningBox: {
-    backgroundColor: '#FFFBEB',
+    backgroundColor: theme.warningBackground,
     borderWidth: 1,
-    borderColor: '#FDE68A',
-    borderRadius: 8,
+    borderColor: theme.warningBorder,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 16,
   },
   warningText: {
-    color: '#92400E',
+    color: theme.warningText,
     fontSize: 14,
     marginBottom: 8,
   },
@@ -133,21 +142,21 @@ export const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: colors.neutral[200],
+    borderBottomColor: theme.border,
   },
   rowLabel: {
     fontWeight: '700',
-    color: colors.navy[800],
+    color: theme.text,
   },
   rowValue: {
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     flexShrink: 1,
     textAlign: 'right',
   },
   sectionTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: colors.navy[900],
+    color: theme.text,
     marginTop: 24,
     marginBottom: 8,
   },
@@ -160,20 +169,20 @@ export const styles = StyleSheet.create({
   },
   chip: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: theme.surface,
     borderWidth: 1,
-    borderColor: colors.neutral[200],
-    borderRadius: 8,
+    borderColor: theme.border,
+    borderRadius: 12,
     paddingVertical: 11,
     alignItems: 'center',
     marginRight: 8,
   },
   chipSelected: {
-    backgroundColor: colors.navy[900],
-    borderColor: colors.navy[900],
+    backgroundColor: theme.primary,
+    borderColor: theme.primary,
   },
   chipText: {
-    color: colors.navy[900],
+    color: theme.text,
     fontSize: 15,
     fontWeight: '700',
   },
@@ -181,10 +190,10 @@ export const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   codeBox: {
-    backgroundColor: '#FFFBEB',
+    backgroundColor: theme.warningBackground,
     borderWidth: 1,
-    borderColor: '#FDE68A',
-    borderRadius: 8,
+    borderColor: theme.warningBorder,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 16,
     alignItems: 'center',
@@ -193,56 +202,57 @@ export const styles = StyleSheet.create({
     fontSize: 32,
     fontWeight: '800',
     letterSpacing: 8,
-    color: colors.navy[900],
+    color: theme.text,
     marginVertical: 8,
   },
   codeItem: {
+    backgroundColor: theme.card,
     borderWidth: 1,
-    borderColor: colors.neutral[200],
-    borderRadius: 8,
+    borderColor: theme.border,
+    borderRadius: 12,
     padding: 12,
     marginBottom: 12,
   },
   codeItemTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: colors.navy[900],
+    color: theme.text,
     marginBottom: 4,
   },
   codeItemDetail: {
     fontSize: 14,
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     marginBottom: 2,
   },
   revokeButton: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: theme.surface,
     borderWidth: 1,
-    borderColor: '#DC2626',
+    borderColor: theme.danger,
     borderRadius: 8,
     paddingVertical: 8,
     alignItems: 'center',
     marginTop: 8,
   },
   revokeButtonText: {
-    color: '#DC2626',
+    color: '#F87171',
     fontSize: 14,
     fontWeight: '700',
   },
   bodyText: {
     fontSize: 15,
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     marginBottom: 12,
   },
   videoArea: {
     flex: 1,
-    backgroundColor: colors.navy[950],
-    borderRadius: 12,
+    backgroundColor: '#061329',
+    borderRadius: 16,
     overflow: 'hidden',
     marginBottom: 16,
   },
   videoRemote: {
     flex: 1,
-    backgroundColor: colors.navy[950],
+    backgroundColor: '#061329',
   },
   videoLocal: {
     position: 'absolute',
@@ -250,10 +260,10 @@ export const styles = StyleSheet.create({
     bottom: 12,
     width: 120,
     height: 160,
-    borderRadius: 8,
+    borderRadius: 12,
     borderWidth: 2,
     borderColor: '#FFFFFF',
-    backgroundColor: colors.navy[800],
+    backgroundColor: theme.surface,
   },
   // Miniatura quando a câmara do morador está desligada: mesmo
   // tamanho da miniatura de vídeo, com o aviso no lugar da imagem.
@@ -263,10 +273,10 @@ export const styles = StyleSheet.create({
     bottom: 12,
     width: 120,
     height: 160,
-    borderRadius: 8,
+    borderRadius: 12,
     borderWidth: 2,
     borderColor: '#FFFFFF',
-    backgroundColor: colors.navy[800],
+    backgroundColor: theme.surface,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 8,
@@ -282,7 +292,7 @@ export const styles = StyleSheet.create({
   // e Atender (verde) — lado a lado em baixo.
   incomingContainer: {
     flex: 1,
-    backgroundColor: colors.navy[950],
+    backgroundColor: theme.background,
     padding: 20,
     paddingTop: 20 + STATUS_BAR_HEIGHT,
     justifyContent: 'space-between',
@@ -296,7 +306,7 @@ export const styles = StyleSheet.create({
     width: 120,
     height: 120,
     borderRadius: 60,
-    backgroundColor: colors.aqua[500],
+    backgroundColor: theme.primary,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 24,
@@ -314,7 +324,7 @@ export const styles = StyleSheet.create({
     marginBottom: 8,
   },
   incomingCallLabel: {
-    color: '#CBD5E1',
+    color: theme.secondaryText,
     fontSize: 16,
     textAlign: 'center',
     marginBottom: 4,
@@ -325,7 +335,7 @@ export const styles = StyleSheet.create({
     textAlign: 'center',
   },
   incomingStatus: {
-    color: '#CBD5E1',
+    color: theme.secondaryText,
     fontSize: 15,
     textAlign: 'center',
     marginTop: 16,
@@ -344,10 +354,10 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
   },
   incomingActionAnswer: {
-    backgroundColor: '#22C55E',
+    backgroundColor: theme.success,
   },
   incomingActionDecline: {
-    backgroundColor: '#DC2626',
+    backgroundColor: theme.danger,
   },
   incomingActionText: {
     color: '#FFFFFF',
@@ -356,24 +366,50 @@ export const styles = StyleSheet.create({
     textAlign: 'center',
   },
   // -------------------------------------------------------------------------
-  // Tela inicial do morador (redesenho 2026-12-05): paleta da logo —
-  // fundo escuro #001020 no cabeçalho e na barra inferior, corpo
-  // claro #F8FAFC e cartões brancos. Sem ícones nem emoji: só texto.
+  // Botão de ação em gradiente (ver GradientButton): ImageBackground
+  // com o PNG de gradiente #087BEB -> #00C9E8.
+  // -------------------------------------------------------------------------
+  gradientButton: {
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginBottom: 12,
+  },
+  gradientButtonImage: {
+    borderRadius: 12,
+  },
+  gradientButtonPressable: {
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  gradientButtonDisabled: {
+    opacity: 0.5,
+  },
+  gradientButtonText: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '800',
+  },
+  // -------------------------------------------------------------------------
+  // Tela inicial do morador (redesign Black Premium 2026-12-10):
+  // cabeçalho escuro com a marca, foto de destaque do imóvel,
+  // cartões premium do Portão e do Visitante, Visitas Recentes e
+  // barra inferior. Sem ícones emoji: os ícones são formas em View
+  // (ver app/icons.tsx).
   // -------------------------------------------------------------------------
   // Ecrã de carregamento do App (fundo escuro da marca).
   loadingContainer: {
     flex: 1,
-    backgroundColor: '#001020',
+    backgroundColor: theme.background,
     justifyContent: 'center',
     alignItems: 'center',
     paddingTop: STATUS_BAR_HEIGHT,
   },
   homeRoot: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: theme.background,
   },
   homeHeader: {
-    backgroundColor: '#001020',
+    backgroundColor: theme.background,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
@@ -383,7 +419,8 @@ export const styles = StyleSheet.create({
   homeLogoIcon: {
     width: 44,
     height: 44,
-    borderRadius: 8,
+    borderRadius: 10,
+    backgroundColor: '#001020',
   },
   homeBrandText: {
     flex: 1,
@@ -395,18 +432,18 @@ export const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   homeBrandNameAccent: {
-    color: '#00E5F0',
+    color: theme.secondary,
   },
   homeSlogan: {
     fontSize: 12,
-    color: '#94A3B8',
+    color: theme.secondaryText,
     marginTop: 1,
   },
   homeAvatar: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#00F0D0',
+    backgroundColor: theme.accent,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -422,44 +459,118 @@ export const styles = StyleSheet.create({
     padding: 16,
     paddingBottom: 24,
   },
-  // Cartão de boas-vindas (azul-marinho).
-  homeWelcomeCard: {
-    backgroundColor: '#0A1E3F',
-    borderRadius: 12,
-    padding: 20,
+  // Foto de destaque do imóvel: a fotografia da entrada cadastrada
+  // (ou o logótipo, se só ele existir); sem foto, um painel da
+  // identidade MoraVoz — nunca uma imagem genérica fixa.
+  heroImage: {
+    height: 232,
+    borderRadius: 16,
+    overflow: 'hidden',
     marginBottom: 16,
   },
-  homeWelcomeTitle: {
+  heroImageBackground: {
+    borderRadius: 16,
+  },
+  heroFallback: {
+    height: 232,
+    borderRadius: 16,
+    overflow: 'hidden',
+    marginBottom: 16,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+  },
+  heroOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(2, 11, 26, 0.55)',
+    borderRadius: 16,
+  },
+  heroContent: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    padding: 16,
+  },
+  heroGreeting: {
     color: '#FFFFFF',
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '800',
-    marginBottom: 4,
+    marginBottom: 2,
   },
-  homeWelcomeSubtitle: {
-    color: '#CBD5E1',
+  heroSubtitle: {
+    color: '#E2E8F0',
     fontSize: 14,
+    marginBottom: 12,
   },
-  homeStatusLine: {
-    fontSize: 13,
-    color: '#475569',
-    marginBottom: 16,
+  heroStatusPill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(2, 11, 26, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
-  // Cartão Portão: título + selo de estado + botão em gradiente.
+  heroStatusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: theme.success,
+    marginRight: 6,
+  },
+  heroStatusDotOff: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#F59E0B',
+    marginRight: 6,
+  },
+  heroStatusText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  // Cartão Portão / Visitante: título + selo de estado + botão.
   homeGateHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 2,
+    marginBottom: 12,
+  },
+  homeCardIconTile: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  homeCardIconTileVisitor: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: theme.violet,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  homeCardTitleBlock: {
+    flex: 1,
   },
   homeGateTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: colors.navy[900],
+    color: theme.text,
   },
   homeGateSubtitle: {
     fontSize: 14,
-    color: colors.neutral[700],
-    marginBottom: 12,
+    color: theme.secondaryText,
+    marginTop: 2,
   },
   homeBadge: {
     borderRadius: 999,
@@ -467,37 +578,20 @@ export const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   homeBadgeOnline: {
-    backgroundColor: '#DCFCE7',
+    backgroundColor: '#0E3B2E',
   },
   homeBadgeOffline: {
-    backgroundColor: '#F1F5F9',
+    backgroundColor: '#1E293B',
   },
   homeBadgeTextOnline: {
-    color: '#15803D',
+    color: theme.success,
     fontSize: 13,
     fontWeight: '700',
   },
   homeBadgeTextOffline: {
-    color: '#64748B',
+    color: theme.secondaryText,
     fontSize: 13,
     fontWeight: '700',
-  },
-  homeGateButton: {
-    borderRadius: 8,
-    overflow: 'hidden',
-    marginBottom: 12,
-  },
-  homeGateButtonImage: {
-    borderRadius: 8,
-  },
-  homeGateButtonPressable: {
-    paddingVertical: 14,
-    alignItems: 'center',
-  },
-  homeGateButtonText: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '800',
   },
   // Secção "Visitas Recentes" / Histórico.
   homeSectionHeader: {
@@ -510,31 +604,45 @@ export const styles = StyleSheet.create({
   homeSectionTitle: {
     fontSize: 18,
     fontWeight: '800',
-    color: colors.navy[900],
+    color: theme.text,
   },
   homeSeeAll: {
-    color: '#0080F0',
+    color: theme.secondary,
     fontSize: 14,
     fontWeight: '700',
+  },
+  // Lista de visitas dentro de um cartão: as linhas mantêm o
+  // separador, exceto a última (homeVisitRowLast).
+  homeListCard: {
+    backgroundColor: theme.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: theme.border,
+    paddingHorizontal: 16,
+    paddingVertical: 4,
+    overflow: 'hidden',
   },
   homeVisitRow: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: colors.neutral[200],
+    borderBottomColor: theme.border,
+  },
+  homeVisitRowLast: {
+    borderBottomWidth: 0,
   },
   homeVisitAvatar: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#E2E8F0',
+    backgroundColor: '#1B3A5C',
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 12,
   },
   homeVisitAvatarText: {
-    color: '#0A1E3F',
+    color: '#FFFFFF',
     fontSize: 18,
     fontWeight: '800',
   },
@@ -544,28 +652,28 @@ export const styles = StyleSheet.create({
   homeVisitName: {
     fontSize: 15,
     fontWeight: '700',
-    color: colors.navy[900],
+    color: theme.text,
   },
   homeVisitDetail: {
     fontSize: 13,
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     marginTop: 2,
   },
   homeVisitDate: {
     fontSize: 13,
-    color: '#64748B',
+    color: theme.muted,
     textAlign: 'right',
     marginLeft: 8,
   },
   // Linha de notificação por ler: fundo e ponto de destaque.
   homeNotificationRowUnread: {
-    backgroundColor: '#EFF6FF',
+    backgroundColor: '#0B2A4A',
   },
   homeNotificationDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#0080F0',
+    backgroundColor: theme.secondary,
     marginLeft: 8,
   },
   // Cartão de perfil da aba Mais.
@@ -578,7 +686,7 @@ export const styles = StyleSheet.create({
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: '#00F0D0',
+    backgroundColor: theme.accent,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 16,
@@ -591,43 +699,53 @@ export const styles = StyleSheet.create({
   homeProfileName: {
     fontSize: 18,
     fontWeight: '800',
-    color: colors.navy[900],
+    color: theme.text,
   },
   homeProfileDetail: {
     fontSize: 14,
-    color: colors.neutral[700],
+    color: theme.secondaryText,
     marginTop: 2,
   },
-  // Barra inferior: só rótulos de texto; ativa em ciano.
+  // Barra inferior: ícone + rótulo por aba; ativa em ciano.
   homeTabBar: {
     flexDirection: 'row',
-    backgroundColor: '#001020',
+    backgroundColor: theme.surface,
     borderTopWidth: 1,
-    borderTopColor: '#0A1E3F',
-    paddingVertical: 6,
+    borderTopColor: theme.border,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingTop: 6,
+    paddingBottom: 10,
     paddingHorizontal: 8,
   },
   homeTabButton: {
     flex: 1,
-    flexDirection: 'row',
+    flexDirection: 'column',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 6,
+  },
+  homeTabIcon: {
+    marginBottom: 3,
+  },
+  homeTabLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   homeTabLabel: {
-    fontSize: 13,
+    fontSize: 11,
     fontWeight: '700',
   },
   homeTabLabelActive: {
-    color: '#00F0D0',
+    color: theme.secondary,
   },
   homeTabLabelInactive: {
-    color: '#94A3B8',
+    color: theme.muted,
   },
   // Selo vermelho com o nº de notificações por ler na aba
   // Notificações (modelo da interface do morador).
   homeTabBadge: {
-    backgroundColor: '#DC2626',
+    backgroundColor: theme.danger,
     borderRadius: 999,
     minWidth: 18,
     height: 18,
@@ -642,11 +760,11 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
   },
   // -------------------------------------------------------------------------
-  // Login (restyle 2026-12-05): fundo escuro da marca + logo completa.
+  // Login: fundo escuro da marca + logo completa.
   // -------------------------------------------------------------------------
   loginRoot: {
     flex: 1,
-    backgroundColor: '#001020',
+    backgroundColor: theme.background,
     paddingTop: STATUS_BAR_HEIGHT,
   },
   loginContent: {
@@ -658,10 +776,14 @@ export const styles = StyleSheet.create({
     width: '100%',
     aspectRatio: 2,
     marginBottom: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: theme.border,
+    backgroundColor: '#001020',
   },
   loginSubtitle: {
     fontSize: 15,
-    color: '#CBD5E1',
+    color: theme.secondaryText,
     marginBottom: 20,
     textAlign: 'center',
   },
@@ -673,14 +795,14 @@ export const styles = StyleSheet.create({
   },
   loginInput: {
     borderWidth: 1,
-    borderColor: '#1E3A5F',
-    borderRadius: 8,
+    borderColor: theme.border,
+    borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 11,
     fontSize: 16,
     marginBottom: 16,
     color: '#FFFFFF',
-    backgroundColor: '#0A1E3F',
+    backgroundColor: theme.surface,
   },
   loginSectionTitle: {
     fontSize: 18,

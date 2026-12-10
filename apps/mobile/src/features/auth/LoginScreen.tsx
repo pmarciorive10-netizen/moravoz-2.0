@@ -22,6 +22,7 @@ import {
   type TenantSelectionBody,
 } from '../../services/api';
 import { saveSession } from '../../services/auth-storage';
+import { GradientButton } from '../../app/GradientButton';
 import { styles } from '../../app/styles';
 import { MORAVOZ_LOGO_FULL_URI } from '../../assets/brand-images';
 
@@ -121,15 +122,11 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
           placeholderTextColor="#94A3B8"
           editable={!loading}
         />
-        <Pressable
-          style={styles.buttonPrimary}
+        <GradientButton
+          label={loading ? 'Entrando…' : 'Entrar'}
           onPress={() => void doLogin()}
           disabled={loading}
-        >
-          <Text style={styles.buttonPrimaryText}>
-            {loading ? 'Entrando…' : 'Entrar'}
-          </Text>
-        </Pressable>
+        />
         {choices ? (
           <>
             <Text style={styles.loginSectionTitle}>Escolha o condomínio</Text>
