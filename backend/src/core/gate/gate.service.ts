@@ -219,7 +219,19 @@ export class GateService {
           gateDeviceId,
           callSessionId,
         );
-        const triggerSource = callSessionId ? 'call_session' : 'web_admin';
+        // Sem chamada, a origem depende de quem pede: o morador abre
+        // pelo app (`resident_app`); o painel do dono/síndico/porteiro
+        // usa `web_admin`. A auditoria (`validate_gate_access_log_insert`)
+        // REJEITA `web_admin` com papel de morador quando o pulso tem
+        // sucesso — sem isto, o botão do portão no app do morador devolvia
+        // 500 sempre que o portão abria de facto (2026-12-09, Casa LL).
+        const triggerSource = callSessionId
+          ? 'call_session'
+          : session.role === 'resident' ||
+              session.role === 'resident_owner' ||
+              session.role === 'dependent'
+            ? 'resident_app'
+            : 'web_admin';
         return this.dispatchCommand(executor, {
           tenantId: session.tenantId,
           device: device.row,
@@ -351,7 +363,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
+      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;
@@ -411,7 +423,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
+      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;
@@ -476,7 +488,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'guest_access_code' | 'guest_link';
+      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;

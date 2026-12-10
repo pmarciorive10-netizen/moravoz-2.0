@@ -473,4 +473,60 @@ test('GateService.openGate: regista device_offline e devolve o comando auditado'
   // O registo de auditoria guarda o mesmo commandId e o resultado honesto.
   assert.equal(inserts[0][1], result.commandId);
   assert.equal(inserts[0][10], 'device_offline');
+  // Síndico sem chamada: origem web_admin (papel administrativo).
+  assert.equal(inserts[0][3], 'web_admin');
+});
+
+test('GateService.openGate: morador sem chamada regista resident_app (não web_admin)', async () => {
+  // Regressão 2026-12-09 (Casa LL, produção): o morador abria o portão
+  // pelo botão da home e recebia 500 sempre que o pulso tinha sucesso —
+  // a auditoria era inserida com trigger_source 'web_admin', que o trigger
+  // validate_gate_access_log_insert rejeita para papel de morador.
+  const session = {
+    tenantId: TENANT,
+    userId: USER,
+    role: 'resident',
+    unitId: UNIT,
+  };
+  const inserts = [];
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.organization_memberships')) {
+            return { rows: [{ id: 'mem-1' }] };
+          }
+          if (text.includes('FROM moravoz_core.gate_devices')) {
+            return {
+              rows: [
+                {
+                  id: 'dev-1',
+                  device_code: 'portao-principal-teste',
+                  relay_channel: 1,
+                  pulse_duration_ms: 1000,
+                  status: 'provisioning',
+                },
+              ],
+            };
+          }
+          if (text.includes('INSERT INTO moravoz_core.gate_access_logs')) {
+            inserts.push(params);
+            return { rows: [] };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+        session,
+      ),
+  };
+  const publisherStub = {
+    publishGateCommand: async () => ({
+      published: false,
+      reason: 'mqtt_not_configured',
+    }),
+  };
+  const service = new GateService({}, authStub, publisherStub);
+  const result = await service.openGate('jwt-de-teste', {});
+  assert.equal(result.status, 'device_offline');
+  assert.equal(inserts.length, 1);
+  assert.equal(inserts[0][3], 'resident_app');
 });
