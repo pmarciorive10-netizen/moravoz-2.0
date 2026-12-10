@@ -1,11 +1,15 @@
 // Tela de login do morador (apps/mobile) — restyle 2026-12-05:
 // fundo escuro da marca (#001020) com a logo completa no topo.
-// A lógica de login é exatamente a mesma: email + senha contra
-// `POST /auth/login`; quando o utilizador tem vários vínculos e não
-// escolheu o condomínio, o backend responde 409 com a lista de
-// condomínios e a tela deixa escolher antes de repetir o login com
-// o `tenantId`. O token fica guardado no aparelho (AsyncStorage)
-// até expirar.
+// A lógica de login: email + senha contra `POST /auth/login`, com o
+// papel pedido. O aplicativo é a superfície do morador, por isso
+// pede primeiro `resident`; se o servidor responder 401 (o utilizador
+// não tem vínculo de morador), tenta os papéis que também abrem o
+// portão no app, por esta ordem (ver LOGIN_ROLE_CHAIN abaixo). Quando
+// o utilizador tem vários vínculos com o papel pedido e não escolheu
+// o condomínio, o backend responde 409 com a lista de condomínios
+// (já filtrada por esse papel) e a tela deixa escolher antes de
+// repetir o login com o `tenantId` e o mesmo papel. O token fica
+// guardado no aparelho (AsyncStorage) até expirar.
 import { useState } from 'react';
 import {
   Image,
@@ -19,6 +23,7 @@ import {
   ApiError,
   login,
   type LoginMembershipChoice,
+  type MembershipRole,
   type TenantSelectionBody,
 } from '../../services/api';
 import { saveSession } from '../../services/auth-storage';
@@ -46,6 +51,33 @@ function isTenantSelectionBody(
   );
 }
 
+/**
+ * Cadeia de papéis que o aplicativo tenta no login, por ordem.
+ *
+ * O aplicativo é a superfície do morador, por isso pede primeiro
+ * `resident`. Mas `resident_owner`, `syndic` e `doorman` também usam
+ * o aplicativo para o botão do portão (`canOpenGate` inclui esses
+ * papéis), por isso um utilizador que só seja síndico ou porteiro —
+ * sem vínculo de morador — não pode ficar sem entrar: quando o
+ * servidor responde 401 ao papel tentado (a senha estava certa, mas
+ * não há vínculo ativo com esse papel), tenta-se o papel seguinte.
+ * Só depois de esgotada a cadeia é que se mostra o erro genérico
+ * "Email ou senha inválidos" (igual ao 401 do servidor, que não
+ * distingue senha errada de papel em falta).
+ *
+ * Nota: cada 401 conta para o rate-limit do login (5 falhas / 15 min
+ * por email+IP), por isso uma senha errada gasta até 4 tentativas
+ * num só toque em "Entrar" — o segundo toque errado pode já cair
+ * em 429 ("Muitos pedidos"). É o preço da cadeia; o servidor não
+ * distingue os dois motivos do 401.
+ */
+const LOGIN_ROLE_CHAIN: readonly MembershipRole[] = [
+  'resident',
+  'resident_owner',
+  'syndic',
+  'doorman',
+];
+
 interface LoginScreenProps {
   readonly onLoggedIn: (token: string, expiresInSeconds: number) => void;
 }
@@ -54,6 +86,9 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [choices, setChoices] = useState<readonly LoginMembershipChoice[] | null>(null);
+  // Papel que gerou a lista do 409 (a lista vem filtrada por ele):
+  // ao escolher um condomínio, repete-se o login com esse mesmo papel.
+  const [choicesRole, setChoicesRole] = useState<MembershipRole | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,13 +96,34 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
     setError(null);
     setLoading(true);
     try {
-      const result = await login(email.trim(), password, tenantId);
-      if (isTenantSelectionBody(result)) {
-        setChoices(result.memberships);
-        return;
+      // Com condomínio já escolhido, só há um papel possível — o que
+      // gerou a lista do 409. Sem escolha, percorre a cadeia de
+      // papéis (ver LOGIN_ROLE_CHAIN): o 401 de um papel sem vínculo
+      // passa ao seguinte sem mostrar erro intermédio.
+      const rolesToTry: readonly MembershipRole[] =
+        tenantId !== undefined && choicesRole !== null
+          ? [choicesRole]
+          : LOGIN_ROLE_CHAIN;
+      for (let i = 0; i < rolesToTry.length; i += 1) {
+        const role = rolesToTry[i] as MembershipRole;
+        const isLast = i === rolesToTry.length - 1;
+        try {
+          const result = await login(email.trim(), password, tenantId, role);
+          if (isTenantSelectionBody(result)) {
+            setChoicesRole(role);
+            setChoices(result.memberships);
+            return;
+          }
+          await saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
+          onLoggedIn(result.token, result.expiresInSeconds);
+          return;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401 && !isLast && tenantId === undefined) {
+            continue;
+          }
+          throw err;
+        }
       }
-      await saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
-      onLoggedIn(result.token, result.expiresInSeconds);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setError('Email ou senha inválidos.');

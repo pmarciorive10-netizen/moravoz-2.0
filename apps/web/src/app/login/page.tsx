@@ -8,6 +8,7 @@ import {
   ApiError,
   login,
   type LoginMembershipChoice,
+  type MembershipRole,
   type TenantSelectionBody,
 } from '@/lib/api';
 import { clearSession, readToken, saveSession } from '@/lib/auth';
@@ -40,11 +41,11 @@ export default function LoginPage() {
     }
   }, [router]);
 
-  async function submit(selectedTenantId?: string) {
+  async function submit(selectedTenantId?: string, selectedRole?: MembershipRole) {
     setError(null);
     setLoading(true);
     try {
-      const result = await login(email, password, selectedTenantId);
+      const result = await login(email, password, selectedTenantId, selectedRole);
       if (isTenantSelection(result)) {
         setChoices(result.memberships);
         setError(null);
@@ -81,7 +82,11 @@ export default function LoginPage() {
   }
 
   function onChooseTenant(choice: LoginMembershipChoice) {
-    void submit(choice.tenantId);
+    // O vínculo escolhido já traz o papel: repete o login com o
+    // tenantId E o papel desse vínculo, para a sessão ficar com o
+    // papel escolhido (um e-mail pode ser morador num vínculo e
+    // administrador noutro — ou no mesmo imóvel).
+    void submit(choice.tenantId, choice.role);
   }
 
   function onBackToLogin() {

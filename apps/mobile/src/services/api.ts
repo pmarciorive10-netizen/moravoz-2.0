@@ -326,16 +326,27 @@ export async function logoutFromServer(
   }
 }
 
-/** POST /auth/login. Sem tenantId quando o utilizador tem um só vínculo. */
+/**
+ * POST /auth/login. Sem tenantId quando o utilizador tem um só vínculo.
+ * `role`, quando indicado, pede a sessão nesse papel: o servidor só
+ * aceita o vínculo se o utilizador tiver esse papel nele (409 com a
+ * lista já filtrada por esse papel quando há vários vínculos).
+ */
 export async function login(
   email: string,
   password: string,
   tenantId?: string,
+  role?: MembershipRole,
 ): Promise<LoginSuccessBody | TenantSelectionBody> {
   const res = await fetch(`${API_BASE_URL}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password, tenantId: tenantId ?? undefined }),
+    body: JSON.stringify({
+      email,
+      password,
+      tenantId: tenantId ?? undefined,
+      role: role ?? undefined,
+    }),
   });
   const body = await readJsonSafe(res);
   if (res.status === 409 && isTenantSelectionBody(body)) {
