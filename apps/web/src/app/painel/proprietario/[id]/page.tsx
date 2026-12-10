@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   ACCESS_CODE_KIND_LABELS,
@@ -29,6 +29,7 @@ import {
   qrInvitationLink,
   revokeAccessCode,
   revokeAdminInvitation,
+  saveQrInvitationImage,
   seasonalInvitationLink,
   unitLabel,
   updateGateDevice,
@@ -102,6 +103,17 @@ interface QrSectionProps {
   /** Nome do imóvel, impresso por baixo do QR. */
   readonly qrCaption: string;
   readonly onCopy: (text: string, okMessage: string) => void;
+  /**
+   * Imagem do QR guardada na geração (vem de GET qr-invitation), ou
+   * `null` quando ainda não foi guardada. Sem link em memória, é esta
+   * imagem que se mostra e envia. A casa de temporada não a usa.
+   */
+  readonly savedQrImageDataUrl: string | null;
+  /**
+   * Chamado uma vez por cada QR novo, quando a imagem fica pronta —
+   * o dono da secção guarda-a no servidor.
+   */
+  readonly onQrImageGenerated?: (dataUrl: string) => void;
 }
 
 /**
@@ -110,9 +122,12 @@ interface QrSectionProps {
  * link. O QR é gerado no navegador a partir do link (o token só
  * existe em claro logo após a geração) e "Imprimir QR" imprime só
  * o cartão do QR (ver `@media print` em owner.css). "Enviar por
- * WhatsApp" partilha a imagem do QR (Web Share API, no telemóvel)
- * e, quando a partilha não está disponível, abre o WhatsApp com o
- * link do QR no texto.
+ * WhatsApp" partilha a imagem do QR (Web Share API, no telemóvel);
+ * sem partilha com ficheiros, abre o WhatsApp com o link do QR no
+ * texto (quando há link) ou descarrega a imagem para anexar à mão
+ * (quando só há a imagem guardada). A imagem do QR fixo fica
+ * guardada na geração, por isso o QR atual mostra-se e envia-se
+ * mesmo depois de recarregar a página.
  */
 function QrSection({
   title,
@@ -127,9 +142,21 @@ function QrSection({
   onGenerate,
   qrCaption,
   onCopy,
+  savedQrImageDataUrl,
+  onQrImageGenerated,
 }: QrSectionProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
+  const [shareNote, setShareNote] = useState<string | null>(null);
+  /** Link cuja imagem já foi entregue a `onQrImageGenerated`. */
+  const savedForLinkRef = useRef<string | null>(null);
+
+  /**
+   * Imagem a mostrar: com link em memória, só a imagem nova (a
+   * guardada é do QR anterior e já não vale); sem link, a imagem
+   * guardada na geração.
+   */
+  const qrImage = link ? qrDataUrl : savedQrImageDataUrl;
 
   useEffect(() => {
     if (!link) {
@@ -158,25 +185,39 @@ function QrSection({
     };
   }, [link]);
 
+  // Entrega a imagem do QR novo ao dono da secção, uma vez, para a
+  // guardar no servidor (o painel passa a mostrá-la depois de recarregar).
+  useEffect(() => {
+    if (!link || !qrDataUrl || !onQrImageGenerated) return;
+    if (savedForLinkRef.current === link) return;
+    savedForLinkRef.current = link;
+    onQrImageGenerated(qrDataUrl);
+  }, [link, qrDataUrl, onQrImageGenerated]);
+
   /**
    * Envia o QR por WhatsApp. No telemóvel usa a partilha do sistema
    * com a imagem do QR em anexo (o utilizador escolhe o contacto no
    * WhatsApp); sem partilha com ficheiros, abre o WhatsApp com o link
-   * do QR no texto. Cancelar a partilha não faz nada.
+   * do QR no texto quando há link, ou descarrega a imagem para anexar
+   * à mão quando só há a imagem guardada. Cancelar a partilha não faz nada.
    */
   async function shareQrWhatsApp() {
-    if (!link || !qrDataUrl) return;
-    const message = `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR ou abra o link: ${link}`;
+    if (!qrImage) return;
+    setShareNote(null);
+    const slug =
+      qrCaption
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'acesso';
+    const fileName = `qr-${slug}.png`;
+    const message = link
+      ? `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR ou abra o link: ${link}`
+      : `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR.`;
     try {
-      const blob = await (await fetch(qrDataUrl)).blob();
-      const slug =
-        qrCaption
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '') || 'acesso';
-      const file = new File([blob], `qr-${slug}.png`, { type: 'image/png' });
+      const blob = await (await fetch(qrImage)).blob();
+      const file = new File([blob], fileName, { type: 'image/png' });
       if (
         typeof navigator.share === 'function' &&
         typeof navigator.canShare === 'function' &&
@@ -194,11 +235,20 @@ function QrSection({
         return;
       }
     }
-    window.open(
-      `https://wa.me/?text=${encodeURIComponent(message)}`,
-      '_blank',
-      'noopener,noreferrer',
-    );
+    if (link) {
+      window.open(
+        `https://wa.me/?text=${encodeURIComponent(message)}`,
+        '_blank',
+        'noopener,noreferrer',
+      );
+      return;
+    }
+    // Sem partilha nem link: descarrega a imagem para anexar à mão.
+    const anchor = document.createElement('a');
+    anchor.href = qrImage;
+    anchor.download = fileName;
+    anchor.click();
+    setShareNote('A imagem do QR foi descarregada — anexe-a na conversa do WhatsApp.');
   }
 
   return (
@@ -223,28 +273,27 @@ function QrSection({
                 Copiar link
               </button>
             </div>
-            {qrError ? (
-              <div className="owner-alert owner-alert-error" role="alert">
-                {qrError}
-              </div>
-            ) : qrDataUrl ? (
-              <div className="owner-qr-card owner-qr-print">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  className="owner-qr-img"
-                  src={qrDataUrl}
-                  alt={`QR de acesso a ${qrCaption}`}
-                />
-                <div className="owner-qr-caption">
-                  <b>{qrCaption}</b>
-                  <span>Aponte a câmara do telemóvel para o QR.</span>
-                </div>
-              </div>
-            ) : (
-              <p className="owner-empty">A gerar a imagem do QR…</p>
-            )}
-            <p className="owner-hint">{regenerateHint}</p>
           </>
+        ) : null}
+        {qrError ? (
+          <div className="owner-alert owner-alert-error" role="alert">
+            {qrError}
+          </div>
+        ) : qrImage ? (
+          <div className="owner-qr-card owner-qr-print">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              className="owner-qr-img"
+              src={qrImage}
+              alt={`QR de acesso a ${qrCaption}`}
+            />
+            <div className="owner-qr-caption">
+              <b>{qrCaption}</b>
+              <span>Aponte a câmara do telemóvel para o QR.</span>
+            </div>
+          </div>
+        ) : link ? (
+          <p className="owner-empty">A gerar a imagem do QR…</p>
         ) : (
           <>
             {existsText ? (
@@ -255,6 +304,9 @@ function QrSection({
             <p className="owner-empty">{emptyText}</p>
           </>
         )}
+        {link || qrImage ? (
+          <p className="owner-hint">{regenerateHint}</p>
+        ) : null}
         <div
           className="owner-form-actions"
           style={{ justifyContent: 'flex-start', marginTop: 16 }}
@@ -267,7 +319,7 @@ function QrSection({
           >
             {generating ? 'Gerando…' : generateButtonLabel}
           </button>
-          {link && qrDataUrl ? (
+          {qrImage ? (
             <>
               <button
                 type="button"
@@ -286,6 +338,7 @@ function QrSection({
             </>
           ) : null}
         </div>
+        {shareNote ? <p className="owner-hint">{shareNote}</p> : null}
       </div>
     </>
   );
@@ -361,8 +414,10 @@ export default function ImovelDetailPage() {
 
   // QR de chamada (condomínio e residência): o token só existe em
   // claro na geração, por isso o link fica só em memória — tal como
-  // o link da casa de temporada. Depois de recarregar, o estado
-  // vem de GET qr-invitation (existe / válido até), sem o token.
+  // o link da casa de temporada. A imagem do QR fica guardada no
+  // servidor na geração e volta em GET qr-invitation, por isso o QR
+  // atual mostra-se e envia-se depois de recarregar; o link em texto
+  // continua a só aparecer no momento da geração.
   const [qrLink, setQrLink] = useState<string | null>(null);
   const [generatingQr, setGeneratingQr] = useState(false);
   const [qrStatus, setQrStatus] = useState<QrInvitationStatus | null>(null);
@@ -694,7 +749,7 @@ export default function ImovelDetailPage() {
       try {
         setQrStatus(await getQrInvitation(token, org.id));
       } catch {
-        setQrStatus({ exists: true, expiresAt: null });
+        setQrStatus({ exists: true, expiresAt: null, qrImageDataUrl: null });
       }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível gerar o QR.'));
@@ -702,6 +757,31 @@ export default function ImovelDetailPage() {
       setGeneratingQr(false);
     }
   }
+
+  /**
+   * Guarda a imagem do QR novo no servidor, para o painel a mostrar
+   * e enviar depois de recarregar. Se guardar falhar, o QR continua
+   * válido nesta sessão — só não fica guardado para depois.
+   */
+  const onQrImageGenerated = useCallback(
+    async (dataUrl: string) => {
+      const token = readToken();
+      if (!token || !id) return;
+      try {
+        await saveQrInvitationImage(token, id, dataUrl);
+        setQrStatus((current) =>
+          current
+            ? { ...current, qrImageDataUrl: dataUrl }
+            : { exists: true, expiresAt: null, qrImageDataUrl: dataUrl },
+        );
+      } catch {
+        setError(
+          'O QR foi gerado, mas não foi possível guardá-lo para enviar depois — gere um novo QR quando quiser enviá-lo.',
+        );
+      }
+    },
+    [id],
+  );
 
   async function onCreateCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1024,6 +1104,7 @@ export default function ImovelDetailPage() {
           onGenerate={() => void onGenerateSeasonalLink()}
           qrCaption={org.name}
           onCopy={(text, message) => void copyText(text, message)}
+          savedQrImageDataUrl={null}
         />
       ) : (
         <QrSection
@@ -1041,7 +1122,7 @@ export default function ImovelDetailPage() {
           linkLabel="Link do QR — imprima-o no QR instalado na entrada"
           emptyText={
             qrStatus?.exists
-              ? 'O link do QR só aparece no momento da geração: por segurança, o token não fica guardado e o detalhe não consegue recuperar o link antigo. Gere um novo QR para obter o link e a imagem para imprimir.'
+              ? 'O link do QR só aparece no momento da geração: por segurança, o token não fica guardado. A imagem do QR fica guardada para enviar quando quiser — se este QR foi gerado antes dessa opção existir, gere um novo QR para guardar a imagem.'
               : 'Ainda não há QR neste imóvel. Gere o QR para obter o link e a imagem para imprimir e colocar na entrada.'
           }
           regenerateHint="Gerar um novo QR invalida este — o QR impresso deixa de funcionar até ser substituído."
@@ -1053,6 +1134,8 @@ export default function ImovelDetailPage() {
           onGenerate={() => void onGenerateQr()}
           qrCaption={org.name}
           onCopy={(text, message) => void copyText(text, message)}
+          savedQrImageDataUrl={qrStatus?.qrImageDataUrl ?? null}
+          onQrImageGenerated={onQrImageGenerated}
         />
       )}
 

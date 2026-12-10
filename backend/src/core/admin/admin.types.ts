@@ -233,6 +233,13 @@ export type QrInvitation = SeasonalInvitation;
 export interface QrInvitationStatus {
   readonly exists: boolean;
   readonly expiresAt: string | null;
+  /**
+   * Imagem do QR fixo (PNG em data URL) guardada na geração, ou `null`
+   * quando ainda não foi guardada (QR gerado antes da 0017). O painel
+   * mostra-a e envia-a sem gerar um QR novo; o token em claro continua
+   * sem nunca ser devolvido.
+   */
+  readonly qrImageDataUrl: string | null;
 }
 
 /** Tipos de unidade (`units.unit_type`, valores da 0001). */

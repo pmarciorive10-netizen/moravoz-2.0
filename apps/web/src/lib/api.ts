@@ -816,6 +816,11 @@ export interface QrInvitation {
 export interface QrInvitationStatus {
   readonly exists: boolean;
   readonly expiresAt: string | null;
+  /**
+   * Imagem do QR fixo (PNG em data URL) guardada na geração, ou `null`
+   * quando ainda não foi guardada (QR gerado antes dessa opção).
+   */
+  readonly qrImageDataUrl: string | null;
 }
 
 /**
@@ -840,7 +845,7 @@ export async function generateQrInvitation(
   );
 }
 
-/** GET /admin/organizations/:id/qr-invitation. Só diz se há QR e até quando vale. */
+/** GET /admin/organizations/:id/qr-invitation. Só diz se há QR, até quando vale e a imagem guardada. */
 export async function getQrInvitation(
   token: string,
   organizationId: string,
@@ -849,6 +854,24 @@ export async function getQrInvitation(
     token,
     `/admin/organizations/${encodeURIComponent(organizationId)}/qr-invitation`,
     'GET',
+  );
+}
+
+/**
+ * POST /admin/organizations/:id/qr-invitation/image. Guarda a imagem do QR
+ * fixo gerada no navegador, para o painel a mostrar e enviar depois sem
+ * gerar um QR novo. Sem convite fixo aprovado responde 404.
+ */
+export async function saveQrInvitationImage(
+  token: string,
+  organizationId: string,
+  qrImageDataUrl: string,
+): Promise<{ saved: boolean }> {
+  return adminRequest<{ saved: boolean }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/qr-invitation/image`,
+    'POST',
+    { qrImageDataUrl },
   );
 }
 

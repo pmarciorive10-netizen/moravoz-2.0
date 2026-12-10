@@ -371,6 +371,7 @@ function createFakeGlobalAdminPool(users, store) {
             target_role: 'resident_owner', status: 'approved', activation_token_hash,
             invited_by_user_id, invited_by_membership_id, expires_at,
             is_fixed_qr_invitation: true, is_fixed_seasonal_invitation: false,
+            qr_image_data_url: null,
             created_at: nowIso(),
           });
           return { rows: [], rowCount: 1 };
@@ -398,7 +399,16 @@ function createFakeGlobalAdminPool(users, store) {
             .filter((i) => i.tenant_id === tenantId && i.is_fixed_qr_invitation === true && i.status === 'approved')
             .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0];
           if (!found) return { rows: [], rowCount: 0 };
-          return { rows: [{ expires_at: found.expires_at }], rowCount: 1 };
+          return { rows: [{ expires_at: found.expires_at, qr_image_data_url: found.qr_image_data_url ?? null }], rowCount: 1 };
+        }
+        if (text.includes('admin:save-qr-invitation-image')) {
+          const [tenantId, dataUrl] = params;
+          const found = [...store.invitations]
+            .filter((i) => i.tenant_id === tenantId && i.is_fixed_qr_invitation === true && i.status === 'approved')
+            .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0];
+          if (!found) return { rows: [], rowCount: 0 };
+          found.qr_image_data_url = dataUrl;
+          return { rows: [], rowCount: 1 };
         }
         if (text.includes('admin:insert-audit-log')) {
           const [actor_user_id, actor_name, category, action, entity_type, entity_id, entity_name, details] = params;
@@ -843,7 +853,7 @@ test('8. Casa de temporada usa o convite próprio: QR dá 400; imóvel inexisten
     (error) => error instanceof InvalidAuthTokenError,
   );
   const missing = await adminService.getQrInvitation(token, TENANT_S);
-  assert.deepEqual(missing, { exists: false, expiresAt: null });
+  assert.deepEqual(missing, { exists: false, expiresAt: null, qrImageDataUrl: null });
   await assert.rejects(
     () => adminService.getQrInvitation(token, NO_ORG),
     (error) => error.status === 404,
@@ -864,6 +874,59 @@ test('9. Controller do dono: POST units / qr-invitation e GET qr-invitation', as
   const status = await adminController.getQrInvitation(request, TENANT_A);
   assert.equal(status.exists, true);
   assert.ok(status.expiresAt);
+});
+
+test('10. Imagem do QR fixo: guardar na geração, ler no estado, limpar ao regenerar', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  seedCondoA(store);
+  const { tokenService, adminService, adminController } = await makeStack(users, store);
+  const token = ownerToken(tokenService);
+  const request = { authToken: token };
+  const image = `data:image/png;base64,${Buffer.from('fake-qr-png-bytes').toString('base64')}`;
+
+  // Sem QR gerado, guardar a imagem dá 404.
+  await assert.rejects(
+    () => adminService.saveQrInvitationImage(token, TENANT_A, { qrImageDataUrl: image }),
+    (error) => error.status === 404,
+  );
+
+  await adminService.createQrInvitation(token, TENANT_A, {});
+  let status = await adminService.getQrInvitation(token, TENANT_A);
+  assert.equal(status.exists, true);
+  assert.equal(status.qrImageDataUrl, null);
+
+  // Guardar pela rota do controller.
+  const saved = await adminController.saveQrInvitationImage(request, TENANT_A, { qrImageDataUrl: image });
+  assert.deepEqual(saved, { saved: true });
+  status = await adminService.getQrInvitation(token, TENANT_A);
+  assert.equal(status.qrImageDataUrl, image);
+
+  // Imagens inválidas dão 400.
+  for (const bad of [
+    {},
+    { qrImageDataUrl: '' },
+    { qrImageDataUrl: 'https://exemplo.com/qr.png' },
+    { qrImageDataUrl: 'data:image/png;base64,!!!' },
+    { qrImageDataUrl: `data:image/png;base64,${'A'.repeat(300_000)}` },
+  ]) {
+    await assert.rejects(
+      () => adminService.saveQrInvitationImage(token, TENANT_A, bad),
+      (error) => error.status === 400,
+      `payload inválido dá 400: ${JSON.stringify(bad).slice(0, 40)}`,
+    );
+  }
+  // O imóvel inexistente dá 404.
+  await assert.rejects(
+    () => adminService.saveQrInvitationImage(token, NO_ORG, { qrImageDataUrl: image }),
+    (error) => error.status === 404,
+  );
+
+  // Regenerar o QR cria um convite novo sem imagem guardada.
+  await adminService.createQrInvitation(token, TENANT_A, {});
+  status = await adminService.getQrInvitation(token, TENANT_A);
+  assert.equal(status.exists, true);
+  assert.equal(status.qrImageDataUrl, null);
 });
 
 // ---------------------------------------------------------------------------

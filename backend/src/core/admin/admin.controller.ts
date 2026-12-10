@@ -70,7 +70,10 @@ import type {
  *   unidade única; casa de temporada responde 400 — usa o convite
  *   fixo próprio); devolve o token em claro uma vez
  * - `GET /admin/organizations/:id/qr-invitation` — estado do convite
- *   QR fixo (`{exists, expiresAt}`); nunca devolve o token
+ *   QR fixo (`{exists, expiresAt, qrImageDataUrl}`); nunca devolve o token
+ * - `POST /admin/organizations/:id/qr-invitation/image` — guarda a imagem
+ *   do QR fixo atual (`{qrImageDataUrl}`: PNG em data URL gerado no
+ *   navegador); sem convite fixo aprovado responde 404
  * - `GET /admin/organizations/:id/units` — lista as unidades ATIVAS
  *   do condomínio (`{units: [{id, code, block}]}`, ordenadas por
  *   bloco e código) para o seletor de convites; organização
@@ -191,6 +194,20 @@ export class AdminController {
     @Param('id') id: string,
   ): Promise<QrInvitationStatus> {
     return this.adminService.getQrInvitation(requireToken(request), id);
+  }
+
+  @Post('organizations/:id/qr-invitation/image')
+  @HttpCode(200)
+  async saveQrInvitationImage(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<{ saved: boolean }> {
+    return this.adminService.saveQrInvitationImage(
+      requireToken(request),
+      id,
+      body,
+    );
   }
 
   @Get('organizations/:id/units')

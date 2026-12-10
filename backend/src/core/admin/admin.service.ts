@@ -608,9 +608,10 @@ export class AdminService {
   }
 
   /**
-   * Estado do convite QR fixo do imóvel — só se existe e quando
-   * expira. O token NUNCA é devolvido aqui (só o hash fica guardado);
-   * para obter um token novo, o dono regenera o convite.
+   * Estado do convite QR fixo do imóvel — só se existe, quando expira
+   * e a imagem do QR guardada na geração (se houver). O token NUNCA é
+   * devolvido aqui (só o hash fica guardado); para obter um token novo,
+   * o dono regenera o convite.
    */
   async getQrInvitation(
     rawToken: string,
@@ -618,9 +619,12 @@ export class AdminService {
   ): Promise<QrInvitationStatus> {
     return this.withOwner(rawToken, async (executor) => {
       await this.requireActiveOrganization(executor, organizationId);
-      const result = await executor.query<{ expires_at: string | Date }>(
+      const result = await executor.query<{
+        expires_at: string | Date;
+        qr_image_data_url: string | null;
+      }>(
         `-- admin:get-qr-invitation
-         SELECT expires_at
+         SELECT expires_at, qr_image_data_url
            FROM moravoz_core.unit_invitations
           WHERE tenant_id = $1
             AND is_fixed_qr_invitation = TRUE
@@ -631,9 +635,46 @@ export class AdminService {
       );
       const row = result.rows[0];
       if (!row) {
-        return { exists: false, expiresAt: null };
+        return { exists: false, expiresAt: null, qrImageDataUrl: null };
       }
-      return { exists: true, expiresAt: toIso(row.expires_at) };
+      return {
+        exists: true,
+        expiresAt: toIso(row.expires_at),
+        qrImageDataUrl: row.qr_image_data_url ?? null,
+      };
+    });
+  }
+
+  /**
+   * Guarda a imagem do QR fixo (PNG em data URL, gerada no navegador
+   * no momento da geração) no convite fixo atual do imóvel, para o
+   * painel a mostrar e enviar depois sem gerar um QR novo. Sem convite
+   * fixo aprovado, 404. A imagem codifica o mesmo token impresso na
+   * entrada; o token em claro continua sem ficar guardado.
+   */
+  async saveQrInvitationImage(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<{ saved: boolean }> {
+    return this.withOwner(rawToken, async (executor) => {
+      const dataUrl = parseQrImageDataUrl(body);
+      await this.requireActiveOrganization(executor, organizationId);
+      const result = await executor.query(
+        `-- admin:save-qr-invitation-image
+         UPDATE moravoz_core.unit_invitations
+            SET qr_image_data_url = $2
+          WHERE tenant_id = $1
+            AND is_fixed_qr_invitation = TRUE
+            AND status = 'approved'`,
+        [organizationId, dataUrl],
+      );
+      if (result.rowCount === 0) {
+        throw new NotFoundException(
+          'Ainda não há um QR gerado para este imóvel.',
+        );
+      }
+      return { saved: true };
     });
   }
 
@@ -1743,4 +1784,41 @@ function parseOptionalUnitId(body: unknown): string | null {
     throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade válido.');
   }
   return trimmed.toLowerCase();
+}
+
+/** Tamanho máximo aceite da imagem do QR fixo (data URL PNG). */
+const QR_IMAGE_DATA_URL_MAX_LENGTH = 300_000;
+
+/**
+ * Imagem do QR fixo (`qrImageDataUrl`): tem de ser um data URL PNG em
+ * base64, com payload base64 válido e dentro do tamanho máximo — senão 400.
+ */
+function parseQrImageDataUrl(body: unknown): string {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const dataUrl = (body as Record<string, unknown>).qrImageDataUrl;
+  if (typeof dataUrl !== 'string' || dataUrl.length === 0) {
+    throw new BadRequestException('O campo "qrImageDataUrl" é obrigatório.');
+  }
+  const prefix = 'data:image/png;base64,';
+  if (!dataUrl.startsWith(prefix)) {
+    throw new BadRequestException(
+      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em data URL.',
+    );
+  }
+  if (dataUrl.length > QR_IMAGE_DATA_URL_MAX_LENGTH) {
+    throw new BadRequestException('A imagem do QR é demasiado grande para guardar.');
+  }
+  const payload = dataUrl.slice(prefix.length);
+  if (
+    payload.length === 0 ||
+    payload.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)
+  ) {
+    throw new BadRequestException(
+      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em base64 válida.',
+    );
+  }
+  return dataUrl;
 }
