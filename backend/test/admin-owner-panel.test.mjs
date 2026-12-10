@@ -1331,3 +1331,66 @@ test('14. Contagens do resumo usam unidades e moradores reais', async () => {
   assert.equal(detail.unitCount, 2);
   assert.equal(detail.residentCount, 2);
 });
+
+test('15. Imagens do imóvel: data URL aceite; prefixo inválido e tamanho dão 400', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  // Data URL de imagem (upload do dispositivo, comprimida no navegador).
+  const dataUrl = `data:image/jpeg;base64,${'A'.repeat(1000)}`;
+  const created = await adminService.createOrganization(token, {
+    ...CONDO_BODY,
+    logoUrl: dataUrl,
+  });
+  assert.equal(created.logoUrl, dataUrl);
+
+  // URL http/https continua a funcionar.
+  const createdHttp = await adminService.createOrganization(token, {
+    ...CONDO_BODY,
+    name: 'Residencial Vista Bela',
+    logoUrl: 'https://exemplo.local/logo.png',
+  });
+  assert.equal(createdHttp.logoUrl, 'https://exemplo.local/logo.png');
+
+  // Prefixos inválidos dão 400 (nunca gravar texto arbitrário nestas colunas).
+  const invalidCases = [
+    [{ ...CONDO_BODY, logoUrl: 'ftp://exemplo.local/logo.png' }, 'esquema ftp'],
+    [{ ...CONDO_BODY, logoUrl: 'javascript:alert(1)' }, 'esquema javascript'],
+    [{ ...CONDO_BODY, logoUrl: 'data:text/plain;base64,SGVsbG8=' }, 'data URL não-imagem'],
+    [{ ...CONDO_BODY, logoUrl: 'data:image/svg+xml;base64,PHN2Zz4=' }, 'SVG não aceite'],
+    [{ ...CONDO_BODY, entrancePhotoUrl: 'data:image/bmp;base64,AAAA' }, 'BMP não aceite'],
+    [
+      { ...CONDO_BODY, logoUrl: `data:image/png;base64,${'A'.repeat(300001)}` },
+      'data URL acima de 300000 caracteres',
+    ],
+    [{ ...CONDO_BODY, address: 'A'.repeat(501) }, 'endereço continua limitado a 500'],
+  ];
+  for (const [body, label] of invalidCases) {
+    await assert.rejects(
+      () => adminService.createOrganization(token, body),
+      (error) => {
+        assert.equal(error.status, 400, label);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Na atualização vale a mesma regra: data URL válida grava, prefixo inválido dá 400.
+  const updated = await adminService.updateOrganization(token, created.id, {
+    entrancePhotoUrl: 'data:image/png;base64,AAAA',
+  });
+  assert.equal(updated.entrancePhotoUrl, 'data:image/png;base64,AAAA');
+  await assert.rejects(
+    () =>
+      adminService.updateOrganization(token, created.id, {
+        entrancePhotoUrl: 'ftp://exemplo.local/entrada.jpg',
+      }),
+    (error) => {
+      assert.equal(error.status, 400);
+      return true;
+    },
+  );
+});

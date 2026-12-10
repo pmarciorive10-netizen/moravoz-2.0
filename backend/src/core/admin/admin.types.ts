@@ -368,6 +368,51 @@ function optionalTrimmedString(
   return trimmed;
 }
 
+/**
+ * Tamanho máximo de uma imagem do imóvel (logótipo / foto da entrada):
+ * o painel comprime no navegador até a data URL ficar abaixo de ~300 KB;
+ * o CHECK do banco (migration 0019) aceita até 400 000 caracteres, com
+ * folga para o prefixo `data:image/…;base64,`.
+ */
+export const IMAGE_URL_MAX_LENGTH = 300000;
+
+/** Data URLs de imagem aceites (`data:image/jpeg|png|webp|gif;base64,…`). */
+const IMAGE_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp|gif);base64,/;
+
+/**
+ * URL de imagem do imóvel: URL http/https ou imagem embutida
+ * (`data:image/…;base64,…`, do upload do dispositivo). Qualquer outro
+ * esquema (ex.: `ftp:`, `javascript:`, `data:text/…`) é rejeitado —
+ * nunca gravar texto arbitrário nestas colunas.
+ */
+function optionalImageUrl(value: unknown, field: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw badRequest(`O campo "${field}" tem de ser texto.`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length > IMAGE_URL_MAX_LENGTH) {
+    throw badRequest(
+      `O campo "${field}" é demasiado longo (máx. ${IMAGE_URL_MAX_LENGTH}).`,
+    );
+  }
+  if (
+    !trimmed.startsWith('http://') &&
+    !trimmed.startsWith('https://') &&
+    !IMAGE_DATA_URL_PATTERN.test(trimmed)
+  ) {
+    throw badRequest(
+      `O campo "${field}" tem de ser um URL (http/https) ou uma imagem embutida (JPEG, PNG, WebP ou GIF).`,
+    );
+  }
+  return trimmed;
+}
+
 function requiredTrimmedString(
   value: unknown,
   field: string,
@@ -480,11 +525,11 @@ export function validateCreateOrganizationInput(
     name,
     type: body.type,
     plan,
-    logoUrl: optionalTrimmedString(body.logoUrl, 'logótipo', 500),
+    logoUrl: optionalImageUrl(body.logoUrl, 'logótipo'),
     address: optionalTrimmedString(body.address, 'endereço', 500),
     latitude,
     longitude,
-    entrancePhotoUrl: optionalTrimmedString(body.entrancePhotoUrl, 'foto da entrada', 500),
+    entrancePhotoUrl: optionalImageUrl(body.entrancePhotoUrl, 'foto da entrada'),
     declaredUnitCount: optionalInteger(body.declaredUnitCount, 'nº de unidades', 1, 100000),
     documentNumber,
     timezone,
@@ -508,7 +553,7 @@ export function validateUpdateOrganizationInput(
     patch.plan = body.plan;
   }
   if (body.logoUrl !== undefined) {
-    patch.logoUrl = optionalTrimmedString(body.logoUrl, 'logótipo', 500);
+    patch.logoUrl = optionalImageUrl(body.logoUrl, 'logótipo');
   }
   if (body.address !== undefined) {
     patch.address = optionalTrimmedString(body.address, 'endereço', 500);
@@ -520,7 +565,7 @@ export function validateUpdateOrganizationInput(
     patch.longitude = optionalNumber(body.longitude, 'longitude', -180, 180);
   }
   if (body.entrancePhotoUrl !== undefined) {
-    patch.entrancePhotoUrl = optionalTrimmedString(body.entrancePhotoUrl, 'foto da entrada', 500);
+    patch.entrancePhotoUrl = optionalImageUrl(body.entrancePhotoUrl, 'foto da entrada');
   }
   if (body.declaredUnitCount !== undefined) {
     patch.declaredUnitCount = optionalInteger(body.declaredUnitCount, 'nº de unidades', 1, 100000);

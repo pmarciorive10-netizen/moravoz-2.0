@@ -56,6 +56,7 @@ import AddressPicker, {
   EMPTY_ADDRESS_PARTS,
   type AddressParts,
 } from '@/components/owner/address-picker';
+import ImageUploadField from '@/components/owner/image-upload-field';
 
 /** Valor `YYYY-MM-DDTHH:mm` para um input datetime-local. */
 function toDatetimeLocalValue(date: Date): string {
@@ -1190,26 +1191,21 @@ export default function ImovelDetailPage() {
               <option value="business">Empresarial</option>
             </select>
           </div>
-          <div className="owner-field full">
-            <label htmlFor="edit-logo">Logótipo (URL da imagem)</label>
-            <input
-              id="edit-logo"
-              type="url"
-              value={editLogoUrl}
-              onChange={(event) => setEditLogoUrl(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
-          <div className="owner-field full">
-            <label htmlFor="edit-foto">Fotografia da entrada (URL da imagem)</label>
-            <input
-              id="edit-foto"
-              type="url"
-              value={editPhotoUrl}
-              onChange={(event) => setEditPhotoUrl(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
+          <ImageUploadField
+            id="edit-logo"
+            label="Logótipo"
+            hint="aparece na página do visitante"
+            value={editLogoUrl}
+            onChange={setEditLogoUrl}
+            disabled={savingEdit}
+          />
+          <ImageUploadField
+            id="edit-foto"
+            label="Fotografia da entrada"
+            value={editPhotoUrl}
+            onChange={setEditPhotoUrl}
+            disabled={savingEdit}
+          />
         </div>
         <div className="owner-form-actions">
           <button

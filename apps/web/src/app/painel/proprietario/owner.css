@@ -954,6 +954,46 @@ button.owner-stat:hover {
   color: var(--owner-ink-3);
 }
 
+/* Campo de imagem do imóvel: upload do dispositivo ou colar URL. */
+.owner-image-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.owner-image-preview {
+  max-width: 240px;
+  max-height: 160px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border: 1px solid var(--owner-line);
+  border-radius: 10px;
+  background: var(--owner-panel-2);
+}
+
+.owner-image-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.owner-image-input {
+  display: none;
+}
+
+.owner-image-url-toggle {
+  align-self: flex-start;
+  padding: 0;
+}
+
+.owner-image-error {
+  color: var(--owner-red);
+  font-size: 13px;
+  margin: 0;
+}
+
 .owner-field select option {
   background: var(--owner-bg-2);
 }

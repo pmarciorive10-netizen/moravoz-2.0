@@ -7,6 +7,7 @@ import AddressPicker, {
   EMPTY_ADDRESS_PARTS,
   type AddressParts,
 } from '@/components/owner/address-picker';
+import ImageUploadField from '@/components/owner/image-upload-field';
 import {
   ORGANIZATION_TYPE_LABELS,
   createOrganization,
@@ -26,8 +27,9 @@ const TYPES: readonly OrganizationType[] = [
 /**
  * Cadastro de imóvel (condomínio, residência ou casa de temporada).
  * Grava mesmo na base (`POST /admin/organizations`) e abre o detalhe
- * do imóvel criado. O logótipo e a foto da entrada são URLs — o
- * envio de ficheiros ainda não existe.
+ * do imóvel criado. O logótipo e a foto da entrada podem ser
+ * carregados do dispositivo (comprimidos no navegador) ou colados
+ * como URL.
  *
  * O tipo pode vir pré-selecionado na URL (`?tipo=residence`): os
  * botões "Cadastrar …" de cada página de tipo usam-no, e nesse caso
@@ -245,19 +247,14 @@ function NovoImovelForm() {
             </div>
           )}
 
-          <div className="owner-field full">
-            <label htmlFor="novo-logo">
-              Logótipo <small>(URL da imagem — aparece na página do visitante)</small>
-            </label>
-            <input
-              id="novo-logo"
-              type="url"
-              placeholder="https://…/logo.png"
-              value={logoUrl}
-              onChange={(event) => setLogoUrl(event.target.value)}
-              disabled={loading}
-            />
-          </div>
+          <ImageUploadField
+            id="novo-logo"
+            label="Logótipo"
+            hint="aparece na página do visitante"
+            value={logoUrl}
+            onChange={setLogoUrl}
+            disabled={loading}
+          />
 
           <AddressPicker
             parts={addressParts}
@@ -294,19 +291,13 @@ function NovoImovelForm() {
             </select>
           </div>
 
-          <div className="owner-field full">
-            <label htmlFor="novo-foto">
-              Fotografia da entrada <small>(URL da imagem)</small>
-            </label>
-            <input
-              id="novo-foto"
-              type="url"
-              placeholder="https://…/entrada.jpg"
-              value={entrancePhotoUrl}
-              onChange={(event) => setEntrancePhotoUrl(event.target.value)}
-              disabled={loading}
-            />
-          </div>
+          <ImageUploadField
+            id="novo-foto"
+            label="Fotografia da entrada"
+            value={entrancePhotoUrl}
+            onChange={setEntrancePhotoUrl}
+            disabled={loading}
+          />
         </div>
 
         <div className="owner-form-actions">
