@@ -26,6 +26,13 @@ export interface LoginInput {
   readonly email: string;
   readonly password: string;
   readonly tenantId: TenantId | null;
+  /**
+   * Papel pedido (opcional): o mesmo e-mail pode ser morador no app e
+   * administrador na página web. Sem ele, vale a regra antiga (vínculo
+   * mais antigo do tenant; vários vínculos sem `tenantId` -> 409).
+   * `'global_admin'` não é um papel de membership: pedi-lo é 400.
+   */
+  readonly role: MembershipRole | null;
 }
 
 export interface LoginMembershipChoice {
@@ -67,7 +74,7 @@ export function validateLoginInput(body: unknown): LoginInput {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     throw new BadRequestException('Corpo da requisição inválido.');
   }
-  const { email, password, tenantId } = body as Record<string, unknown>;
+  const { email, password, tenantId, role } = body as Record<string, unknown>;
 
   if (typeof email !== 'string') {
     throw new BadRequestException('E-mail é obrigatório.');
@@ -96,7 +103,18 @@ export function validateLoginInput(body: unknown): LoginInput {
     normalizedTenantId = tenantId.trim().toLowerCase();
   }
 
-  return { email: normalizedEmail, password, tenantId: normalizedTenantId };
+  // Papel pedido (opcional): tem de ser um papel de membership válido.
+  // `'global_admin'` não vale aqui — o dono entra sem vínculo, pelo
+  // `is_global_admin`, e qualquer `tenantId`/`role` no corpo é ignorado.
+  let normalizedRole: MembershipRole | null = null;
+  if (role !== undefined && role !== null) {
+    if (typeof role !== 'string' || !isMembershipRole(role)) {
+      throw new BadRequestException('Papel (role) inválido.');
+    }
+    normalizedRole = role;
+  }
+
+  return { email: normalizedEmail, password, tenantId: normalizedTenantId, role: normalizedRole };
 }
 
 interface CredentialLookup {
@@ -141,11 +159,17 @@ interface MembershipRow {
  *    dono (ele não pertence a nenhum condomínio). A precedência é do
  *    dono: uma conta marcada como proprietária entra sempre como
  *    proprietária, mesmo que venha a ter vínculos.
- * 4. Seleção do tenant (só para utilizadores com vínculo): `tenantId`
- *    no corpo tem de ser um vínculo ativo do usuário; sem ele,
- *    1 vínculo -> usado; vários vínculos -> 409 com a lista de
- *    `{tenantId, role, unitId}` (sem token) para o cliente escolher;
- *    0 vínculos -> 401 genérico.
+ * 4. Seleção do vínculo (só para utilizadores com vínculo): `tenantId`
+ *    e `role` no corpo filtram os vínculos ativos do usuário — o
+ *    `tenantId` tem de ser um vínculo ativo; o `role`, quando pedido,
+ *    tem de ser um papel que o usuário tenha nesse vínculo (um e-mail
+ *    pode ser morador no app e administrador na página: o app pede
+ *    `resident`, a página pede `org_admin`/`syndic`). Sem `tenantId`,
+ *    1 vínculo (após o filtro de papel, se houver) -> usado; vários
+ *    vínculos -> 409 com a lista de `{tenantId, role, unitId}` (sem
+ *    token) para o cliente escolher; 0 vínculos -> 401 genérico. Sem
+ *    `role` pedido, vale a regra antiga: o vínculo mais antigo do
+ *    tenant (a consulta ordena por `created_at`).
  * 5. Só depois da verificação, o token é assinado (`AuthTokenService`,
  *    TTL 900 s), emite-se um refresh token opaco (`RefreshTokenService`,
  *    sem expiração por tempo — a sessão só termina no logout, na
@@ -198,19 +222,23 @@ export class AuthLoginService {
         );
       }
 
-      const chosen = this.selectMembership(lookup, input.tenantId);
+      const chosen = this.selectMembership(lookup, input.tenantId, input.role);
       if (chosen === 'NOT_FOUND') {
-        // tenantId pedido não é um vínculo ativo do usuário.
+        // tenantId/papel pedido não é um vínculo ativo do usuário.
         await this.registerFailure(rateLimitKey);
         throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
       }
       if (!chosen) {
         // Vários vínculos ativos e nenhum tenantId pedido: o cliente
-        // escolhe (a senha já foi verificada — isto não é falha).
+        // escolhe (a senha já foi verificada — isto não é falha). Com
+        // papel pedido, a lista vem já filtrada por esse papel.
         this.rateLimiter.registerSuccess(rateLimitKey);
+        const selectionList = input.role
+          ? lookup.memberships.filter((m) => m.role === input.role)
+          : lookup.memberships;
         return {
           requiresTenantSelection: true,
-          memberships: lookup.memberships,
+          memberships: selectionList,
         };
       }
 
@@ -410,21 +438,30 @@ export class AuthLoginService {
 
   /**
    * Escolhe o vínculo: `tenantId` pedido tem de estar na lista ativa
-   * ('NOT_FOUND' quando não está); sem pedido, só há escolha automática
-   * com exatamente 1 vínculo (`null` = escolha cabe ao cliente, 409).
+   * ('NOT_FOUND' quando não está); `role` pedido filtra a lista antes
+   * da escolha (o mesmo e-mail pode ser morador e administrador no
+   * mesmo imóvel — sem o filtro, o vínculo mais antigo ganhava sempre).
+   * Sem pedido, só há escolha automática com exatamente 1 vínculo
+   * (`null` = escolha cabe ao cliente, 409). Papel pedido sem nenhum
+   * vínculo correspondente é 'NOT_FOUND' (401 genérico, não 409).
    */
   private selectMembership(
     lookup: CredentialLookup,
     requestedTenantId: TenantId | null,
+    requestedRole: MembershipRole | null,
   ): LoginMembershipChoice | null | 'NOT_FOUND' {
+    const pool = requestedRole
+      ? lookup.memberships.filter((m) => m.role === requestedRole)
+      : lookup.memberships;
+    if (pool.length === 0) {
+      return 'NOT_FOUND';
+    }
     if (requestedTenantId) {
-      const found = lookup.memberships.find(
-        (m) => m.tenantId === requestedTenantId,
-      );
+      const found = pool.find((m) => m.tenantId === requestedTenantId);
       return found ?? 'NOT_FOUND';
     }
-    if (lookup.memberships.length === 1) {
-      return lookup.memberships[0] as LoginMembershipChoice;
+    if (pool.length === 1) {
+      return pool[0] as LoginMembershipChoice;
     }
     return null;
   }

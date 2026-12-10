@@ -34,9 +34,11 @@ const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
 const USER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const USER_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const USER_C = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const UNIT_A = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const EMAIL_A = 'teste@moravoz.local';
 const EMAIL_B = 'outra@moravoz.local';
+const EMAIL_C = 'admin-morador@moravoz.local';
 const PASSWORD = 'Senha-Forte-123!';
 
 function makeTestKeyPair(kid = 'test-kid-1') {
@@ -74,6 +76,7 @@ function createBaseTestEnv(keyPair, overrides = {}) {
 async function makeUsers() {
   const hashA = await hashPassword(PASSWORD);
   const hashB = await hashPassword(PASSWORD);
+  const hashC = await hashPassword(PASSWORD);
   return [
     {
       id: USER_A,
@@ -109,6 +112,33 @@ async function makeUsers() {
           tenant_id: TENANT_B,
           role: 'syndic',
           unit_id: null,
+          membership_status: 'active',
+          organization_status: 'active',
+        },
+      ],
+    },
+    {
+      // Mesmo e-mail, dois papéis no MESMO imóvel: administrador da
+      // residência (vínculo mais antigo) + morador da unidade 101.
+      // Sem papel pedido, o login escolhe o vínculo mais antigo
+      // (org_admin); com papel pedido, escolhe o papel pedido.
+      id: USER_C,
+      email: EMAIL_C,
+      password_hash: hashC,
+      status: 'active',
+      last_login_at: null,
+      memberships: [
+        {
+          tenant_id: TENANT_A,
+          role: 'org_admin',
+          unit_id: null,
+          membership_status: 'active',
+          organization_status: 'active',
+        },
+        {
+          tenant_id: TENANT_A,
+          role: 'resident',
+          unit_id: UNIT_A,
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -461,9 +491,36 @@ test('6. Login: validação do corpo devolve 400 (sem tocar na base)', () => {
       }),
     /tenantId/,
   );
+  assert.throws(
+    () =>
+      validateLoginInput({
+        email: EMAIL_A,
+        password: PASSWORD,
+        role: 'global_admin',
+      }),
+    /Papel/,
+  );
+  assert.throws(
+    () =>
+      validateLoginInput({
+        email: EMAIL_A,
+        password: PASSWORD,
+        role: 'superuser',
+      }),
+    /Papel/,
+  );
   assert.deepEqual(
     validateLoginInput({ email: '  Teste@Moravoz.Local ', password: PASSWORD }),
-    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    { email: EMAIL_A, password: PASSWORD, tenantId: null, role: null },
+  );
+  assert.deepEqual(
+    validateLoginInput({
+      email: EMAIL_A,
+      password: PASSWORD,
+      tenantId: TENANT_A,
+      role: 'resident',
+    }),
+    { email: EMAIL_A, password: PASSWORD, tenantId: TENANT_A, role: 'resident' },
   );
 });
 
@@ -767,4 +824,145 @@ test('12. Seed de teste: cria organização, utilizador e vínculo (idempotente)
 
   // O formato do hash do seed é o formato scrypt documentado
   assert.ok(isSupportedPasswordHashFormat(store.users[0].password_hash));
+});
+
+test('13. Login com papel pedido: mesmo e-mail, morador no app e administrador na página', async () => {
+  const users = await makeUsers();
+  const { loginService, tokenService } = await makeLoginStack(users);
+
+  // Sem papel pedido: o vínculo mais antigo do imóvel ganha (org_admin)
+  const semPapel = await loginService.login(
+    { email: EMAIL_C, password: PASSWORD, tenantId: TENANT_A, role: null },
+    '1.2.3.4',
+  );
+  assert.ok(!('requiresTenantSelection' in semPapel));
+  assert.equal(semPapel.role, 'org_admin');
+  assert.equal(semPapel.unitId, null);
+
+  // App pede morador: entra como morador, com a unidade
+  const morador = await loginService.login(
+    { email: EMAIL_C, password: PASSWORD, tenantId: TENANT_A, role: 'resident' },
+    '5.6.7.8',
+  );
+  assert.ok(!('requiresTenantSelection' in morador));
+  assert.equal(morador.userId, USER_C);
+  assert.equal(morador.tenantId, TENANT_A);
+  assert.equal(morador.role, 'resident');
+  assert.equal(morador.unitId, UNIT_A);
+  const sessionMorador = tokenService.verifyAuthToken(morador.token);
+  assert.equal(sessionMorador.role, 'resident');
+  assert.equal(sessionMorador.unitId, UNIT_A);
+
+  // Página pede administrador: entra como org_admin, sem unidade
+  const admin = await loginService.login(
+    { email: EMAIL_C, password: PASSWORD, tenantId: TENANT_A, role: 'org_admin' },
+    '9.10.11.12',
+  );
+  assert.ok(!('requiresTenantSelection' in admin));
+  assert.equal(admin.role, 'org_admin');
+  assert.equal(admin.unitId, null);
+  const sessionAdmin = tokenService.verifyAuthToken(admin.token);
+  assert.equal(sessionAdmin.role, 'org_admin');
+});
+
+test('14. Login com papel pedido que o usuário não tem dá o MESMO 401 genérico', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+
+  // Técnico não é vínculo deste e-mail, no imóvel nem noutro
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_C, password: PASSWORD, tenantId: TENANT_A, role: 'technician' },
+        '1.2.3.4',
+      ),
+    (error) => {
+      assert.ok(error instanceof UnauthorizedException);
+      assert.equal(error.message, 'Credenciais inválidas.');
+      return true;
+    },
+  );
+
+  // Papel que o usuário tem noutro imóvel mas não neste
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_B, password: PASSWORD, tenantId: TENANT_A, role: 'syndic' },
+        '5.6.7.8',
+      ),
+    (error) => {
+      assert.ok(error instanceof UnauthorizedException);
+      assert.equal(error.message, 'Credenciais inválidas.');
+      return true;
+    },
+  );
+
+  // Papel pedido sem tenantId e sem nenhum vínculo com esse papel
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null, role: 'resident' },
+        '9.10.11.12',
+      ),
+    (error) => {
+      assert.ok(error instanceof UnauthorizedException);
+      assert.equal(error.message, 'Credenciais inválidas.');
+      return true;
+    },
+  );
+});
+
+test('15. Login com papel pedido sem tenantId filtra os vínculos (1 resultado entra direto)', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+
+  // EMAIL_B é morador no imóvel A e síndico no imóvel B: pedir morador
+  // resolve direto para o imóvel A, sem 409
+  const morador = await loginService.login(
+    { email: EMAIL_B, password: PASSWORD, tenantId: null, role: 'resident' },
+    '1.2.3.4',
+  );
+  assert.ok(!('requiresTenantSelection' in morador));
+  assert.equal(morador.tenantId, TENANT_A);
+  assert.equal(morador.role, 'resident');
+
+  // Pedir síndico resolve direto para o imóvel B
+  const sindico = await loginService.login(
+    { email: EMAIL_B, password: PASSWORD, tenantId: null, role: 'syndic' },
+    '5.6.7.8',
+  );
+  assert.ok(!('requiresTenantSelection' in sindico));
+  assert.equal(sindico.tenantId, TENANT_B);
+  assert.equal(sindico.role, 'syndic');
+});
+
+test('16. Login com papel pedido e vários vínculos desse papel devolve 409 com a lista filtrada', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+
+  // EMAIL_C tem org_admin no imóvel A e morador no imóvel A: pedir
+  // morador sem tenantId só tem 1 vínculo desse papel -> entra direto.
+  // Para o 409 filtrado, usa-se EMAIL_B com papel resident em A e
+  // syndic em B: pedir resident dá 1; para forçar 2 do mesmo papel,
+  // adiciona-se um segundo vínculo de morador a EMAIL_B no imóvel B.
+  users[1].memberships.push({
+    tenant_id: TENANT_B,
+    role: 'resident',
+    unit_id: null,
+    membership_status: 'active',
+    organization_status: 'active',
+  });
+
+  const result = await loginService.login(
+    { email: EMAIL_B, password: PASSWORD, tenantId: null, role: 'resident' },
+    '1.2.3.4',
+  );
+  assert.ok('requiresTenantSelection' in result);
+  assert.equal(result.requiresTenantSelection, true);
+  // Só os vínculos de morador; o de síndico não aparece na lista
+  assert.deepEqual(result.memberships, [
+    { tenantId: TENANT_A, role: 'resident', unitId: UNIT_A },
+    { tenantId: TENANT_B, role: 'resident', unitId: null },
+  ]);
+  assert.ok(!('token' in result));
 });
