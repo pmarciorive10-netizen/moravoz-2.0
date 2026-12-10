@@ -327,6 +327,13 @@ export default function ImovelDetailPage() {
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
   const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
 
+  // Residência e casa de temporada são de unidade única por desenho
+  // (a unidade cria-se sozinha no servidor): o detalhe não mostra
+  // gestão de unidades — nem o cartão, nem a secção, nem a
+  // quantidade nos formulários.
+  const isSingleUnit =
+    org?.type === 'residence' || org?.type === 'seasonal_house';
+
   const load = useCallback(async () => {
     const token = readToken();
     if (!token || !id) return;
@@ -365,8 +372,19 @@ export default function ImovelDetailPage() {
       // As unidades carregam à parte, pelo mesmo motivo — alimentam o
       // seletor do formulário de convite (papéis de moradia exigem unidade).
       try {
-        setUnits(await listOrganizationUnits(token, id));
+        const loadedUnits = await listOrganizationUnits(token, id);
+        setUnits(loadedUnits);
         setUnitsError(null);
+        // Unidade única (residência / casa de temporada): o convite
+        // usa-a sem o dono ter de a escolher.
+        if (
+          (orgResult.type === 'residence' ||
+            orgResult.type === 'seasonal_house') &&
+          loadedUnits.length === 1
+        ) {
+          const single = loadedUnits[0];
+          if (single) setInvUnitId(single.id);
+        }
       } catch (err: unknown) {
         setUnits([]);
         setUnitsError(apiErrorMessage(err, 'Não foi possível carregar as unidades.'));
@@ -407,7 +425,11 @@ export default function ImovelDetailPage() {
       const updated = await updateOrganization(token, org.id, {
         name: editName.trim(),
         address: composeAddress(editAddressParts) || null,
-        declaredUnitCount: editUnits.trim() === '' ? null : Number(editUnits),
+        declaredUnitCount: isSingleUnit
+          ? 1
+          : editUnits.trim() === ''
+            ? null
+            : Number(editUnits),
         plan: editPlan,
         logoUrl: editLogoUrl.trim() || null,
         entrancePhotoUrl: editPhotoUrl.trim() || null,
@@ -695,8 +717,11 @@ export default function ImovelDetailPage() {
         fullName: invName.trim(),
         role: invRole,
         // Papéis de moradia exigem unidade (o backend responde 400 sem
-        // ela); os outros papéis não levam `unitId`.
-        unitId: invitationRoleRequiresUnit(invRole) ? invUnitId : null,
+        // ela); os outros papéis não levam `unitId`. Na unidade única
+        // (residência / casa de temporada) a unidade vai sozinha: com
+        // uma unidade carregada usa-se essa; sem nenhuma, manda-se
+        // `null` e o servidor cria a unidade única ao convidar.
+        unitId: invitationRoleRequiresUnit(invRole) ? invUnitId || null : null,
       });
       setInvitations((current) => [created, ...current]);
       setInvName('');
@@ -809,15 +834,17 @@ export default function ImovelDetailPage() {
           <span>Tipo</span>
           <b>{ORGANIZATION_TYPE_LABELS[org.type]}</b>
         </div>
-        <div className="owner-kv">
-          <span>Unidades</span>
-          <b>
-            {org.declaredUnitCount !== null
-              ? `${org.declaredUnitCount} declaradas`
-              : '—'}
-            {` · ${org.unitCount} registadas`}
-          </b>
-        </div>
+        {isSingleUnit ? null : (
+          <div className="owner-kv">
+            <span>Unidades</span>
+            <b>
+              {org.declaredUnitCount !== null
+                ? `${org.declaredUnitCount} declaradas`
+                : '—'}
+              {` · ${org.unitCount} registadas`}
+            </b>
+          </div>
+        )}
         <div className="owner-kv">
           <span>Moradores</span>
           <b>{org.residentCount} cadastrados</b>
@@ -842,13 +869,13 @@ export default function ImovelDetailPage() {
         </div>
       </div>
 
+      {isSingleUnit ? null : (
+        <>
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
           <h2>Unidades · {units.length}</h2>
           <p>
-            {org.type === 'seasonal_house'
-              ? 'A casa de temporada tem uma única unidade.'
-              : 'Cada unidade aparece na lista do visitante quando ele lê o QR.'}
+            Cada unidade aparece na lista do visitante quando ele lê o QR.
           </p>
         </div>
       </div>
@@ -878,13 +905,7 @@ export default function ImovelDetailPage() {
           ))
         )}
       </div>
-      {org.type === 'seasonal_house' ? (
-        <p className="owner-hint" style={{ marginTop: 12 }}>
-          A casa de temporada é de unidade única (UNICA) por desenho —
-          não se criam mais unidades aqui.
-        </p>
-      ) : (
-        <>
+      <>
           <div className="owner-section-head" style={{ marginTop: 20 }}>
             <div>
               <h2>Registar unidade</h2>
@@ -930,6 +951,7 @@ export default function ImovelDetailPage() {
               </button>
             </div>
           </form>
+        </>
         </>
       )}
 
@@ -1004,17 +1026,19 @@ export default function ImovelDetailPage() {
             disabled={savingEdit}
             idPrefix="edit"
           />
-          <div className="owner-field">
-            <label htmlFor="edit-unidades">Quantidade de unidades</label>
-            <input
-              id="edit-unidades"
-              type="number"
-              min="1"
-              value={editUnits}
-              onChange={(event) => setEditUnits(event.target.value)}
-              disabled={savingEdit}
-            />
-          </div>
+          {isSingleUnit ? null : (
+            <div className="owner-field">
+              <label htmlFor="edit-unidades">Quantidade de unidades</label>
+              <input
+                id="edit-unidades"
+                type="number"
+                min="1"
+                value={editUnits}
+                onChange={(event) => setEditUnits(event.target.value)}
+                disabled={savingEdit}
+              />
+            </div>
+          )}
           <div className="owner-field">
             <label htmlFor="edit-plano">Plano</label>
             <select
@@ -1391,32 +1415,48 @@ export default function ImovelDetailPage() {
             </select>
           </div>
           {invitationRoleRequiresUnit(invRole) ? (
-            <div className="owner-field">
-              <label htmlFor="inv-unidade">Unidade</label>
-              <select
-                id="inv-unidade"
-                value={invUnitId}
-                onChange={(event) => setInvUnitId(event.target.value)}
-                required
-                disabled={savingInvitation || units.length === 0}
-              >
-                <option value="">Escolha a unidade…</option>
-                {units.map((unit) => (
-                  <option key={unit.id} value={unit.id}>
-                    {unitLabel(unit)}
-                  </option>
-                ))}
-              </select>
-              {unitsError ? (
-                <p className="owner-hint">{unitsError}</p>
-              ) : units.length === 0 ? (
+            isSingleUnit ? (
+              <div className="owner-field">
+                <div>
+                  <b>Unidade</b>
+                </div>
                 <p className="owner-hint">
-                  Ainda não há unidades registadas neste imóvel — o
-                  morador só pode ser convidado depois de registar a
-                  unidade.
+                  {units.length === 1
+                    ? 'Unidade única — o convite usa-a automaticamente.'
+                    : 'A unidade única será criada automaticamente ao convidar.'}
                 </p>
-              ) : null}
-            </div>
+                {unitsError ? (
+                  <p className="owner-hint">{unitsError}</p>
+                ) : null}
+              </div>
+            ) : (
+              <div className="owner-field">
+                <label htmlFor="inv-unidade">Unidade</label>
+                <select
+                  id="inv-unidade"
+                  value={invUnitId}
+                  onChange={(event) => setInvUnitId(event.target.value)}
+                  required
+                  disabled={savingInvitation || units.length === 0}
+                >
+                  <option value="">Escolha a unidade…</option>
+                  {units.map((unit) => (
+                    <option key={unit.id} value={unit.id}>
+                      {unitLabel(unit)}
+                    </option>
+                  ))}
+                </select>
+                {unitsError ? (
+                  <p className="owner-hint">{unitsError}</p>
+                ) : units.length === 0 ? (
+                  <p className="owner-hint">
+                    Ainda não há unidades registadas neste imóvel — o
+                    morador só pode ser convidado depois de registar a
+                    unidade.
+                  </p>
+                ) : null}
+              </div>
+            )
           ) : (
             <div className="owner-field full">
               <p className="owner-hint">

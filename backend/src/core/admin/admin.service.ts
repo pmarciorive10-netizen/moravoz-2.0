@@ -370,6 +370,12 @@ export class AdminService {
           membershipId,
         );
       }
+      // Residência: cria a unidade única na mesma transação — a
+      // residência é um só imóvel, por isso a unidade não se regista
+      // à mão no detalhe (o QR e os convites usam-na diretamente).
+      if (input.type === 'residence') {
+        await this.ensureSingleResidenceUnit(executor, inserted.id);
+      }
       const view = await this.readOrganizationById(executor, inserted.id);
       return { ...view, seasonalInvitation };
     });
@@ -511,7 +517,8 @@ export class AdminService {
    *   o visitante escolhe a unidade na página do convite;
    * - condomínio com `unitId`: convite da unidade indicada;
    * - residência sem `unitId`: convite da sua unidade única ativa
-   *   (0 ou 2+ unidades ativas → 400: criar/escolher uma unidade);
+   *   (sem nenhuma, cria-se a unidade única; 2+ unidades ativas →
+   *   400: escolher uma unidade);
    * - casa de temporada → 400 (usa o convite fixo próprio,
    *   `POST .../seasonal-invitation`).
    *
@@ -549,13 +556,13 @@ export class AdminService {
       } else if (org.type === 'condominium') {
         unitId = null;
       } else {
-        // Residência: a unidade única ativa; sem ela (ou com mais de
-        // uma), o dono tem de criar/escolher a unidade primeiro.
-        const active = await this.listActiveUnitIds(executor, organizationId);
+        // Residência: a unidade única ativa; sem nenhuma, cria-se a
+        // unidade única (a residência é um só imóvel); com mais de
+        // uma, o dono indica a unidade do QR.
+        let active = await this.listActiveUnitIds(executor, organizationId);
         if (active.length === 0) {
-          throw new BadRequestException(
-            'A residência ainda não tem nenhuma unidade ativa: crie uma unidade antes de emitir o QR.',
-          );
+          await this.ensureSingleResidenceUnit(executor, organizationId);
+          active = await this.listActiveUnitIds(executor, organizationId);
         }
         if (active.length > 1) {
           throw new BadRequestException(
@@ -1198,6 +1205,43 @@ export class AdminService {
     if (!row) {
       throw new ConflictException(
         'Não foi possível criar a unidade da casa de temporada.',
+      );
+    }
+    return row.id;
+  }
+
+  /**
+   * Unidade única da residência (code `UNICA`, tipo `house`).
+   * Igual à da casa de temporada: a residência é um só imóvel e a
+   * unidade existe desde a criação, por isso o detalhe não mostra
+   * gestão de unidades. Cria-a quando o imóvel ainda não tem nenhuma
+   * (residência criada antes desta regra); com mais de uma unidade
+   * ativa, recusa — a residência é de unidade única por desenho.
+   */
+  private async ensureSingleResidenceUnit(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<string> {
+    const existing = await this.listActiveUnitIds(executor, organizationId);
+    if (existing.length === 1) {
+      return (existing[0] as { id: string }).id;
+    }
+    if (existing.length > 1) {
+      throw new ConflictException(
+        'A residência tem mais de uma unidade: a residência é de unidade única.',
+      );
+    }
+    const created = await executor.query<{ id: string }>(
+      `-- admin:insert-residence-unit
+       INSERT INTO moravoz_core.units (tenant_id, code, unit_type, status)
+       VALUES ($1, 'UNICA', 'house', 'active')
+       RETURNING id`,
+      [organizationId],
+    );
+    const row = created.rows[0] as { id: string } | undefined;
+    if (!row) {
+      throw new ConflictException(
+        'Não foi possível criar a unidade da residência.',
       );
     }
     return row.id;

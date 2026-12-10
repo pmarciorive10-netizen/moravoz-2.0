@@ -34,6 +34,7 @@ import { PublicAuthRateLimiter } from '../dist/core/invitations/invitation-rate-
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const TENANT_R = '33333333-3333-4333-8333-333333333333';
 const UNIT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const UNIT_A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12';
 const UNIT_A3 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13';
@@ -187,6 +188,17 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
     };
     store.users.push(user);
     return { rows: [{ ...user }], rowCount: 1 };
+  }
+  if (text.includes('invite:insert-residence-unit')) {
+    const [tenantId] = params;
+    const stamp = nowIso();
+    const unit = {
+      id: nextId(), tenant_id: tenantId, code: 'UNICA',
+      block_label: null, floor_label: null, unit_type: 'house',
+      status: 'active', created_at: stamp, updated_at: stamp,
+    };
+    store.units.push(unit);
+    return { rows: [{ id: unit.id }], rowCount: 1 };
   }
   if (text.includes('invite:membership-by-user-role-unit')) {
     const [tenantId, userId, role, unitId] = params;
@@ -747,6 +759,31 @@ test('morador sem unidade no convite é 400; convite duplicado pendente é 409',
 
   await inviteResident(stack);
   await assert.rejects(() => inviteResident(stack), ConflictException);
+});
+
+test('residência sem unidade: convite de morador cria a unidade única (UNICA)', async () => {
+  const stack = await makeStack();
+  stack.store.organizations.push({
+    id: TENANT_R, name: 'Residência Teste', organization_type: 'residence', status: 'active',
+  });
+  assert.equal(stack.store.units.filter((u) => u.tenant_id === TENANT_R).length, 0);
+
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_R,
+    { email: 'morador@residencia.local', fullName: 'Morador Residência', role: 'resident' },
+  );
+  assert.equal(created.status, 'pending');
+  const autoUnit = stack.store.units.find((u) => u.tenant_id === TENANT_R);
+  assert.ok(autoUnit);
+  assert.equal(autoUnit.code, 'UNICA');
+  assert.equal(autoUnit.unit_type, 'house');
+  assert.equal(created.unitId, autoUnit.id);
+  const membership = stack.store.memberships.find(
+    (m) => m.tenant_id === TENANT_R && m.role === 'resident',
+  );
+  assert.ok(membership);
+  assert.equal(membership.unit_id, autoUnit.id);
 });
 
 test('convidar quem já é membro ativo do condomínio é 409', async () => {

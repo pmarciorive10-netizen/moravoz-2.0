@@ -324,12 +324,36 @@ function createFakeGlobalAdminPool(users, store) {
         }
         // Convite fixo da casa de temporada (unidade única + vínculo
         // org_admin do dono + convite aprovado de 5 anos).
+        if (text.includes('admin:list-org-units-with-code')) {
+          const [tenantId] = params;
+          const rows = store.units
+            .filter((u) => u.tenant_id === tenantId && u.status === 'active')
+            .map((u) => ({ id: u.id, code: u.code }));
+          return { rows, rowCount: rows.length };
+        }
         if (text.includes('admin:list-org-units')) {
           const [tenantId] = params;
           const rows = store.units
             .filter((u) => u.tenant_id === tenantId && u.status === 'active')
             .map((u) => ({ id: u.id }));
           return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:insert-residence-unit')) {
+          const [tenantId] = params;
+          const stamp = nowIso();
+          const unit = {
+            id: nextId(),
+            tenant_id: tenantId,
+            code: 'UNICA',
+            block_label: null,
+            floor_label: null,
+            unit_type: 'house',
+            status: 'active',
+            created_at: stamp,
+            updated_at: stamp,
+          };
+          store.units.push(unit);
+          return { rows: [{ id: unit.id }], rowCount: 1 };
         }
         if (text.includes('admin:insert-seasonal-unit')) {
           const [tenantId] = params;
@@ -826,6 +850,13 @@ test('3. Tipos de imóvel: residência e casa de temporada, filtro por tipo', as
   });
   assert.equal(house.slug, 'casa-da-familia-duarte');
   assert.equal(house.type, 'residence');
+  // A residência nasce com a unidade única (UNICA), como a casa de
+  // temporada — não se regista unidade à mão no detalhe.
+  assert.equal(house.unitCount, 1);
+  const houseUnit = store.units.find((u) => u.tenant_id === house.id);
+  assert.ok(houseUnit);
+  assert.equal(houseUnit.code, 'UNICA');
+  assert.equal(houseUnit.unit_type, 'house');
   const seasonal = await adminService.createOrganization(token, {
     name: 'Casa Praia Azul',
     type: 'seasonal_house',

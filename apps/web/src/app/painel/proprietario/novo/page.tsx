@@ -57,6 +57,10 @@ function NovoImovelForm() {
   const [type, setType] = useState<OrganizationType>(
     presetType ?? 'condominium',
   );
+  // Residência e casa de temporada são de unidade única por desenho
+  // (a unidade cria-se sozinha no servidor): não se pergunta a
+  // quantidade — nasce sempre 1.
+  const isSingleUnit = type === 'residence' || type === 'seasonal_house';
   const [name, setName] = useState('');
   // Endereço estruturado (rua, número, bairro, cidade, estado). Sem
   // latitude/longitude: o GPS não é pedido nem guardado.
@@ -95,8 +99,11 @@ function NovoImovelForm() {
         address: composeAddress(addressParts) || null,
         latitude: null,
         longitude: null,
-        declaredUnitCount:
-          declaredUnitCount.trim() === '' ? null : Number(declaredUnitCount),
+        declaredUnitCount: isSingleUnit
+          ? 1
+          : declaredUnitCount.trim() === ''
+            ? null
+            : Number(declaredUnitCount),
         logoUrl: logoUrl.trim() || null,
         entrancePhotoUrl: entrancePhotoUrl.trim() || null,
       });
@@ -259,18 +266,20 @@ function NovoImovelForm() {
             idPrefix="novo"
           />
 
-          <div className="owner-field">
-            <label htmlFor="novo-unidades">Quantidade de unidades</label>
-            <input
-              id="novo-unidades"
-              type="number"
-              min="1"
-              placeholder="Ex.: 48"
-              value={declaredUnitCount}
-              onChange={(event) => setDeclaredUnitCount(event.target.value)}
-              disabled={loading}
-            />
-          </div>
+          {isSingleUnit ? null : (
+            <div className="owner-field">
+              <label htmlFor="novo-unidades">Quantidade de unidades</label>
+              <input
+                id="novo-unidades"
+                type="number"
+                min="1"
+                placeholder="Ex.: 48"
+                value={declaredUnitCount}
+                onChange={(event) => setDeclaredUnitCount(event.target.value)}
+                disabled={loading}
+              />
+            </div>
+          )}
           <div className="owner-field">
             <label htmlFor="novo-plano">Plano</label>
             <select

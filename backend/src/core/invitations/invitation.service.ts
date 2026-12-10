@@ -56,6 +56,7 @@ export function hashInvitationToken(token: string): string {
 interface OrganizationRow {
   readonly id: string;
   readonly name: string;
+  readonly organization_type: string;
   readonly status: string;
 }
 
@@ -786,19 +787,31 @@ export class InvitationService {
 
     const org = await this.requireActiveOrganization(executor, tenantId);
 
+    // A unidade do convite: papéis de moradia exigem-na. Na
+    // residência, a unidade é única por desenho e cria-se sozinha
+    // quando ainda não existe (residência criada antes desta regra)
+    // — o convite segue sem o dono ter de registar unidade à mão.
     let unit: UnitRow | null = null;
-    if (isResidentRole(createInput.role) && createInput.unitId === null) {
-      throw new BadRequestException(
-        'Indique a unidade do convidado (o papel exige unidade).',
-      );
+    let effectiveUnitId: string | null = createInput.unitId;
+    if (isResidentRole(createInput.role) && effectiveUnitId === null) {
+      if (org.organization_type === 'residence') {
+        effectiveUnitId = await this.ensureSingleResidenceUnit(
+          executor,
+          tenantId,
+        );
+      } else {
+        throw new BadRequestException(
+          'Indique a unidade do convidado (o papel exige unidade).',
+        );
+      }
     }
-    if (createInput.unitId !== null) {
+    if (effectiveUnitId !== null) {
       const unitResult = await executor.query<UnitRow>(
         `-- invite:unit-by-id
          SELECT id, code
            FROM moravoz_core.units
           WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
-        [tenantId, createInput.unitId],
+        [tenantId, effectiveUnitId],
       );
       unit = unitResult.rows[0] ?? null;
       if (!unit) {
@@ -856,7 +869,7 @@ export class InvitationService {
           AND user_id = $2
           AND role = $3
           AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))`,
-      [tenantId, user.id, createInput.role, createInput.unitId],
+      [tenantId, user.id, createInput.role, effectiveUnitId],
     );
     const membership = membershipResult.rows[0] ?? null;
     if (membership && membership.status === 'active') {
@@ -881,7 +894,7 @@ export class InvitationService {
          INSERT INTO moravoz_core.organization_memberships
            (tenant_id, user_id, unit_id, role, status)
          VALUES ($1, $2, $3, $4, 'invited')`,
-        [tenantId, user.id, createInput.unitId, createInput.role],
+        [tenantId, user.id, effectiveUnitId, createInput.role],
       );
     }
 
@@ -899,7 +912,7 @@ export class InvitationService {
            role, status, valid_until, created_at, accepted_at`,
         [
           tenantId,
-          createInput.unitId,
+          effectiveUnitId,
           user.id,
           createInput.email,
           createInput.fullName,
@@ -948,7 +961,7 @@ export class InvitationService {
   ): Promise<OrganizationRow> {
     const orgResult = await executor.query<OrganizationRow>(
       `-- invite:org-by-id
-       SELECT id, name, status
+       SELECT id, name, organization_type, status
          FROM moravoz_core.organizations
         WHERE id = $1`,
       [tenantId],
@@ -958,6 +971,43 @@ export class InvitationService {
       throw new NotFoundException('Organização não encontrada.');
     }
     return org;
+  }
+
+  /**
+   * Unidade única da residência (code `UNICA`, tipo `house`).
+   * Igual à do serviço de admin: a residência é um só imóvel e a
+   * unidade existe desde a criação — quando o convite chega sem
+   * unidade (residência criada antes desta regra), cria-se aqui em
+   * vez de recusar. Com mais de uma unidade ativa, recusa — a
+   * residência é de unidade única por desenho.
+   */
+  private async ensureSingleResidenceUnit(
+    executor: QueryExecutor,
+    organizationId: string,
+  ): Promise<string> {
+    const existing = await this.listUnits(executor, organizationId);
+    if (existing.length === 1) {
+      return (existing[0] as { id: string }).id;
+    }
+    if (existing.length > 1) {
+      throw new ConflictException(
+        'A residência tem mais de uma unidade: a residência é de unidade única.',
+      );
+    }
+    const created = await executor.query<{ id: string }>(
+      `-- invite:insert-residence-unit
+       INSERT INTO moravoz_core.units (tenant_id, code, unit_type, status)
+       VALUES ($1, 'UNICA', 'house', 'active')
+       RETURNING id`,
+      [organizationId],
+    );
+    const row = created.rows[0] as { id: string } | undefined;
+    if (!row) {
+      throw new ConflictException(
+        'Não foi possível criar a unidade da residência.',
+      );
+    }
+    return row.id;
   }
 
   /**

@@ -300,6 +300,17 @@ function createFakeGlobalAdminPool(users, store) {
             .map((u) => ({ id: u.id }));
           return { rows, rowCount: rows.length };
         }
+        if (text.includes('admin:insert-residence-unit')) {
+          const [tenantId] = params;
+          const stamp = nowIso();
+          const unit = {
+            id: nextId(), tenant_id: tenantId, code: 'UNICA',
+            block_label: null, floor_label: null, unit_type: 'house',
+            status: 'active', created_at: stamp, updated_at: stamp,
+          };
+          store.units.push(unit);
+          return { rows: [{ id: unit.id }], rowCount: 1 };
+        }
         if (text.includes('admin:insert-unit')) {
           const [tenantId, code, blockLabel, floorLabel, unitType] = params;
           const duplicate = store.units.some(
@@ -758,23 +769,22 @@ test('5. Condomínio com unidade: QR da unidade + ponto unit_direct', async () =
   );
 });
 
-test('6. Residência sem unidade usa a unidade única; com 0 ou 2+ unidades dá 400', async () => {
+test('6. Residência sem unidade cria a unidade única; com 2+ unidades dá 400', async () => {
   const users = makeUsers();
   const store = emptyStore();
   seedOrganization(store, { id: TENANT_R, name: 'Residência Teste', slug: 'residencia-teste', type: 'residence' });
   const { tokenService, adminService } = await makeStack(users, store);
   const token = ownerToken(tokenService);
 
-  await assert.rejects(
-    () => adminService.createQrInvitation(token, TENANT_R, {}),
-    (error) => error.status === 400,
-    'residência sem unidades',
-  );
-  const unit = await adminService.createUnit(token, TENANT_R, { code: 'Casa', unitType: 'house' });
+  // Sem nenhuma unidade, o QR cria a unidade única (UNICA) sozinho.
   const issued = await adminService.createQrInvitation(token, TENANT_R, {});
   assert.ok(issued.token);
+  const autoUnit = store.units.find((u) => u.tenant_id === TENANT_R);
+  assert.ok(autoUnit);
+  assert.equal(autoUnit.code, 'UNICA');
+  assert.equal(autoUnit.unit_type, 'house');
   const invitation = store.invitations.find((i) => i.tenant_id === TENANT_R);
-  assert.equal(invitation.unit_id, unit.id);
+  assert.equal(invitation.unit_id, autoUnit.id);
   assert.equal(store.qrPoints.find((p) => p.tenant_id === TENANT_R).point_scope, 'unit_direct');
 
   await adminService.createUnit(token, TENANT_R, { code: 'Anexo', unitType: 'house' });
@@ -783,7 +793,7 @@ test('6. Residência sem unidade usa a unidade única; com 0 ou 2+ unidades dá 
     (error) => error.status === 400,
     'residência com duas unidades exige escolher',
   );
-  const picked = await adminService.createQrInvitation(token, TENANT_R, { unitId: unit.id });
+  const picked = await adminService.createQrInvitation(token, TENANT_R, { unitId: autoUnit.id });
   assert.ok(picked.token);
   assert.equal(store.invitations.filter((i) => i.tenant_id === TENANT_R && i.status === 'approved').length, 1);
 });
