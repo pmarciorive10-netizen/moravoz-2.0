@@ -109,7 +109,10 @@ interface QrSectionProps {
  * residência e casa de temporada; só mudam os textos e a origem do
  * link. O QR é gerado no navegador a partir do link (o token só
  * existe em claro logo após a geração) e "Imprimir QR" imprime só
- * o cartão do QR (ver `@media print` em owner.css).
+ * o cartão do QR (ver `@media print` em owner.css). "Enviar por
+ * WhatsApp" partilha a imagem do QR (Web Share API, no telemóvel)
+ * e, quando a partilha não está disponível, abre o WhatsApp com o
+ * link do QR no texto.
  */
 function QrSection({
   title,
@@ -154,6 +157,49 @@ function QrSection({
       cancelled = true;
     };
   }, [link]);
+
+  /**
+   * Envia o QR por WhatsApp. No telemóvel usa a partilha do sistema
+   * com a imagem do QR em anexo (o utilizador escolhe o contacto no
+   * WhatsApp); sem partilha com ficheiros, abre o WhatsApp com o link
+   * do QR no texto. Cancelar a partilha não faz nada.
+   */
+  async function shareQrWhatsApp() {
+    if (!link || !qrDataUrl) return;
+    const message = `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR ou abra o link: ${link}`;
+    try {
+      const blob = await (await fetch(qrDataUrl)).blob();
+      const slug =
+        qrCaption
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'acesso';
+      const file = new File([blob], `qr-${slug}.png`, { type: 'image/png' });
+      if (
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({
+          files: [file],
+          title: `QR de acesso — ${qrCaption}`,
+          text: message,
+        });
+        return;
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+    }
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(message)}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+  }
 
   return (
     <>
@@ -222,13 +268,22 @@ function QrSection({
             {generating ? 'Gerando…' : generateButtonLabel}
           </button>
           {link && qrDataUrl ? (
-            <button
-              type="button"
-              className="owner-btn owner-btn-ghost"
-              onClick={() => window.print()}
-            >
-              Imprimir QR
-            </button>
+            <>
+              <button
+                type="button"
+                className="owner-btn owner-btn-ghost"
+                onClick={() => window.print()}
+              >
+                Imprimir QR
+              </button>
+              <button
+                type="button"
+                className="owner-btn owner-btn-ghost"
+                onClick={() => void shareQrWhatsApp()}
+              >
+                Enviar por WhatsApp
+              </button>
+            </>
           ) : null}
         </div>
       </div>
