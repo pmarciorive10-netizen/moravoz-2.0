@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { NestApplication, NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { AppConfigService } from './config/config.service';
 import { MoravozSocketIoAdapter } from './core/calls/calls-ws.adapter';
@@ -20,9 +20,20 @@ export interface CreateBackendAppOptions {
 export async function createBackendApp(
   options: CreateBackendAppOptions = {},
 ): Promise<INestApplication> {
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestApplication>(AppModule, {
     logger: options.silentNestLogger ? false : ['error', 'warn', 'log'],
   });
+
+  // Limite do corpo JSON: 1 MB. As imagens do imóvel (logótipo / foto
+  // da entrada) chegam como data URL até ~300 KB (migration 0019 /
+  // IMAGE_URL_MAX_LENGTH); o parser padrão (100 KB) rejeitava o corpo
+  // antes do validador e devolvia 500. Com 1 MB o corpo chega ao
+  // validador, que devolve 400 legível quando passa do limite. O
+  // `useBodyParser` regista os parsers com os nomes que o adaptador
+  // reconhece (`jsonParser` / `urlencodedParser`), por isso os
+  // padrões não são registados outra vez no `init()`.
+  app.useBodyParser('json', { limit: '1mb' });
+  app.useBodyParser('urlencoded', { limit: '1mb', extended: true });
 
   const configService = app.get(AppConfigService);
   const logger = app.get(SanitizedLoggerService);
