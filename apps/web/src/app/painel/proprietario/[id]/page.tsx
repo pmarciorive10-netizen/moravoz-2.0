@@ -1446,9 +1446,8 @@ export default function ImovelDetailPage() {
               {org?.type === 'seasonal_house' ? 'gestor' : 'morador'}
             </button>
             <p className="owner-hint" style={{ marginTop: 8 }}>
-              Se um email já tiver conta MoraVoz noutro imóvel, aceitar o
-              convite redefine a senha dessa conta — convide só quem deve
-              ter acesso a este imóvel.
+              Se um email já tiver conta MoraVoz noutro imóvel, o convite só
+              vincula este imóvel à conta — a senha continua a mesma.
             </p>
           </div>
         </div>
@@ -1757,8 +1756,9 @@ export default function ImovelDetailPage() {
         <div>
           <h2>Criar convite</h2>
           <p>
-            O convidado define a senha na página de primeiro acesso. O
-            convite expira se não for aceite a tempo.
+            O convidado define a senha na página de primeiro acesso, se
+            ainda não tiver conta; quem já tem conta só vincula o imóvel
+            à conta que já usa. O convite expira se não for aceite a tempo.
           </p>
         </div>
       </div>

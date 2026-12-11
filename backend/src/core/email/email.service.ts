@@ -27,6 +27,12 @@ export interface InvitationEmailInput {
   readonly invitationUrl: string;
   /** Validade do convite em dias (7). */
   readonly validDays: number;
+  /**
+   * true quando o email já tem conta ativa: o texto diz que a senha
+   * continua a mesma e que o link só vincula o imóvel à conta.
+   * Ausente/false: texto de conta nova (criar a senha).
+   */
+  readonly existingAccount?: boolean;
 }
 
 export interface PasswordResetEmailInput {
@@ -85,11 +91,22 @@ export interface GuestLinkEmailInput {
 export class EmailService {
   async sendInvitation(input: InvitationEmailInput): Promise<EmailSendResult> {
     const subject = `Convite para ${input.organizationName} — MoraVoz`;
+    // Conta existente: o link só vincula o imóvel à conta que já
+    // existe — a senha continua a mesma (aceitar o convite não a
+    // troca). Conta nova: o link é para criar a senha.
+    const actionText = input.existingAccount
+      ? `Você já tem uma conta MoraVoz: a sua senha continua a mesma. Abra este link para vincular este imóvel à sua conta:\n${input.invitationUrl}`
+      : `Para criar a sua senha e ativar o acesso, abra este link:\n${input.invitationUrl}`;
+    const actionHtml = input.existingAccount
+      ? `<p>Você já tem uma conta MoraVoz: a sua senha continua a mesma. Abra este link para vincular este imóvel à sua conta:</p>` +
+        `<p><a href="${escapeHtml(input.invitationUrl)}">${escapeHtml(input.invitationUrl)}</a></p>`
+      : `<p>Para criar a sua senha e ativar o acesso, abra este link:</p>` +
+        `<p><a href="${escapeHtml(input.invitationUrl)}">${escapeHtml(input.invitationUrl)}</a></p>`;
     const text =
       `Olá ${input.toFullName},\n\n` +
       `${input.invitedByName} convidou você para ${input.organizationName} no MoraVoz ` +
       `(papel: ${input.role}).\n\n` +
-      `Para criar a sua senha e ativar o acesso, abra este link:\n${input.invitationUrl}\n\n` +
+      `${actionText}\n\n` +
       `O link é válido por ${input.validDays} dias. Depois disso, peça um novo convite.\n\n` +
       `Se não estava à espera deste convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
     const html =
@@ -97,8 +114,7 @@ export class EmailService {
       `<p>${escapeHtml(input.invitedByName)} convidou você para ` +
       `<strong>${escapeHtml(input.organizationName)}</strong> no MoraVoz ` +
       `(papel: ${escapeHtml(input.role)}).</p>` +
-      `<p>Para criar a sua senha e ativar o acesso, abra este link:</p>` +
-      `<p><a href="${escapeHtml(input.invitationUrl)}">${escapeHtml(input.invitationUrl)}</a></p>` +
+      `${actionHtml}` +
       `<p>O link é válido por ${input.validDays} dias. Depois disso, peça um novo convite.</p>` +
       `<p>Se não estava à espera deste convite, ignore este email.</p>` +
       `<p>MoraVoz — Sua casa sempre ao seu alcance.</p>`;

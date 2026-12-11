@@ -14,10 +14,14 @@ imóvel. Até aqui as contas só existiam via seed.
   Devolve 201 com a URL completa de primeiro acesso
   (`${WEB_APP_URL}/primeiro-acesso?token=<token>`) **uma única vez**,
   mais `emailSent` — a listagem nunca devolve a URL nem o token.
-- **Aceitação**: o convidado abre o link e define a senha. A conta e o
-  vínculo passam a `active` e o email fica marcado como verificado (o
-  link só chegou a quem tem acesso à caixa de entrada). **Sem
-  auto-login**: depois de aceitar, o utilizador faz login normal.
+- **Aceitação**: o convidado abre o link e o convite é aceite. Conta
+  nova: define a senha; a conta e o vínculo passam a `active` e o
+  email fica marcado como verificado (o link só chegou a quem tem
+  acesso à caixa de entrada). Conta que JÁ EXISTE e está ativa: o
+  convite só vincula o novo imóvel à conta — **a senha NÃO muda e
+  as sessões NÃO são revogadas**; a pessoa continua a entrar em
+  todos os imóveis com a senha que já tem. **Sem auto-login**:
+  depois de aceitar, o utilizador faz login normal.
 - **Recuperação de senha**: `forgot-password` responde sempre 200
   (nunca revela se o email existe); `reset-password` define a nova
   senha e revoga **todas** as sessões de refresh do utilizador.
@@ -34,7 +38,8 @@ imóvel. Até aqui as contas só existiam via seed.
 | `POST /mobile/invitations` | `org_admin` / `syndic` | idem, só no próprio condomínio → 201 |
 | `GET /mobile/invitations` | `org_admin` / `syndic` | 200 `{invitations}` |
 | `DELETE /mobile/invitations/:id` | `org_admin` / `syndic` | 200 `{revoked: true}` (idempotente) |
-| `POST /auth/accept-invite` | público, rate-limited | `{token, password}` → 200 `{accepted: true, email}` |
+| `POST /auth/accept-invite` | público, rate-limited | `{token, password?}` → 200 `{accepted: true, email, existingAccount}` — conta nova define a senha; conta existente só vincula (sem senha) |
+| `POST /auth/invite-lookup` | público, rate-limited | `{token}` → 200 `{email, organizationName, role, unitCode, validUntil, hasAccount}` — para a página de primeiro acesso saber se pede senha |
 | `POST /auth/forgot-password` | público, rate-limited | `{email}` → **sempre** 200 `{requested: true}` |
 | `POST /auth/reset-password` | público, rate-limited | `{token, password}` → 200 `{reset: true}` |
 
@@ -89,9 +94,53 @@ Um pedido novo de `forgot-password` revoga os tokens de reset
 pendentes anteriores do utilizador. Um token apresentado fora de
 validade é marcado como `expired` na base e responde 401. A senha
 tem de ter entre 8 e 256 caracteres (scrypt, o mesmo formato do
-login); aceitar um convite ou redefinir a senha revoga todas as
-sessões de refresh do utilizador (na mesma transação da troca da
-senha — se a revogação falhar, a senha também não muda).
+login); **redefinir a senha revoga todas as sessões** de refresh do
+utilizador (na mesma transação da troca da senha — se a revogação
+falhar, a senha também não muda). Aceitar um convite só revoga
+sessões no caminho de conta nova (não havia sessão antes do primeiro
+acesso — revogam-se só refresh tokens órfãos); **aceitar um convite
+numa conta existente NÃO revoga nada**.
+
+## Aceitar um convite quando o email já tem conta (correção 2026-12-11)
+
+A senha é da **conta**, não do vínculo: um email + uma senha só.
+Aceitar um convite de um email que já tem conta ativa **só adiciona
+o vínculo** (tenant + papel + unidade) — `password_hash` não é
+tocado e os refresh tokens não são revogados. A pessoa continua a
+entrar em todos os imóveis com a senha que já tem.
+
+- **Como a página sabe**: `POST /auth/invite-lookup` com o token
+  devolve `{email, organizationName, role, unitCode, validUntil,
+  hasAccount}`. Só quem tem o token consegue consultar — e o token
+  só chegou à caixa de entrada desse email — por isso revelar
+  `hasAccount` a quem o apresenta não vaza nada a mais; sem o token,
+  a resposta é sempre o mesmo 401 genérico. A página mostra o
+  formulário de senha só quando `hasAccount` é falso; quando é
+  verdadeiro, mostra "Você já tem uma conta MoraVoz" e um botão
+  "Vincular à minha conta" (o POST vai só com `{token}`).
+- **Email**: na criação, o serviço sabe se a conta já existe e
+  ativa (`existingAccount`) e o email usa o texto certo — conta
+  existente: "a sua senha continua a mesma; este link só vincula o
+  imóvel à sua conta"; conta nova: "crie a sua senha".
+- **Conta suspensa/arquivada**: aceitar responde 401 genérico e
+  nada muda (nem senha, nem vínculo, nem convite). A consulta
+  devolve `hasAccount: false` (não revela o motivo); o aceite é
+  que falha com o 401 genérico.
+- **Conta ativa sem senha** (estado degenerado, não deve existir):
+  trata-se como conta nova — exige senha e define-a.
+- **Email do dono convidado como morador**: aceitar é inofensivo —
+  o vínculo é criado sem tocar na senha, e o login do dono ignora
+  vínculos (devolve sempre `global_admin` sem tenant), por isso o
+  login do dono não muda.
+- **Corrida**: dois pedidos ao mesmo tempo com o mesmo token — só
+  um marca o convite como aceite (UPDATE condicional); o outro
+  responde 401 genérico, como antes.
+- **Rate-limit**: `invite-lookup` conta como os outros endpoints
+  públicos (5/15 min por IP).
+- **O que NÃO mudou**: recuperação de senha (continua a trocar a
+  senha e a revogar todas as sessões), login, rotação de refresh
+  tokens. A correção é só `acceptInvite` + página de primeiro
+  acesso + texto do email de convite.
 
 ## Dados (`moravoz_core.user_invitations`, `moravoz_core.password_reset_tokens`, migration 0013)
 
@@ -162,11 +211,12 @@ criado aqui — não há conta nem chave inventadas):
 
 ## Rate-limit público
 
-`POST /auth/accept-invite`, `POST /auth/forgot-password` e
-`POST /auth/reset-password`: **5 tentativas / 15 min por IP e por
-endpoint** (`PublicAuthRateLimiter`, em memória — ver a nota no
-`GuestRateLimiter`: em produção o limite tem de ser distribuído).
-O limite conta antes de qualquer validação do token. O login
+`POST /auth/accept-invite`, `POST /auth/invite-lookup`,
+`POST /auth/forgot-password` e `POST /auth/reset-password`:
+**5 tentativas / 15 min por IP e por endpoint** (`PublicAuthRateLimiter`,
+em memória — ver a nota no `GuestRateLimiter`: em produção o limite
+tem de ser distribuído). O limite conta antes de qualquer validação
+do token. O login
 continua com o seu próprio limitador.
 
 ## Isolamento multi-tenant
@@ -241,12 +291,11 @@ commit (só convites confirmados recebem email).
   uma migration só para isso. O detalhe é cortado a 900 caracteres
   (CHECK de `details`: 1000).
 
-**Ressalva — convidar um email que já tem conta.** O convite é
-criado para a conta existente (o utilizador é reutilizado, não se
-cria outro). **Aceitar o convite SOBRESCREVE a senha dessa conta**
-(`acceptInvite` define a senha sem condição de estado) — isto é o
-comportamento atual, NÃO alterado pelo passo 2. Convidar o email
-do dono, ou de alguém que já é morador noutro imóvel, e aceitar o
-convite troca-lhe a senha em todos os imóveis (e revoga as
-sessões). O formulário avisa disto junto aos campos; a decisão de
-mudar este comportamento fica para depois do passo 2.
+**Convidar um email que já tem conta — RESOLVIDO (2026-12-11).**
+O convite é criado para a conta existente (o utilizador é
+reutilizado, não se cria outro) e **aceitar o convite NÃO troca a
+senha**: só vincula o novo imóvel à conta — ver § "Aceitar um
+convite quando o email já tem conta". O aviso antigo do formulário
+("aceitar o convite redefine a senha") foi substituído pelo texto
+novo ("o convite só vincula este imóvel à conta — a senha continua
+a mesma").

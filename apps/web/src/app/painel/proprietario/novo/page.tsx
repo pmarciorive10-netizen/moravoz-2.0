@@ -254,9 +254,11 @@ function NovoImovelForm() {
               ))}
             </ul>
             <p className="owner-hint">
-              Cada convidado recebe o link para criar a senha (válido por 7
-              dias) e depois entra no aplicativo como morador — ou na página
-              web como administrador, no caso do administrador.
+              Cada convidado recebe o link de primeiro acesso (válido por 7
+              dias): quem ainda não tem conta cria a senha; quem já tem
+              conta só vincula este imóvel à conta que já usa. Depois entra
+              no aplicativo como morador — ou na página web como
+              administrador, no caso do administrador.
             </p>
           </div>
         ) : null}
@@ -409,7 +411,8 @@ function NovoImovelForm() {
           <p className="owner-hint" style={{ margin: '0 0 12px' }}>
             Opcional — em branco, o dono gere o imóvel e os moradores podem
             ser adicionados depois, na edição. Cada email recebe um convite
-            para criar a senha (válido por 7 dias).
+            (válido por 7 dias): quem ainda não tem conta cria a senha; quem
+            já tem conta só vincula este imóvel à conta que já usa.
           </p>
           <div className="owner-form-grid">
             <div className="owner-field">
@@ -552,9 +555,8 @@ function NovoImovelForm() {
               {type === 'seasonal_house' ? 'gestor' : 'morador'}
             </button>
             <p className="owner-hint" style={{ marginTop: 8 }}>
-              Se um email já tiver conta MoraVoz noutro imóvel, aceitar o
-              convite redefine a senha dessa conta — convide só quem deve
-              ter acesso a este imóvel.
+              Se um email já tiver conta MoraVoz noutro imóvel, o convite só
+              vincula este imóvel à conta — a senha continua a mesma.
             </p>
           </div>
         </div>

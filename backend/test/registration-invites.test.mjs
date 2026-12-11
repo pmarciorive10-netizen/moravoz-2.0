@@ -1014,15 +1014,15 @@ test('edição: adicionar administrador + mudar o nome ao mesmo tempo', async ()
 });
 
 // ---------------------------------------------------------------------------
-// Ressalva: convidar um email que já tem conta
+// Convidar um email que já tem conta: só vincula, sem trocar a senha
 // ---------------------------------------------------------------------------
 
 test('ressalva: convidar email com conta ativa reutiliza o utilizador (sem criar outro)', async () => {
-  // Comportamento atual preservado, NÃO alterado pelo passo 2:
-  // o convite é criado para a conta existente. Aceitar o convite
-  // depois SOBRESCREVE a senha dessa conta (ver `acceptInvite`) —
-  // o dono deve saber disto antes de convidar um email que já tem
-  // conta noutro imóvel.
+  // O convite é criado para a conta existente. Aceitar o convite
+  // NÃO troca a senha dessa conta (ver `acceptInvite`): só vincula
+  // o novo imóvel à conta que já existe — a senha continua a mesma
+  // e as sessões não são revogadas. O dono pode convidar sem medo
+  // um email que já tem conta noutro imóvel.
   const stack = await makeStack({ existingUser: true });
   const token = ownerToken(stack.tokenService);
   const usersBefore = stack.store.users.length;
@@ -1043,8 +1043,9 @@ test('ressalva: convidar email com conta ativa reutiliza o utilizador (sem criar
   );
   assert.ok(membership);
   assert.equal(membership.status, 'invited');
-  // A senha existente NÃO muda na criação do convite — só mudaria
-  // se o convidado aceitasse o convite (comportamento de hoje).
+  // A senha existente NÃO muda na criação do convite — nem quando o
+  // convidado aceita o convite (o aceite de conta existente só
+  // vincula o imóvel; ver `acceptInvite` em invitations.test.mjs).
   const user = stack.store.users.find((u) => u.id === EXISTING_ID);
   assert.equal(user.password_hash, 'scrypt$hash-existente');
 });

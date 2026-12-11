@@ -141,6 +141,8 @@ interface AuditInsert {
 interface PendingRegistrationInvitation {
   readonly view: InvitationView;
   readonly token: string;
+  /** true quando o email já tinha conta ativa (o email usa o texto de conta existente). */
+  readonly existingAccount: boolean;
 }
 
 function toNumber(value: number | string | null | undefined): number | null {
@@ -1572,7 +1574,11 @@ export class AdminService {
         input,
         invitedBy: session.userId,
       });
-    return { view: created.view, token: created.token };
+    return {
+      view: created.view,
+      token: created.token,
+      existingAccount: created.existingAccount,
+    };
   }
 
   /**
@@ -1594,6 +1600,7 @@ export class AdminService {
         invitedByName,
         role: item.view.role,
         token: item.token,
+        existingAccount: item.existingAccount,
       });
       created.push({
         ...item.view,

@@ -1185,24 +1185,58 @@ export async function revokeMobileInvitation(
 // Endpoints públicos de convite e recuperação de senha (sem login)
 // ---------------------------------------------------------------------------
 
+export interface InvitationLookup {
+  readonly email: string;
+  readonly organizationName: string;
+  readonly role: string;
+  readonly unitCode: string | null;
+  readonly validUntil: string;
+  /** true quando o email do convite já tem conta ativa (não pede senha nova). */
+  readonly hasAccount: boolean;
+}
+
+/**
+ * POST /auth/invite-lookup. Consulta um convite pelo token (o token
+ * vai no corpo, nunca na URL mostrada nem em localStorage) para a
+ * página de primeiro acesso saber se pede senha nova ou só vincula
+ * o imóvel à conta que já existe; o erro é sempre genérico.
+ */
+export async function lookupInvite(token: string): Promise<InvitationLookup> {
+  const res = await fetch(`${API_BASE_URL}/auth/invite-lookup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  });
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(res.status, body, `Consulta do convite falhou (HTTP ${res.status}).`);
+  }
+  return body as InvitationLookup;
+}
+
 /**
  * POST /auth/accept-invite. O token vai no corpo, nunca na URL
- * mostrada nem em localStorage; o erro é sempre genérico.
+ * mostrada nem em localStorage; o erro é sempre genérico. A senha é
+ * opcional: quem já tem conta ativa aceita sem senha (o convite só
+ * vincula o imóvel à conta); quem ainda não tem conta tem de a
+ * definir.
  */
 export async function acceptInvite(
   token: string,
-  password: string,
-): Promise<{ accepted: boolean }> {
+  password?: string | null,
+): Promise<{ accepted: boolean; existingAccount: boolean }> {
   const res = await fetch(`${API_BASE_URL}/auth/accept-invite`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token, password }),
+    body: JSON.stringify(
+      password ? { token, password } : { token },
+    ),
   });
   const body = await readJsonSafe(res);
   if (!res.ok) {
     throw new ApiError(res.status, body, `Aceitação do convite falhou (HTTP ${res.status}).`);
   }
-  return body as { accepted: boolean };
+  return body as { accepted: boolean; existingAccount: boolean };
 }
 
 /**

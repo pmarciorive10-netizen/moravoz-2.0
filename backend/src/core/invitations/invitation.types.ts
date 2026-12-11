@@ -51,9 +51,32 @@ export interface CreateInvitationInput {
   readonly unitId: string | null;
 }
 
+/**
+ * Aceitar um convite. A senha é OPCIONAL: quem já tem conta ativa
+ * aceita o convite sem definir senha — o convite só vincula o novo
+ * imóvel à conta que já existe (ver `InvitationService.acceptInvite`).
+ * Quem ainda não tem conta tem de definir a senha (o serviço exige-a
+ * nesse caso, com 400 quando falta).
+ */
 export interface AcceptInviteInput {
   readonly token: string;
-  readonly password: string;
+  readonly password: string | null;
+}
+
+/**
+ * O que a consulta de um convite devolve (`POST /auth/invite-lookup`):
+ * só o que o detentor do token já sabe pelo email que recebeu, mais
+ * `hasAccount` — se o email do convite já tem conta ativa (nesse
+ * caso a página de primeiro acesso não pede senha nova, só vincula
+ * o imóvel). O token em claro nunca é devolvido nem guardado.
+ */
+export interface InvitationLookupView {
+  readonly email: string;
+  readonly organizationName: string;
+  readonly role: MembershipRole;
+  readonly unitCode: string | null;
+  readonly validUntil: string;
+  readonly hasAccount: boolean;
 }
 
 export interface ForgotPasswordInput {
@@ -140,6 +163,18 @@ function readPassword(body: Record<string, unknown>): string {
   return body['password'];
 }
 
+/**
+ * Senha opcional (só o aceitar convite): ausente ou null é `null`;
+ * presente é validada como a senha normal (8–256). O serviço decide
+ * se a senha é precisa — conta existente não precisa dela.
+ */
+function readOptionalPassword(body: Record<string, unknown>): string | null {
+  if (body['password'] === undefined || body['password'] === null) {
+    return null;
+  }
+  return readPassword(body);
+}
+
 function readToken(body: Record<string, unknown>): string {
   if (typeof body['token'] !== 'string' || body['token'].trim().length === 0) {
     throw new BadRequestException('Token é obrigatório.');
@@ -204,7 +239,13 @@ export function validateCreateInvitationInput(body: unknown): CreateInvitationIn
 
 export function validateAcceptInviteInput(body: unknown): AcceptInviteInput {
   const raw = readBodyObject(body);
-  return { token: readToken(raw), password: readPassword(raw) };
+  return { token: readToken(raw), password: readOptionalPassword(raw) };
+}
+
+/** Corpo de `POST /auth/invite-lookup`: só o token do convite. */
+export function validateInviteLookupInput(body: unknown): { token: string } {
+  const raw = readBodyObject(body);
+  return { token: readToken(raw) };
 }
 
 export function validateForgotPasswordInput(body: unknown): ForgotPasswordInput {

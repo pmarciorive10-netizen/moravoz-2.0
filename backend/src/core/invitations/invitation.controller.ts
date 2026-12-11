@@ -14,6 +14,7 @@ import { JwtAuthGuard, type AuthenticatedRequest } from '../auth/auth.guard';
 import { InvitationService } from './invitation.service';
 import type {
   InvitationCreatedView,
+  InvitationLookupView,
   InvitationView,
   UnitView,
 } from './invitation.types';
@@ -60,11 +61,20 @@ function clientIp(request: GuestRequestLike): string {
  * isso outro condomínio nunca aparece aqui.
  *
  * `POST /auth/accept-invite` (público, rate-limited 5/15 min por IP):
- * `{token, password}` — define a senha, ativa a conta e o vínculo,
- * marca o convite como aceite. Devolve 200 `{accepted: true,
- * email}` SEM auto-login: o utilizador faz login normal a seguir.
- * Token inválido, expirado ou revogado responde sempre o mesmo 401
- * genérico.
+ * `{token, password?}` — conta nova define a senha, ativa a conta e
+ * o vínculo, marca o convite como aceite; conta que já existe e está
+ * ativa só vincula o novo imóvel (a senha NÃO muda e as sessões NÃO
+ * são revogadas). Devolve 200 `{accepted: true, email,
+ * existingAccount}` SEM auto-login: o utilizador faz login normal a
+ * seguir. Token inválido, expirado ou revogado responde sempre o
+ * mesmo 401 genérico.
+ *
+ * `POST /auth/invite-lookup` (público, rate-limited 5/15 min por
+ * IP): `{token}` — devolve 200 com o imóvel, o papel, a unidade e
+ * `hasAccount` (se o email do convite já tem conta ativa), para a
+ * página de primeiro acesso saber se pede senha ou só vincula. Só
+ * quem tem o token consegue consultar; token inválido responde o
+ * mesmo 401 genérico.
  *
  * `POST /auth/forgot-password` (público, rate-limited 5/15 min por
  * IP): `{email}` — responde SEMPRE 200 `{requested: true}`, exista
@@ -90,8 +100,17 @@ export class InvitationController {
   async acceptInvite(
     @Req() request: GuestRequestLike,
     @Body() body: unknown,
-  ): Promise<{ accepted: true; email: string }> {
+  ): Promise<{ accepted: true; email: string; existingAccount: boolean }> {
     return this.invitationService.acceptInvite(body, clientIp(request));
+  }
+
+  @Post('auth/invite-lookup')
+  @HttpCode(200)
+  async lookupInvite(
+    @Req() request: GuestRequestLike,
+    @Body() body: unknown,
+  ): Promise<InvitationLookupView> {
+    return this.invitationService.lookupInvite(body, clientIp(request));
   }
 
   @Post('auth/forgot-password')

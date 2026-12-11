@@ -431,6 +431,30 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
       rowCount: user ? 1 : 0,
     };
   }
+  if (text.includes('invite:user-by-id')) {
+    const [userId] = params;
+    const user = store.users.find((u) => u.id === userId);
+    return {
+      rows: user
+        ? [{ id: user.id, status: user.status, password_hash: user.password_hash }]
+        : [],
+      rowCount: user ? 1 : 0,
+    };
+  }
+  if (text.includes('invite:verify-email')) {
+    const [userId] = params;
+    const user = store.users.find((u) => u.id === userId);
+    if (user && !user.email_verified_at) user.email_verified_at = nowIso();
+    return { rows: [], rowCount: user ? 1 : 0 };
+  }
+  if (text.includes('invite:org-name-by-id')) {
+    const [id] = params;
+    const org = store.organizations.find((o) => o.id === id);
+    return {
+      rows: org ? [{ name: org.name }] : [],
+      rowCount: org ? 1 : 0,
+    };
+  }
   return null;
 }
 
@@ -858,7 +882,7 @@ test('aceitar o convite ativa a conta e o vínculo; o login a seguir funciona', 
     { token, password: NEW_PASSWORD },
     '127.0.0.1',
   );
-  assert.deepEqual(accepted, { accepted: true, email: 'novo@moravoz.local' });
+  assert.deepEqual(accepted, { accepted: true, email: 'novo@moravoz.local', existingAccount: false });
 
   const user = stack.store.users.find((u) => u.email === 'novo@moravoz.local');
   assert.equal(user.status, 'active');
@@ -877,6 +901,190 @@ test('aceitar o convite ativa a conta e o vínculo; o login a seguir funciona', 
   assert.equal(login.tenantId, TENANT_A);
   assert.equal(login.unitId, UNIT_A);
   assert.ok(login.refreshToken);
+});
+
+test('aceitar convite de email com conta ativa só vincula: senha e sessões intactas', async () => {
+  const stack = await makeStack();
+  const maria = stack.store.users.find((u) => u.email === 'maria@moravoz.local');
+  const passwordBefore = maria.password_hash;
+
+  // Sessão existente: login como moradora no condomínio A.
+  const loginA = await stack.authLoginService.login(
+    { email: 'maria@moravoz.local', password: SYNDIC_PASSWORD, tenantId: TENANT_A },
+    '127.0.0.1',
+  );
+  assert.ok(loginA.refreshToken);
+  assert.equal(stack.store.refreshTokens.length, 1);
+
+  // Convite para o condomínio B (mesmo email, outra unidade).
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    { email: 'maria@moravoz.local', fullName: 'Maria Moradora', role: 'resident', unitId: UNIT_B },
+  );
+  assert.equal(created.emailSent, true);
+  // O email usa o texto de conta existente.
+  assert.equal(stack.emailService.sent[0].existingAccount, true);
+
+  const token = tokenFromUrl(created.invitationUrl);
+  const lookup = await stack.invitationService.lookupInvite({ token }, '127.0.0.1');
+  assert.equal(lookup.hasAccount, true);
+  assert.equal(lookup.organizationName, 'Residencial Parque Verde');
+  assert.equal(lookup.role, 'resident');
+  assert.equal(lookup.unitCode, '201 Bloco B');
+  assert.equal(lookup.email, 'maria@moravoz.local');
+
+  // Aceitar SEM senha: só vincula.
+  const accepted = await stack.invitationService.acceptInvite({ token }, '127.0.0.1');
+  assert.deepEqual(accepted, { accepted: true, email: 'maria@moravoz.local', existingAccount: true });
+
+  // A senha NÃO mudou e a sessão anterior NÃO foi revogada.
+  assert.equal(maria.password_hash, passwordBefore);
+  assert.equal(stack.store.refreshTokens[0].revoked_at, null);
+
+  // O vínculo novo está ativo e a senha antiga continua a entrar.
+  const membershipB = stack.store.memberships.find(
+    (m) => m.tenant_id === TENANT_B && m.user_id === USER_RESIDENT && m.role === 'resident',
+  );
+  assert.ok(membershipB);
+  assert.equal(membershipB.status, 'active');
+  const loginB = await stack.authLoginService.login(
+    { email: 'maria@moravoz.local', password: SYNDIC_PASSWORD, tenantId: TENANT_B },
+    '127.0.0.1',
+  );
+  assert.equal(loginB.role, 'resident');
+  assert.equal(loginB.tenantId, TENANT_B);
+});
+
+test('aceitar convite de conta nova sem senha é 400; o convite continua pendente', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const token = tokenFromUrl(created.invitationUrl);
+
+  await assert.rejects(
+    () => stack.invitationService.acceptInvite({ token }, '127.0.0.1'),
+    BadRequestException,
+  );
+  assert.equal(stack.store.invitations[0].status, 'pending');
+
+  // lookup de conta nova: hasAccount false.
+  const lookup = await stack.invitationService.lookupInvite({ token }, '127.0.0.1');
+  assert.equal(lookup.hasAccount, false);
+  assert.equal(lookup.organizationName, 'Condomínio Teste');
+  assert.equal(lookup.unitCode, '101 Bloco A');
+});
+
+test('conta suspensa entre o convite e a aceitação responde 401 e nada muda', async () => {
+  const stack = await makeStack();
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    { email: 'maria@moravoz.local', fullName: 'Maria Moradora', role: 'resident', unitId: UNIT_B },
+  );
+  const token = tokenFromUrl(created.invitationUrl);
+  const maria = stack.store.users.find((u) => u.email === 'maria@moravoz.local');
+  const passwordBefore = maria.password_hash;
+  maria.status = 'suspended';
+
+  await assert.rejects(
+    () => stack.invitationService.acceptInvite({ token }, '127.0.0.1'),
+    UnauthorizedException,
+  );
+  // Nada mudou: senha intacta, vínculo continua invited, convite pendente.
+  assert.equal(maria.password_hash, passwordBefore);
+  const membership = stack.store.memberships.find(
+    (m) => m.tenant_id === TENANT_B && m.user_id === USER_RESIDENT,
+  );
+  assert.equal(membership.status, 'invited');
+  assert.equal(stack.store.invitations[0].status, 'pending');
+
+  // A consulta não revela o motivo: devolve hasAccount false (o
+  // aceite é que falha com o 401 genérico).
+  const lookup = await stack.invitationService.lookupInvite({ token }, '127.0.0.1');
+  assert.equal(lookup.hasAccount, false);
+});
+
+test('invite-lookup: token inexistente ou já aceite responde 401 genérico', async () => {
+  const stack = await makeStack();
+  await assert.rejects(
+    () => stack.invitationService.lookupInvite({ token: 'token-que-nao-existe' }, '127.0.0.1'),
+    UnauthorizedException,
+  );
+  const created = await inviteResident(stack);
+  const token = tokenFromUrl(created.invitationUrl);
+  const lookup = await stack.invitationService.lookupInvite({ token }, '127.0.0.1');
+  assert.equal(lookup.hasAccount, false);
+  // Depois de aceite, a consulta já não funciona.
+  await stack.invitationService.acceptInvite({ token, password: NEW_PASSWORD }, '127.0.0.1');
+  await assert.rejects(
+    () => stack.invitationService.lookupInvite({ token }, '127.0.0.1'),
+    UnauthorizedException,
+  );
+});
+
+test('convidar o email do dono como morador e aceitar não muda a senha do dono', async () => {
+  const stack = await makeStack();
+  const owner = stack.store.users.find((u) => u.email === OWNER_EMAIL);
+  const passwordBefore = owner.password_hash;
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    { email: OWNER_EMAIL, fullName: 'Dono Teste', role: 'resident', unitId: UNIT_B },
+  );
+  assert.equal(stack.emailService.sent[0].existingAccount, true);
+  const token = tokenFromUrl(created.invitationUrl);
+  const accepted = await stack.invitationService.acceptInvite({ token }, '127.0.0.1');
+  assert.deepEqual(accepted, { accepted: true, email: OWNER_EMAIL, existingAccount: true });
+  assert.equal(owner.password_hash, passwordBefore);
+  const membership = stack.store.memberships.find(
+    (m) => m.tenant_id === TENANT_B && m.user_id === OWNER_ID && m.role === 'resident',
+  );
+  assert.ok(membership);
+  assert.equal(membership.status, 'active');
+});
+
+test('email de convite: conta existente diz que a senha continua a mesma; conta nova pede para criar a senha', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  process.env.EMAIL_API_KEY = 'test-key';
+  process.env.EMAIL_FROM = 'MoraVoz <noreply@moravoz.com.br>';
+  globalThis.fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return { ok: true };
+  };
+  try {
+    const emailService = new EmailService();
+    await emailService.sendInvitation({
+      toEmail: 'maria@moravoz.local',
+      toFullName: 'Maria Moradora',
+      organizationName: 'Condomínio Teste',
+      invitedByName: 'Dono Teste',
+      role: 'resident',
+      invitationUrl: 'https://moravoz-web.onrender.com/primeiro-acesso?token=abc',
+      validDays: 7,
+      existingAccount: true,
+    });
+    await emailService.sendInvitation({
+      toEmail: 'novo@moravoz.local',
+      toFullName: 'Novo Morador',
+      organizationName: 'Condomínio Teste',
+      invitedByName: 'Dono Teste',
+      role: 'resident',
+      invitationUrl: 'https://moravoz-web.onrender.com/primeiro-acesso?token=def',
+      validDays: 7,
+      existingAccount: false,
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.EMAIL_API_KEY;
+    delete process.env.EMAIL_FROM;
+  }
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].text, /a sua senha continua a mesma/);
+  assert.match(calls[0].html, /a sua senha continua a mesma/);
+  assert.doesNotMatch(calls[0].text, /Para criar a sua senha/);
+  assert.match(calls[1].text, /Para criar a sua senha/);
+  assert.doesNotMatch(calls[1].text, /a sua senha continua a mesma/);
 });
 
 test('aceitar duas vezes, com token errado ou revogado responde 401 genérico', async () => {

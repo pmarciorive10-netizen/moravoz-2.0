@@ -27,10 +27,12 @@ import {
   validateAcceptInviteInput,
   validateCreateInvitationInput,
   validateForgotPasswordInput,
+  validateInviteLookupInput,
   validateResetPasswordInput,
   webAppBaseUrl,
   type CreateInvitationInput,
   type InvitationCreatedView,
+  type InvitationLookupView,
   type InvitationStatus,
   type InvitationView,
   type UnitView,
@@ -80,6 +82,8 @@ interface UserRow {
   readonly id: string;
   readonly full_name: string | null;
   readonly status: string;
+  /** Hash scrypt da senha; NULL quando a conta ainda não tem senha. */
+  readonly password_hash: string | null;
 }
 
 interface MembershipRow {
@@ -131,6 +135,12 @@ interface CreatedInvitation {
   readonly view: InvitationView;
   readonly token: string;
   readonly organizationName: string;
+  /**
+   * true quando o email do convite já tinha conta ATIVA com senha
+   * (o convite reutilizou a conta): o email de convite usa o texto
+   * de conta existente e aceitar o convite não pede senha nova.
+   */
+  readonly existingAccount: boolean;
 }
 
 function toIsoString(value: Date | string): string {
@@ -174,11 +184,19 @@ function isResidentRole(role: MembershipRole): boolean {
  *   convites (`{units: [{id, code, block}]}`). Organização
  *   inexistente/inativa responde 404; cada chamador só vê as
  *   unidades da sua organização.
- * - `POST /auth/accept-invite` (público, rate-limited): define a
- *   senha (scrypt), ativa a conta e o vínculo, marca o convite
- *   como aceite. Sem auto-login: o utilizador faz login normal a
- *   seguir. Inválido/expirado/revogado responde sempre o mesmo 401
- *   genérico.
+ * - `POST /auth/accept-invite` (público, rate-limited): conta nova
+ *   define a senha (scrypt), ativa a conta e o vínculo, marca o
+ *   convite como aceite. Conta que JÁ EXISTE e está ativa: o convite
+ *   só vincula o novo imóvel à conta — NÃO muda a senha nem revoga
+ *   as sessões (a senha é da conta, não do vínculo). Sem auto-login:
+ *   o utilizador faz login normal a seguir. Inválido/expirado/
+ *   revogado responde sempre o mesmo 401 genérico.
+ * - `POST /auth/invite-lookup` (público, rate-limited): `{token}` →
+ *   200 com o imóvel, o papel, a unidade e `hasAccount` (se o email
+ *   do convite já tem conta ativa), para a página de primeiro acesso
+ *   saber se pede senha ou só vincula. Só quem tem o token — que
+ *   só chegou à caixa de entrada desse email — consegue consultar;
+ *   token inválido responde o mesmo 401 genérico.
  * - `POST /auth/forgot-password` (público, rate-limited): responde
  *   SEMPRE 200 `{requested: true}` — nunca revela se o email
  *   existe. Só cria o token (1 hora) quando o utilizador existe e
@@ -243,6 +261,7 @@ export class InvitationService {
           invitedByName: inviterName,
           role: input.role,
           token: created.token,
+          existingAccount: created.existingAccount,
         });
         return {
           ...created.view,
@@ -335,6 +354,7 @@ export class InvitationService {
           invitedByName: inviter.full_name ?? 'MoraVoz',
           role: input.role,
           token: created.token,
+          existingAccount: created.existingAccount,
         });
         return {
           ...created.view,
@@ -404,143 +424,291 @@ export class InvitationService {
   // Primeiro acesso (público)
   // -------------------------------------------------------------------------
 
+  /**
+   * Aceitar um convite (público, rate-limited).
+   *
+   * Dois casos, decididos pelo estado da conta do convite:
+   *
+   * 1. CONTA NOVA (`invited`, sem senha): o corpo tem de trazer a
+   *    senha (400 quando falta). A senha é definida (scrypt), a
+   *    conta e o vínculo passam a `active`, o email fica verificado
+   *    e os refresh tokens órfãos são revogados — comportamento
+   *    de sempre.
+   *
+   * 2. CONTA JÁ EXISTENTE E ATIVA (com senha): o convite SÓ vincula
+   *    o novo imóvel à conta. A senha NÃO é tocada (`password_hash`
+   *    não muda) e as sessões NÃO são revogadas — a pessoa continua
+   *    a entrar em todos os imóveis com a senha que já tem. A
+   *    senha, quando vem no corpo, é ignorada (nunca é guardada).
+   *    O token prova a posse da caixa de entrada desse email, por
+   *    isso marcar o email como verificado aqui é seguro. O login
+   *    do dono global ignora vínculos (devolve sempre `global_admin`
+   *    sem tenant), por isso convidar o email do dono como morador
+   *    e aceitar é inofensivo: o vínculo é criado, mas o login do
+   *    dono não muda.
+   *
+   * Conta suspensa/arquivada: 401 genérico, como antes (nada é
+   * alterado — a transação faz rollback). Conta ativa sem senha
+   * (estado degenerado, não deve existir): trata-se como conta
+   * nova — exige senha e define-a.
+   *
+   * A resposta diz qual dos dois casos aconteceu
+   * (`existingAccount`), para a página confirmar o que fez.
+   */
   async acceptInvite(
     body: unknown,
     clientIp: string,
-  ): Promise<{ accepted: true; email: string }> {
+  ): Promise<{ accepted: true; email: string; existingAccount: boolean }> {
     this.rateLimiter.check('accept-invite', clientIp);
     const input = validateAcceptInviteInput(body);
-    const email = await this.databaseAccessService.withInvitationOperation(
-      async (executor) => {
-        const found = await executor.query<InvitationLookupRow>(
-          `-- invite:lookup-by-hash
-           SELECT i.id AS id,
-                  i.tenant_id AS tenant_id,
-                  i.unit_id AS unit_id,
-                  i.user_id AS user_id,
-                  i.email AS email,
-                  i.role AS role,
-                  i.status AS status,
-                  i.valid_until AS valid_until
-             FROM moravoz_core.user_invitations i
-            WHERE i.token_hash = $1`,
-          [hashInvitationToken(input.token)],
-        );
-        const invitation = found.rows[0];
-        if (!invitation) {
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
-        if (invitation.status === 'revoked' || invitation.status === 'accepted') {
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
-        if (
-          invitation.status === 'expired' ||
-          new Date(invitation.valid_until).getTime() <= Date.now()
-        ) {
-          if (invitation.status === 'pending') {
+    const result =
+      await this.databaseAccessService.withInvitationOperation(
+        async (executor) => {
+          const invitation = await this.loadValidInvitation(
+            executor,
+            input.token,
+          );
+
+          const userResult = await executor.query<UserRow>(
+            `-- invite:user-by-id
+             SELECT id, status, password_hash
+               FROM moravoz_core.users
+              WHERE id = $1`,
+            [invitation.user_id],
+          );
+          const user = userResult.rows[0];
+          if (!user) {
+            throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+          }
+          if (user.status === 'suspended' || user.status === 'archived') {
+            throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+          }
+          const existingAccount =
+            user.status === 'active' && user.password_hash !== null;
+
+          if (existingAccount) {
+            // Só vincula: o email fica verificado (o token prova a
+            // posse da caixa de entrada) — a senha e as sessões
+            // ficam exatamente como estavam.
             await executor.query(
-              `-- invite:mark-expired
-               UPDATE moravoz_core.user_invitations
-                  SET status = 'expired'
-                WHERE id = $1 AND status = 'pending'`,
-              [invitation.id],
+              `-- invite:verify-email
+               UPDATE moravoz_core.users
+                  SET email_verified_at = COALESCE(email_verified_at, now())
+                WHERE id = $1`,
+              [invitation.user_id],
+            );
+          } else {
+            if (input.password === null) {
+              throw new BadRequestException('Senha é obrigatória.');
+            }
+            const passwordHash = await hashPassword(input.password);
+            // Ativa a conta (só sai de `invited` para `active`; uma
+            // conta já ativa sem senha fica ativa) e prova o email:
+            // o link só chegou a quem tem acesso à caixa de entrada.
+            const updated = await executor.query<{ status?: unknown }>(
+              `-- invite:set-password
+               UPDATE moravoz_core.users
+                  SET password_hash = $2,
+                      status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
+                      email_verified_at = COALESCE(email_verified_at, now())
+                WHERE id = $1
+                RETURNING status`,
+              [invitation.user_id, passwordHash],
+            );
+            if (
+              updated.rows.length !== 1 ||
+              updated.rows[0]?.status !== 'active'
+            ) {
+              // Conta inexistente ou suspensa/arquivada: a transação
+              // faz rollback (a senha não fica definida) e a
+              // resposta é o mesmo 401 genérico.
+              throw new UnauthorizedException(
+                GENERIC_INVITATION_FAILURE_MESSAGE,
+              );
+            }
+
+            // Não havia sessão antes do primeiro acesso — mas
+            // revoga-se na mesma qualquer refresh token órfão do
+            // utilizador. (Só no caminho de conta nova: aceitar um
+            // convite numa conta existente NÃO revoga sessões.)
+            await executor.query(
+              `-- invite:revoke-refresh-tokens
+               UPDATE moravoz_core.refresh_tokens
+                  SET revoked_at = now(), updated_at = now()
+                WHERE user_id = $1 AND revoked_at IS NULL`,
+              [invitation.user_id],
             );
           }
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
-        if (typeof invitation.user_id !== 'string') {
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
 
-        const passwordHash = await hashPassword(input.password);
-        // Ativa a conta (só sai de `invited` para `active`; uma conta
-        // já ativa noutro condomínio fica ativa) e prova o email: o
-        // link só chegou a quem tem acesso à caixa de entrada.
-        const updated = await executor.query<{ status?: unknown }>(
-          `-- invite:set-password
-           UPDATE moravoz_core.users
-              SET password_hash = $2,
-                  status = CASE WHEN status = 'invited' THEN 'active' ELSE status END,
-                  email_verified_at = COALESCE(email_verified_at, now())
-            WHERE id = $1
-            RETURNING status`,
-          [invitation.user_id, passwordHash],
-        );
-        if (
-          updated.rows.length !== 1 ||
-          updated.rows[0]?.status !== 'active'
-        ) {
-          // Conta inexistente ou suspensa/arquivada: a transação faz
-          // rollback (a senha não fica definida) e a resposta é o
-          // mesmo 401 genérico.
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
-
-        // Ativa o vínculo do convite (de `invited` para `active`).
-        // Se o vínculo já não existir como `invited` (ex.: foi
-        // revogado entre o convite e a aceitação), recria-o ativo —
-        // o convite válido é a autorização para o acesso.
-        const activated = await executor.query(
-          `-- invite:activate-membership
-           UPDATE moravoz_core.organization_memberships
-              SET status = 'active'
-            WHERE tenant_id = $1
-              AND user_id = $2
-              AND role = $3
-              AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))
-              AND status = 'invited'
-            RETURNING id`,
-          [
-            invitation.tenant_id,
-            invitation.user_id,
-            invitation.role,
-            invitation.unit_id,
-          ],
-        );
-        if (activated.rows.length === 0) {
-          await executor.query(
-            `-- invite:insert-membership-active
-             INSERT INTO moravoz_core.organization_memberships
-               (tenant_id, user_id, unit_id, role, status)
-             VALUES ($1, $2, $3, $4, 'active')
-             ON CONFLICT DO NOTHING`,
+          // Ativa o vínculo do convite (de `invited` para `active`).
+          // Se o vínculo já não existir como `invited` (ex.: foi
+          // revogado entre o convite e a aceitação), recria-o ativo —
+          // o convite válido é a autorização para o acesso.
+          const activated = await executor.query(
+            `-- invite:activate-membership
+             UPDATE moravoz_core.organization_memberships
+                SET status = 'active'
+              WHERE tenant_id = $1
+                AND user_id = $2
+                AND role = $3
+                AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))
+                AND status = 'invited'
+              RETURNING id`,
             [
               invitation.tenant_id,
               invitation.user_id,
-              invitation.unit_id,
               invitation.role,
+              invitation.unit_id,
             ],
           );
-        }
+          if (activated.rows.length === 0) {
+            await executor.query(
+              `-- invite:insert-membership-active
+               INSERT INTO moravoz_core.organization_memberships
+                 (tenant_id, user_id, unit_id, role, status)
+               VALUES ($1, $2, $3, $4, 'active')
+               ON CONFLICT DO NOTHING`,
+              [
+                invitation.tenant_id,
+                invitation.user_id,
+                invitation.unit_id,
+                invitation.role,
+              ],
+            );
+          }
 
-        // O UPDATE condicional é a rede de segurança contra uma
-        // corrida (dois pedidos ao mesmo tempo com o mesmo token):
-        // só um marca o convite como aceite.
-        const marked = await executor.query(
-          `-- invite:mark-accepted
-           UPDATE moravoz_core.user_invitations
-              SET status = 'accepted', accepted_at = now()
-            WHERE id = $1 AND status = 'pending'
-            RETURNING id`,
-          [invitation.id],
+          // O UPDATE condicional é a rede de segurança contra uma
+          // corrida (dois pedidos ao mesmo tempo com o mesmo token):
+          // só um marca o convite como aceite.
+          const marked = await executor.query(
+            `-- invite:mark-accepted
+             UPDATE moravoz_core.user_invitations
+                SET status = 'accepted', accepted_at = now()
+              WHERE id = $1 AND status = 'pending'
+              RETURNING id`,
+            [invitation.id],
+          );
+          if (marked.rows.length !== 1) {
+            throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+          }
+
+          return { email: invitation.email, existingAccount };
+        },
+      );
+    return { accepted: true as const, ...result };
+  }
+
+  /**
+   * Consulta de um convite pelo token (público, rate-limited).
+   *
+   * Devolve só o que o detentor do token já sabe pelo email que
+   * recebeu (imóvel, papel, unidade, email, validade) mais
+   * `hasAccount` — se o email do convite já tem conta ativa com
+   * senha. O token só chegou à caixa de entrada desse email, por
+   * isso revelar `hasAccount` a quem o apresenta não vaza nada a
+   * mais: sem o token, a resposta é sempre o mesmo 401 genérico
+   * (não se distingue token inexistente de expirado ou revogado).
+   * A página de primeiro acesso usa isto para saber se pede senha
+   * nova ou só vincula o imóvel à conta que já existe.
+   */
+  async lookupInvite(
+    body: unknown,
+    clientIp: string,
+  ): Promise<InvitationLookupView> {
+    this.rateLimiter.check('invite-lookup', clientIp);
+    const input = validateInviteLookupInput(body);
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        const invitation = await this.loadValidInvitation(
+          executor,
+          input.token,
         );
-        if (marked.rows.length !== 1) {
-          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
-        }
-
-        // Não havia sessão antes do primeiro acesso — mas revoga-se
-        // na mesma qualquer refresh token órfão do utilizador.
-        await executor.query(
-          `-- invite:revoke-refresh-tokens
-           UPDATE moravoz_core.refresh_tokens
-              SET revoked_at = now(), updated_at = now()
-            WHERE user_id = $1 AND revoked_at IS NULL`,
+        const orgResult = await executor.query<{ name?: unknown }>(
+          `-- invite:org-name-by-id
+           SELECT name FROM moravoz_core.organizations WHERE id = $1`,
+          [invitation.tenant_id],
+        );
+        const organizationName =
+          typeof orgResult.rows[0]?.name === 'string'
+            ? (orgResult.rows[0].name as string)
+            : '';
+        const units = await this.listUnits(executor, invitation.tenant_id);
+        const unit = units.find((u) => u.id === invitation.unit_id);
+        const userResult = await executor.query<UserRow>(
+          `-- invite:user-by-id
+           SELECT id, status, password_hash
+             FROM moravoz_core.users
+            WHERE id = $1`,
           [invitation.user_id],
         );
-        return invitation.email;
+        const user = userResult.rows[0];
+        if (!user) {
+          throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+        }
+        return {
+          email: invitation.email,
+          organizationName,
+          role: invitation.role as MembershipRole,
+          unitCode: unit ? unit.code : null,
+          validUntil: toIsoString(invitation.valid_until),
+          hasAccount:
+            user.status === 'active' && user.password_hash !== null,
+        };
       },
     );
-    return { accepted: true as const, email };
+  }
+
+  /**
+   * Convite pendente e dentro da validade, pelo hash do token.
+   * Partilhado por `acceptInvite` e `lookupInvite`: token
+   * inexistente, revogado, aceite ou expirado responde sempre o
+   * mesmo 401 genérico. Convite pendente fora de validade é
+   * marcado como `expired` na base.
+   */
+  private async loadValidInvitation(
+    executor: QueryExecutor,
+    token: string,
+  ): Promise<InvitationLookupRow> {
+    const found = await executor.query<InvitationLookupRow>(
+      `-- invite:lookup-by-hash
+       SELECT i.id AS id,
+              i.tenant_id AS tenant_id,
+              i.unit_id AS unit_id,
+              i.user_id AS user_id,
+              i.email AS email,
+              i.role AS role,
+              i.status AS status,
+              i.valid_until AS valid_until
+         FROM moravoz_core.user_invitations i
+        WHERE i.token_hash = $1`,
+      [hashInvitationToken(token)],
+    );
+    const invitation = found.rows[0];
+    if (!invitation) {
+      throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    if (invitation.status === 'revoked' || invitation.status === 'accepted') {
+      throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    if (
+      invitation.status === 'expired' ||
+      new Date(invitation.valid_until).getTime() <= Date.now()
+    ) {
+      if (invitation.status === 'pending') {
+        await executor.query(
+          `-- invite:mark-expired
+           UPDATE moravoz_core.user_invitations
+              SET status = 'expired'
+            WHERE id = $1 AND status = 'pending'`,
+          [invitation.id],
+        );
+      }
+      throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    if (typeof invitation.user_id !== 'string') {
+      throw new UnauthorizedException(GENERIC_INVITATION_FAILURE_MESSAGE);
+    }
+    return invitation;
   }
 
   // -------------------------------------------------------------------------
@@ -791,6 +959,11 @@ export class InvitationService {
     invitedByName: string;
     role: MembershipRole;
     token: string;
+    /**
+     * true quando o email já tem conta ativa: o email usa o texto
+     * de conta existente ("a sua senha continua a mesma").
+     */
+    existingAccount: boolean;
   }): Promise<{ sent: boolean }> {
     return this.emailService.sendInvitation({
       toEmail: input.toEmail,
@@ -800,6 +973,7 @@ export class InvitationService {
       role: input.role,
       invitationUrl: buildInvitationUrl(input.token),
       validDays: INVITATION_VALIDITY_DAYS,
+      existingAccount: input.existingAccount,
     });
   }
 
@@ -920,7 +1094,7 @@ export class InvitationService {
 
     const userResult = await executor.query<UserRow>(
       `-- invite:user-by-email
-       SELECT id, full_name, status
+       SELECT id, full_name, status, password_hash
          FROM moravoz_core.users
         WHERE email = $1`,
       [createInput.email],
@@ -929,6 +1103,14 @@ export class InvitationService {
     if (user && (user.status === 'suspended' || user.status === 'archived')) {
       throw new ConflictException('Não é possível convidar este e-mail.');
     }
+    // Conta existente e ativa (com senha): o convite reutiliza-a —
+    // aceitar o convite NÃO troca a senha (ver `acceptInvite`).
+    // Conta `invited` (ainda sem senha) ou conta nova: o convite
+    // pede senha nova no primeiro acesso.
+    const existingAccount =
+      user !== null &&
+      user.status === 'active' &&
+      user.password_hash !== null;
     if (!user) {
       const inserted = await executor.query<UserRow>(
         `-- invite:insert-user
@@ -1030,6 +1212,7 @@ export class InvitationService {
       }),
       token,
       organizationName: org.name,
+      existingAccount,
     };
   }
 
