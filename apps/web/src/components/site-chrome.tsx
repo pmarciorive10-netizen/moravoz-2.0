@@ -35,7 +35,7 @@ export default function SiteChrome({ children }: { children: ReactNode }) {
       <main>{children}</main>
       <footer className="site-footer">
         <div className="container">
-          MoraVoz 2.0 — Sua casa sempre ao seu alcance.
+          MoraVoz — Sua casa sempre ao seu alcance.
         </div>
       </footer>
     </>

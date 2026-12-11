@@ -15,8 +15,8 @@ export default function SiteFooter() {
     <footer className="site-footer">
       <div className="container">
         {isGuestLink
-          ? 'MoraVoz 2.0 — Link de visitante. Este link foi gerado pelo morador e só vale até à data indicada.'
-          : 'MoraVoz 2.0 — Acesso de visitante. Esta página não abre o portão: a abertura acontece apenas com a autorização do morador.'}
+          ? 'MoraVoz — Link de visitante. Este link foi gerado pelo morador e só vale até à data indicada.'
+          : 'MoraVoz — Acesso de visitante. Esta página não abre o portão: a abertura acontece apenas com a autorização do morador.'}
       </div>
     </footer>
   );

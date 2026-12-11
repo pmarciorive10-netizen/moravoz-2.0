@@ -9,7 +9,7 @@ export default function HomePage() {
         style={{ background: MORAVOZ_BRAND.gradients.primaryCss }}
       >
         <div className="container">
-          <h1>MoraVoz 2.0</h1>
+          <h1>MoraVoz</h1>
           <p className="slogan">{MORAVOZ_BRAND.slogan}</p>
           <p>
             A plataforma para condomínios que liga a portaria ao morador: o
