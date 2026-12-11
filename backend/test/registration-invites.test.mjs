@@ -784,13 +784,15 @@ test('cadastro: residência com admin + 2 moradores cria 3 convites e envia 3 em
     stack.emailService.sent[0].organizationName,
     'Casa Teste',
   );
-  // Auditoria: criação do imóvel + convites.
+  // Auditoria: UMA entrada `organization_created`, com o nº de
+  // convites no detalhe (a ação `invitation_created` não existe no
+  // CHECK de `admin_audit_log.action`).
   assert.deepEqual(
     stack.store.audit.map((a) => a.action),
-    ['organization_created', 'invitation_created'],
+    ['organization_created'],
   );
-  assert.match(stack.store.audit[1].details, /3 convites criados/);
-  assert.match(stack.store.audit[1].details, /Maria Moradora/);
+  assert.match(stack.store.audit[0].details, /3 convites criados/);
+  assert.match(stack.store.audit[0].details, /Maria Moradora/);
   // Na base: 3 utilizadores `invited` + 3 vínculos `invited` + 3 convites.
   assert.equal(stack.store.invitations.length, 3);
   assert.ok(stack.store.invitations.every((i) => i.status === 'pending'));
@@ -1002,10 +1004,13 @@ test('edição: adicionar administrador + mudar o nome ao mesmo tempo', async ()
   assert.equal(updated.name, 'Casa Teste Renovada');
   assert.equal(updated.invitationsCreated.length, 1);
   assert.equal(updated.invitationsCreated[0].role, 'org_admin');
+  // Auditoria: UMA entrada `organization_updated` por edição, com
+  // a mudança de nome e o convite no detalhe.
   assert.deepEqual(
     stack.store.audit.map((a) => a.action),
-    ['organization_created', 'organization_updated', 'invitation_created'],
+    ['organization_created', 'organization_updated'],
   );
+  assert.match(stack.store.audit[1].details, /convite criado/);
 });
 
 // ---------------------------------------------------------------------------

@@ -234,7 +234,12 @@ commit (só convites confirmados recebem email).
   palpite; o formulário tem campo de nome opcional por pessoa.
 - A criação/edição devolve `invitationsCreated` (com
   `invitationUrl` + `emailSent`) e `invitationsSkipped`; a
-  auditoria regista `invitation_created` com os convites criados.
+  auditoria regista os convites no detalhe da entrada
+  `organization_created` / `organization_updated` — não há ação
+  própria, porque o CHECK de `admin_audit_log.action` (migration
+  0014) só aceita as dez ações existentes e uma ação nova exigiria
+  uma migration só para isso. O detalhe é cortado a 900 caracteres
+  (CHECK de `details`: 1000).
 
 **Ressalva — convidar um email que já tem conta.** O convite é
 criado para a conta existente (o utilizador é reutilizado, não se

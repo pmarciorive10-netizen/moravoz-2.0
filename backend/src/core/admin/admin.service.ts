@@ -369,14 +369,6 @@ export class AdminService {
         }
         throw error;
       }
-      await this.insertAudit(executor, session, {
-        category: 'add',
-        action: 'organization_created',
-        entityType: 'organization',
-        entityId: inserted.id,
-        entityName: inserted.name,
-        details: this.describeCreatedOrganization(input),
-      });
       // Casa de temporada: cria a unidade única e o convite FIXO de
       // longa validade (o QR impresso no portão) na mesma transação.
       // Nos outros tipos, não há convite fixo.
@@ -417,16 +409,25 @@ export class AdminService {
         input.adminContact,
         input.residentContacts,
       );
-      if (pending.length > 0) {
-        await this.insertAudit(executor, session, {
-          category: 'add',
-          action: 'invitation_created',
-          entityType: 'organization',
-          entityId: inserted.id,
-          entityName: inserted.name,
-          details: this.describeRegistrationInvitations(pending),
-        });
-      }
+      // Auditoria: uma só entrada `organization_created` por criação,
+      // com o nº de convites no detalhe. A ação `invitation_created`
+      // NÃO existe: o CHECK de `admin_audit_log.action` (migration
+      // 0010) só aceita as seis ações existentes — uma ação nova
+      // exigiria alterar a migration.
+      const details =
+        pending.length > 0
+          ? this.describeCreatedOrganization(input) +
+            '; ' +
+            this.describeRegistrationInvitations(pending)
+          : this.describeCreatedOrganization(input);
+      await this.insertAudit(executor, session, {
+        category: 'add',
+        action: 'organization_created',
+        entityType: 'organization',
+        entityId: inserted.id,
+        entityName: inserted.name,
+        details,
+      });
       const invitedByName =
         pending.length > 0
           ? await this.loadOwnerFullName(executor, session.userId)
@@ -775,6 +776,7 @@ export class AdminService {
         patch.entrancePhotoUrl !== undefined ||
         patch.declaredUnitCount !== undefined ||
         patch.status !== undefined;
+      let changes: string[] = [];
       if (hasOrganizationFields) {
         const merged: Omit<
           CreateOrganizationInput,
@@ -825,17 +827,7 @@ export class AdminService {
             merged.status,
           ],
         );
-        const changes = this.describeOrganizationChanges(current, merged);
-        if (changes.length > 0) {
-          await this.insertAudit(executor, session, {
-            category: 'edit',
-            action: 'organization_updated',
-            entityType: 'organization',
-            entityId: organizationId,
-            entityName: merged.name,
-            details: changes.join('; '),
-          });
-        }
+        changes = this.describeOrganizationChanges(current, merged);
       }
       // Pessoas novas a convidar (passo 2): só emails novos disparam
       // convite — um email já convidado ou já membro é ignorado
@@ -849,14 +841,21 @@ export class AdminService {
         patch.newAdminContact ?? null,
         patch.newResidentContacts ?? [],
       );
+      // Auditoria: uma só entrada `organization_updated` por edição,
+      // com as alterações dos campos e o nº de convites no detalhe
+      // (a ação `invitation_created` NÃO existe no CHECK de
+      // `admin_audit_log.action` — ver o comentário na criação).
       if (pending.length > 0) {
+        changes.push(this.describeRegistrationInvitations(pending));
+      }
+      if (changes.length > 0) {
         await this.insertAudit(executor, session, {
-          category: 'add',
-          action: 'invitation_created',
+          category: 'edit',
+          action: 'organization_updated',
           entityType: 'organization',
           entityId: organizationId,
-          entityName: current.name,
-          details: this.describeRegistrationInvitations(pending),
+          entityName: patch.name ?? current.name,
+          details: changes.join('; '),
         });
       }
       const invitedByName =
@@ -1676,15 +1675,27 @@ export class AdminService {
     return row?.full_name ?? 'MoraVoz';
   }
 
+  /**
+   * Resumo dos convites para o detalhe da auditoria. O CHECK de
+   * `admin_audit_log.details` (migration 0010) aceita no máximo
+   * 1000 caracteres — listam-se no máximo 5 pessoas e corta-se a
+   * 900, para caber junto à descrição do imóvel.
+   */
   private describeRegistrationInvitations(
     pending: readonly PendingRegistrationInvitation[],
   ): string {
-    const parts = pending.map(
+    const shown = pending.slice(0, 5).map(
       (p) =>
         `${p.view.fullName} (${p.view.email}) — ` +
         (p.view.role === 'org_admin' ? 'administrador' : 'morador'),
     );
-    return `${pending.length} ${pending.length === 1 ? 'convite criado' : 'convites criados'}: ${parts.join('; ')}`;
+    const suffix =
+      pending.length > 5 ? ` e mais ${pending.length - 5}` : '';
+    const summary =
+      `${pending.length} ${pending.length === 1 ? 'convite criado' : 'convites criados'}: ` +
+      shown.join('; ') +
+      suffix;
+    return summary.length > 900 ? summary.slice(0, 900) + '…' : summary;
   }
 
   /**
