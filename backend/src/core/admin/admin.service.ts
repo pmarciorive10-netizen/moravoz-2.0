@@ -10,7 +10,16 @@ import type { VerifiedOwnerSession } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
 import { hashInvitationToken } from '../guest/guest-token';
-import type { UnitView } from '../invitations/invitation.types';
+import {
+  InvitationService,
+  buildInvitationUrl,
+} from '../invitations/invitation.service';
+import type {
+  CreateInvitationInput,
+  InvitationCreatedView,
+  InvitationView,
+  UnitView,
+} from '../invitations/invitation.types';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
   ACTIVATION_TYPE_LABELS,
@@ -38,7 +47,10 @@ import {
   type Plan,
   type QrInvitation,
   type QrInvitationStatus,
+  type RegistrationContactInput,
+  type ResidentRegistrationContactInput,
   type SeasonalInvitation,
+  type SkippedRegistrationInvitation,
   type UpdateGateDeviceInput,
   type UpdateOrganizationInput,
 } from './admin.types';
@@ -119,6 +131,16 @@ interface AuditInsert {
   readonly entityId: string | null;
   readonly entityName: string;
   readonly details: string | null;
+}
+
+/**
+ * Convite do cadastro criado mas ainda sem email enviado: o token
+ * em claro só existe aqui, em memória, até o chamador enviar o
+ * email depois do commit (ver `createRegistrationInvitations`).
+ */
+interface PendingRegistrationInvitation {
+  readonly view: InvitationView;
+  readonly token: string;
 }
 
 function toNumber(value: number | string | null | undefined): number | null {
@@ -261,6 +283,7 @@ export class AdminService {
   constructor(
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
+    private readonly invitationService: InvitationService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -299,8 +322,14 @@ export class AdminService {
   async createOrganization(
     rawToken: string,
     body: unknown,
-  ): Promise<OrganizationView & { seasonalInvitation: SeasonalInvitation | null }> {
-    return this.withOwner(rawToken, async (executor, session) => {
+  ): Promise<
+    OrganizationView & {
+      seasonalInvitation: SeasonalInvitation | null;
+      invitationsCreated: readonly InvitationCreatedView[];
+      invitationsSkipped: readonly SkippedRegistrationInvitation[];
+    }
+  > {
+    const created = await this.withOwner(rawToken, async (executor, session) => {
       // O corpo só é validado DEPOIS da sessão do dono (401 primeiro).
       const input = validateCreateOrganizationInput(body);
       const slug = await this.reserveUniqueSlug(executor, input.name);
@@ -376,9 +405,48 @@ export class AdminService {
       if (input.type === 'residence') {
         await this.ensureSingleResidenceUnit(executor, inserted.id);
       }
+      // Convites do cadastro (passo 2): administrador + moradores,
+      // na mesma transação do imóvel — ou o imóvel nasce com os
+      // convites, ou não nasce. Os emails saem DEPOIS do commit
+      // (ver abaixo), para só convites confirmados receberem email.
+      const { pending, skipped } = await this.createRegistrationInvitations(
+        executor,
+        session,
+        inserted.id,
+        input.type,
+        input.adminContact,
+        input.residentContacts,
+      );
+      if (pending.length > 0) {
+        await this.insertAudit(executor, session, {
+          category: 'add',
+          action: 'invitation_created',
+          entityType: 'organization',
+          entityId: inserted.id,
+          entityName: inserted.name,
+          details: this.describeRegistrationInvitations(pending),
+        });
+      }
+      const invitedByName =
+        pending.length > 0
+          ? await this.loadOwnerFullName(executor, session.userId)
+          : 'MoraVoz';
       const view = await this.readOrganizationById(executor, inserted.id);
-      return { ...view, seasonalInvitation };
+      return { view, seasonalInvitation, pending, skipped, invitedByName };
     });
+    // Emails DEPOIS do commit: a transação já confirmou o imóvel e
+    // os convites. `emailSent: false` quando o email não está
+    // configurado — a resposta traz o link para partilha manual.
+    const invitationsCreated = await this.sendRegistrationInvitationEmails(
+      created.pending,
+      created.invitedByName,
+    );
+    return {
+      ...created.view,
+      seasonalInvitation: created.seasonalInvitation,
+      invitationsCreated,
+      invitationsSkipped: created.skipped,
+    };
   }
 
   /**
@@ -682,72 +750,132 @@ export class AdminService {
     rawToken: string,
     organizationId: string,
     body: unknown,
-  ): Promise<OrganizationView> {
-    return this.withOwner(rawToken, async (executor, session) => {
+  ): Promise<
+    OrganizationView & {
+      invitationsCreated: readonly InvitationCreatedView[];
+      invitationsSkipped: readonly SkippedRegistrationInvitation[];
+    }
+  > {
+    const updated = await this.withOwner(rawToken, async (executor, session) => {
       const patch = validateUpdateOrganizationInput(body);
       const current = await this.readOrganizationById(executor, organizationId);
       if (current.status === 'archived') {
         throw new NotFoundException('Imóvel não encontrado.');
       }
-      const merged: CreateOrganizationInput & { status: string } = {
-        name: patch.name ?? current.name,
-        type: current.type,
-        plan: patch.plan ?? current.plan,
-        logoUrl: patch.logoUrl !== undefined ? patch.logoUrl : current.logoUrl,
-        address: patch.address !== undefined ? patch.address : current.address,
-        latitude: patch.latitude !== undefined ? patch.latitude : current.latitude,
-        longitude:
-          patch.longitude !== undefined ? patch.longitude : current.longitude,
-        entrancePhotoUrl:
-          patch.entrancePhotoUrl !== undefined
-            ? patch.entrancePhotoUrl
-            : current.entrancePhotoUrl,
-        declaredUnitCount:
-          patch.declaredUnitCount !== undefined
-            ? patch.declaredUnitCount
-            : current.declaredUnitCount,
-        documentNumber: null,
-        timezone: current.timezone,
-        status: patch.status ?? current.status,
-      };
-      if ((merged.latitude === null) !== (merged.longitude === null)) {
-        throw new BadRequestException(
-          'A latitude e a longitude têm de ser informadas juntas.',
+      // Só se atualiza o imóvel quando o pedido traz campos do
+      // imóvel — uma edição só com pessoas novas (passo 2) não
+      // toca na linha do imóvel.
+      const hasOrganizationFields =
+        patch.name !== undefined ||
+        patch.plan !== undefined ||
+        patch.logoUrl !== undefined ||
+        patch.address !== undefined ||
+        patch.latitude !== undefined ||
+        patch.longitude !== undefined ||
+        patch.entrancePhotoUrl !== undefined ||
+        patch.declaredUnitCount !== undefined ||
+        patch.status !== undefined;
+      if (hasOrganizationFields) {
+        const merged: Omit<
+          CreateOrganizationInput,
+          'adminContact' | 'residentContacts'
+        > & { status: string } = {
+          name: patch.name ?? current.name,
+          type: current.type,
+          plan: patch.plan ?? current.plan,
+          logoUrl: patch.logoUrl !== undefined ? patch.logoUrl : current.logoUrl,
+          address: patch.address !== undefined ? patch.address : current.address,
+          latitude: patch.latitude !== undefined ? patch.latitude : current.latitude,
+          longitude:
+            patch.longitude !== undefined ? patch.longitude : current.longitude,
+          entrancePhotoUrl:
+            patch.entrancePhotoUrl !== undefined
+              ? patch.entrancePhotoUrl
+              : current.entrancePhotoUrl,
+          declaredUnitCount:
+            patch.declaredUnitCount !== undefined
+              ? patch.declaredUnitCount
+              : current.declaredUnitCount,
+          documentNumber: null,
+          timezone: current.timezone,
+          status: patch.status ?? current.status,
+        };
+        if ((merged.latitude === null) !== (merged.longitude === null)) {
+          throw new BadRequestException(
+            'A latitude e a longitude têm de ser informadas juntas.',
+          );
+        }
+        await executor.query(
+          `-- admin:update-organization
+           UPDATE moravoz_core.organizations
+              SET name = $2, plan = $3, logo_url = $4, address = $5,
+                  latitude = $6, longitude = $7, entrance_photo_url = $8,
+                  declared_unit_count = $9, status = $10
+            WHERE id = $1`,
+          [
+            organizationId,
+            merged.name,
+            merged.plan,
+            merged.logoUrl,
+            merged.address,
+            merged.latitude,
+            merged.longitude,
+            merged.entrancePhotoUrl,
+            merged.declaredUnitCount,
+            merged.status,
+          ],
         );
+        const changes = this.describeOrganizationChanges(current, merged);
+        if (changes.length > 0) {
+          await this.insertAudit(executor, session, {
+            category: 'edit',
+            action: 'organization_updated',
+            entityType: 'organization',
+            entityId: organizationId,
+            entityName: merged.name,
+            details: changes.join('; '),
+          });
+        }
       }
-      await executor.query(
-        `-- admin:update-organization
-         UPDATE moravoz_core.organizations
-            SET name = $2, plan = $3, logo_url = $4, address = $5,
-                latitude = $6, longitude = $7, entrance_photo_url = $8,
-                declared_unit_count = $9, status = $10
-          WHERE id = $1`,
-        [
-          organizationId,
-          merged.name,
-          merged.plan,
-          merged.logoUrl,
-          merged.address,
-          merged.latitude,
-          merged.longitude,
-          merged.entrancePhotoUrl,
-          merged.declaredUnitCount,
-          merged.status,
-        ],
+      // Pessoas novas a convidar (passo 2): só emails novos disparam
+      // convite — um email já convidado ou já membro é ignorado
+      // (devolvido em `invitationsSkipped`), sem erro e sem novo
+      // convite. Na mesma transação da edição.
+      const { pending, skipped } = await this.createRegistrationInvitations(
+        executor,
+        session,
+        organizationId,
+        current.type,
+        patch.newAdminContact ?? null,
+        patch.newResidentContacts ?? [],
       );
-      const changes = this.describeOrganizationChanges(current, merged);
-      if (changes.length > 0) {
+      if (pending.length > 0) {
         await this.insertAudit(executor, session, {
-          category: 'edit',
-          action: 'organization_updated',
+          category: 'add',
+          action: 'invitation_created',
           entityType: 'organization',
           entityId: organizationId,
-          entityName: merged.name,
-          details: changes.join('; '),
+          entityName: current.name,
+          details: this.describeRegistrationInvitations(pending),
         });
       }
-      return this.readOrganizationById(executor, organizationId);
+      const invitedByName =
+        pending.length > 0
+          ? await this.loadOwnerFullName(executor, session.userId)
+          : 'MoraVoz';
+      const view = await this.readOrganizationById(executor, organizationId);
+      return { view, pending, skipped, invitedByName };
     });
+    // Emails DEPOIS do commit (ver `createOrganization`).
+    const invitationsCreated = await this.sendRegistrationInvitationEmails(
+      updated.pending,
+      updated.invitedByName,
+    );
+    return {
+      ...updated.view,
+      invitationsCreated,
+      invitationsSkipped: updated.skipped,
+    };
   }
 
   async removeOrganization(
@@ -1335,6 +1463,228 @@ export class AdminService {
       );
     }
     return row.id;
+  }
+
+  /**
+   * Convites do cadastro do imóvel (passo 2), dentro da mesma
+   * transação da criação/edição: administrador → `org_admin`;
+   * moradores → `resident` (na unidade indicada, no condomínio;
+   * na unidade única, na residência); gestores da casa de
+   * temporada → `org_admin` (sem vínculo de morador — gerem a casa
+   * e as senhas dos hóspedes e NÃO recebem chamadas).
+   *
+   * Um email já convidado (pendente) ou já membro ativo com esse
+   * papel/unidade é ignorado — devolvido em `skipped`, sem erro e
+   * sem novo convite. É o que permite reenviar o formulário de
+   * edição sem re-convidar quem já foi convidado.
+   *
+   * Os emails saem DEPOIS do commit, pelo chamador, com
+   * `sendRegistrationInvitationEmails` — um convite revertido
+   * (rollback) nunca recebe email.
+   */
+  private async createRegistrationInvitations(
+    executor: QueryExecutor,
+    session: VerifiedOwnerSession,
+    organizationId: string,
+    type: OrganizationType,
+    adminContact: RegistrationContactInput | null,
+    residentContacts: readonly ResidentRegistrationContactInput[],
+  ): Promise<{
+    pending: PendingRegistrationInvitation[];
+    skipped: SkippedRegistrationInvitation[];
+  }> {
+    const specs: {
+      contact: RegistrationContactInput;
+      role: 'org_admin' | 'resident';
+      unitCode: string | null;
+    }[] = [];
+    if (adminContact !== null) {
+      specs.push({ contact: adminContact, role: 'org_admin', unitCode: null });
+    }
+    for (const contact of residentContacts) {
+      if (type === 'seasonal_house') {
+        specs.push({ contact, role: 'org_admin', unitCode: null });
+      } else {
+        specs.push({
+          contact,
+          role: 'resident',
+          unitCode: type === 'condominium' ? contact.unitCode : null,
+        });
+      }
+    }
+    const pending: PendingRegistrationInvitation[] = [];
+    const skipped: SkippedRegistrationInvitation[] = [];
+    let singleUnitId: string | null = null;
+    if (type === 'residence' && specs.some((s) => s.role === 'resident')) {
+      singleUnitId = await this.ensureSingleResidenceUnit(
+        executor,
+        organizationId,
+      );
+    }
+    for (const spec of specs) {
+      let unitId: string | null = null;
+      if (spec.role === 'resident') {
+        if (type === 'condominium') {
+          if (spec.unitCode === null) {
+            throw new BadRequestException(
+              'Cada morador do condomínio precisa da unidade.',
+            );
+          }
+          unitId = await this.findOrCreateUnitByCode(
+            executor,
+            organizationId,
+            spec.unitCode,
+          );
+        } else {
+          unitId = singleUnitId;
+        }
+      }
+      const existing =
+        await this.invitationService.checkExistingAccess(executor, organizationId, {
+          email: spec.contact.email,
+          role: spec.role,
+          unitId,
+        });
+      if (existing !== null) {
+        skipped.push({ email: spec.contact.email, reason: existing });
+        continue;
+      }
+      pending.push(
+        await this.createRegistrationInvitation(executor, session, organizationId, {
+          email: spec.contact.email,
+          fullName: spec.contact.fullName,
+          role: spec.role,
+          unitId,
+        }),
+      );
+    }
+    return { pending, skipped };
+  }
+
+  private async createRegistrationInvitation(
+    executor: QueryExecutor,
+    session: VerifiedOwnerSession,
+    organizationId: string,
+    input: CreateInvitationInput,
+  ): Promise<PendingRegistrationInvitation> {
+    const created =
+      await this.invitationService.createInvitationInTransaction(executor, {
+        tenantId: organizationId,
+        input,
+        invitedBy: session.userId,
+      });
+    return { view: created.view, token: created.token };
+  }
+
+  /**
+   * Envia os emails dos convites do cadastro, depois do commit.
+   * Nunca lança por falha de envio: `emailSent: false` quando o
+   * email não está configurado (a resposta traz o link para
+   * partilha manual, igual ao convite avulso).
+   */
+  private async sendRegistrationInvitationEmails(
+    pending: readonly PendingRegistrationInvitation[],
+    invitedByName: string,
+  ): Promise<readonly InvitationCreatedView[]> {
+    const created: InvitationCreatedView[] = [];
+    for (const item of pending) {
+      const emailResult = await this.invitationService.sendInvitationEmail({
+        toEmail: item.view.email,
+        toFullName: item.view.fullName,
+        organizationName: item.view.organizationName,
+        invitedByName,
+        role: item.view.role,
+        token: item.token,
+      });
+      created.push({
+        ...item.view,
+        invitationUrl: buildInvitationUrl(item.token),
+        emailSent: emailResult.sent,
+      });
+    }
+    return created;
+  }
+
+  /**
+   * Unidade do condomínio pelo código: reutiliza a unidade ativa
+   * com esse código (a mais antiga, quando há mais de uma) ou
+   * cria-a (tipo `apartment`, sem bloco) na mesma transação.
+   * Coerente com a filosofia de auto-criação já existente (a
+   * unidade única da residência/casa de temporada nasce sozinha):
+   * o dono indica o código no cadastro e não precisa de registar
+   * a unidade à mão primeiro.
+   */
+  private async findOrCreateUnitByCode(
+    executor: QueryExecutor,
+    organizationId: string,
+    code: string,
+  ): Promise<string> {
+    const existing = await executor.query<{ id: string }>(
+      `-- admin:unit-by-code
+       SELECT id
+         FROM moravoz_core.units
+        WHERE tenant_id = $1 AND code = $2 AND status = 'active'
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1`,
+      [organizationId, code],
+    );
+    const found = existing.rows[0];
+    if (found) return found.id;
+    try {
+      const created = await executor.query<{ id: string }>(
+        `-- admin:insert-unit-by-code
+         INSERT INTO moravoz_core.units (tenant_id, code, unit_type, status)
+         VALUES ($1, $2, 'apartment', 'active')
+         RETURNING id`,
+        [organizationId, code],
+      );
+      const row = created.rows[0];
+      if (!row) {
+        throw new ConflictException('Não foi possível criar a unidade.');
+      }
+      return row.id;
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        // Corrida com outra criação da mesma unidade: reler.
+        const retry = await executor.query<{ id: string }>(
+          `-- admin:unit-by-code
+           SELECT id
+             FROM moravoz_core.units
+            WHERE tenant_id = $1 AND code = $2 AND status = 'active'
+            ORDER BY created_at ASC, id ASC
+            LIMIT 1`,
+          [organizationId, code],
+        );
+        const row = retry.rows[0];
+        if (row) return row.id;
+      }
+      throw error;
+    }
+  }
+
+  /** Nome do dono para o email de convite ("Convidado por …"). */
+  private async loadOwnerFullName(
+    executor: QueryExecutor,
+    ownerUserId: string,
+  ): Promise<string> {
+    const result = await executor.query<{ full_name: string | null }>(
+      `-- admin:owner-full-name
+       SELECT full_name FROM moravoz_core.users WHERE id = $1`,
+      [ownerUserId],
+    );
+    const row = result.rows[0];
+    return row?.full_name ?? 'MoraVoz';
+  }
+
+  private describeRegistrationInvitations(
+    pending: readonly PendingRegistrationInvitation[],
+  ): string {
+    const parts = pending.map(
+      (p) =>
+        `${p.view.fullName} (${p.view.email}) — ` +
+        (p.view.role === 'org_admin' ? 'administrador' : 'morador'),
+    );
+    return `${pending.length} ${pending.length === 1 ? 'convite criado' : 'convites criados'}: ${parts.join('; ')}`;
   }
 
   /**

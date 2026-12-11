@@ -187,12 +187,29 @@ Não toca nas migrations 0001–0009.
   HTTP 11/11 (todas as páginas do painel + `/painel`, `/login`, `/`
   respondem 200 com a concha do dono).
 
+## Cadastro com administrador + moradores (passo 2, 2026-12-11)
+
+- O formulário de cadastro (`/painel/proprietario/novo`) e o de
+  edição (detalhe do imóvel) têm os campos **Administrador** (um
+  email) e **Moradores**/**Gestores** (lista de emails). Ambos
+  opcionais: em branco, o dono gere o imóvel.
+- Na criação, o servidor cria os convites na mesma transação do
+  imóvel (`POST /admin/organizations` devolve `invitationsCreated`
+  + `invitationsSkipped`); na edição, só emails novos disparam
+  convite (`PATCH /admin/organizations/:id`, idem). Os emails saem
+  depois do commit. Ver `invites-and-recovery.md` § "Convites do
+  cadastro do imóvel" (papéis por tipo, unidade automática no
+  condomínio, ressalva da senha de conta existente).
+- O painel de gestão por imóvel completo (moradores, módulos, QR e
+  códigos num só lugar) continua a ser o passo 3 — fora de âmbito
+  aqui; a edição só adiciona pessoas novas e mostra as já
+  convidadas na secção de convites existente.
+
 ## Por fazer (fora desta tarefa)
 
 - Gestão de moradores por imóvel (páginas e endpoints) — as unidades já têm cadastro e listagem.
 - Upload de ficheiros para logótipo/foto da entrada (hoje são URLs).
 - Impressão do QR no painel (o token e o URL já existem; falta a página de impressão/QR como imagem).
-- Registo de síndico/moradores no cadastro do imóvel.
 - Módulos Sonoff com Tasmota/MQTT: o tipo de acionamento já cobre o
   comportamento; o `device_type` ainda só prevê ESP32/ponte/controlador
   — registar um Sonoff hoje seria como `access_controller`.

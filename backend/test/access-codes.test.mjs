@@ -18,6 +18,8 @@ import { JwtAuthGuard } from '../dist/core/auth/auth.guard.js';
 import { InvalidAuthTokenError } from '../dist/core/auth/auth.errors.js';
 import { AdminService } from '../dist/core/admin/admin.service.js';
 import { AdminController } from '../dist/core/admin/admin.controller.js';
+import { InvitationService } from '../dist/core/invitations/invitation.service.js';
+import { PublicAuthRateLimiter } from '../dist/core/invitations/invitation-rate-limiter.js';
 import { GuestService } from '../dist/core/guest/guest.service.js';
 import { hashInvitationToken } from '../dist/core/guest/guest-token.js';
 import { GateService } from '../dist/core/gate/gate.service.js';
@@ -872,7 +874,31 @@ async function makeStack(users, store, rateLimiter) {
     limiter,
   );
   const accessCodeController = new AccessCodeController(accessCodeService);
-  const adminService = new AdminService(dbAccess, authSessionService);
+  // O `AdminService` cria os convites do cadastro (passo 2) pelo
+  // `InvitationService` — com um email falso que regista os envios.
+  const emailService = {
+    sent: [],
+    async sendInvitation(input) {
+      emailService.sent.push({ kind: 'invitation', ...input });
+      return { sent: true };
+    },
+    async sendPasswordReset(input) {
+      emailService.sent.push({ kind: 'password-reset', ...input });
+      return { sent: true };
+    },
+  };
+  const invitationService = new InvitationService(
+    dbAccess,
+    authSessionService,
+    tokenService,
+    emailService,
+    new PublicAuthRateLimiter(),
+  );
+  const adminService = new AdminService(
+    dbAccess,
+    authSessionService,
+    invitationService,
+  );
   const adminController = new AdminController(adminService);
   const guard = new JwtAuthGuard(tokenService);
   return {

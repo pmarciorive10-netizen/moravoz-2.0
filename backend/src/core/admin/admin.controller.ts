@@ -28,6 +28,7 @@ import type {
   QrInvitation,
   QrInvitationStatus,
   SeasonalInvitation,
+  SkippedRegistrationInvitation,
 } from './admin.types';
 
 /**
@@ -108,7 +109,13 @@ export class AdminController {
   async createOrganization(
     @Req() request: AuthenticatedRequest,
     @Body() body: unknown,
-  ): Promise<OrganizationView & { seasonalInvitation: SeasonalInvitation | null }> {
+  ): Promise<
+    OrganizationView & {
+      seasonalInvitation: SeasonalInvitation | null;
+      invitationsCreated: readonly InvitationCreatedView[];
+      invitationsSkipped: readonly SkippedRegistrationInvitation[];
+    }
+  > {
     return this.adminService.createOrganization(requireToken(request), body);
   }
 
@@ -235,7 +242,12 @@ export class AdminController {
     @Req() request: AuthenticatedRequest,
     @Param('id') id: string,
     @Body() body: unknown,
-  ): Promise<OrganizationView> {
+  ): Promise<
+    OrganizationView & {
+      invitationsCreated: readonly InvitationCreatedView[];
+      invitationsSkipped: readonly SkippedRegistrationInvitation[];
+    }
+  > {
     return this.adminService.updateOrganization(
       requireToken(request),
       id,

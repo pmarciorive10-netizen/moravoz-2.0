@@ -15,6 +15,8 @@ import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
 import { InvalidAuthTokenError } from '../dist/core/auth/auth.errors.js';
 import { AdminService } from '../dist/core/admin/admin.service.js';
 import { AdminController } from '../dist/core/admin/admin.controller.js';
+import { InvitationService } from '../dist/core/invitations/invitation.service.js';
+import { PublicAuthRateLimiter } from '../dist/core/invitations/invitation-rate-limiter.js';
 import {
   GuestService,
   GENERIC_INVITATION_FAILURE_MESSAGE,
@@ -525,7 +527,31 @@ async function makeStack(users, store) {
     authContext,
     tenantContext,
   );
-  const adminService = new AdminService(dbAccess, authSessionService);
+  // O `AdminService` cria os convites do cadastro (passo 2) pelo
+  // `InvitationService` — com um email falso que regista os envios.
+  const emailService = {
+    sent: [],
+    async sendInvitation(input) {
+      emailService.sent.push({ kind: 'invitation', ...input });
+      return { sent: true };
+    },
+    async sendPasswordReset(input) {
+      emailService.sent.push({ kind: 'password-reset', ...input });
+      return { sent: true };
+    },
+  };
+  const invitationService = new InvitationService(
+    dbAccess,
+    authSessionService,
+    tokenService,
+    emailService,
+    new PublicAuthRateLimiter(),
+  );
+  const adminService = new AdminService(
+    dbAccess,
+    authSessionService,
+    invitationService,
+  );
   const adminController = new AdminController(adminService);
   // listPendingVisits corre por withNeonValidatedSession: o executor
   // falso abaixo responde à consulta marcada e o tenant vem da

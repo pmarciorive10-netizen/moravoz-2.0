@@ -295,6 +295,20 @@ export interface CreateOrganizationInput {
   readonly declaredUnitCount: number | null;
   readonly documentNumber: string | null;
   readonly timezone: string;
+  /**
+   * Administrador do imóvel (passo 2): um email; essa pessoa gere
+   * só este imóvel (convite `org_admin`). `null` = o dono gere o
+   * imóvel e ninguém é convidado na criação.
+   */
+  readonly adminContact: RegistrationContactInput | null;
+  /**
+   * Moradores a convidar na criação (passo 2). Residência: lista
+   * plana de emails. Condomínio: cada morador indica a unidade
+   * (`unitCode`). Casa de temporada: os emails são gestores da
+   * casa — o serviço convida-os como `org_admin`, não como
+   * moradores (ver `AdminService`).
+   */
+  readonly residentContacts: readonly ResidentRegistrationContactInput[];
 }
 
 export interface UpdateOrganizationInput {
@@ -307,6 +321,48 @@ export interface UpdateOrganizationInput {
   readonly entrancePhotoUrl?: string | null;
   readonly declaredUnitCount?: number | null;
   readonly status?: 'active' | 'suspended';
+  /**
+   * Administrador novo a convidar na edição (passo 2): só emails
+   * novos disparam convite; um email já convidado ou já membro é
+   * ignorado (o serviço devolve-o em `invitationsSkipped`).
+   */
+  readonly newAdminContact?: RegistrationContactInput | null;
+  /** Moradores novos a convidar na edição (idem). */
+  readonly newResidentContacts?: readonly ResidentRegistrationContactInput[];
+}
+
+/**
+ * Pessoa a convidar no cadastro do imóvel (passo 2): email +
+ * nome. O nome é opcional no formulário — quando falta, deriva-se
+ * da parte local do email (ver `deriveFullNameFromEmail`).
+ */
+export interface RegistrationContactInput {
+  readonly email: string;
+  readonly fullName: string;
+}
+
+export interface ResidentRegistrationContactInput
+  extends RegistrationContactInput {
+  /**
+   * Código da unidade do morador (condomínio — obrigatório aí; o
+   * servidor cria a unidade em falta). Nas outras, é ignorado: a
+   * unidade é a única do imóvel.
+   */
+  readonly unitCode: string | null;
+}
+
+/** Máximo de pessoas convidadas num só cadastro/edição de imóvel. */
+export const MAX_REGISTRATION_CONTACTS = 200;
+
+/**
+ * Email ignorado na edição do imóvel (passo 2): já tinha convite
+ * pendente (`pending_invite`) ou já era membro ativo
+ * (`active_member`) com esse papel/unidade — não se cria novo
+ * convite nem se devolve erro.
+ */
+export interface SkippedRegistrationInvitation {
+  readonly email: string;
+  readonly reason: 'pending_invite' | 'active_member';
 }
 
 export interface CreateGateDeviceInput {
@@ -489,6 +545,114 @@ export function slugifyOrganizationName(name: string): string {
   return slug;
 }
 
+/**
+ * Nome a mostrar no convite quando o formulário só dá o email:
+ * deriva-se da parte local (`maria.silva@…` → `Maria Silva`).
+ * É só um palpite legível — o formulário web tem campo de nome
+ * opcional por pessoa para o dono corrigir. O nome derivado pode
+ * estar errado; não há hoje edição de nome do convidado (o passo
+ * 3, painel por imóvel, prevê a gestão de pessoas).
+ */
+export function deriveFullNameFromEmail(email: string): string {
+  const local = email.split('@')[0] ?? '';
+  const parts = local
+    .split(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9]+/)
+    .filter((p) => p.length > 0)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase());
+  const derived = parts.join(' ').trim();
+  if (derived.length >= 2) return derived.slice(0, 160);
+  return email.slice(0, 160);
+}
+
+/** Validação de email (a mesma regra dos convites: 5–254, com `@` e domínio). */
+const REGISTRATION_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function parseRegistrationContact(
+  value: unknown,
+  field: string,
+): RegistrationContactInput | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (!isRecord(value)) {
+    throw badRequest(`O campo "${field}" tem de ser um objeto com "email".`);
+  }
+  if (typeof value.email !== 'string') {
+    throw badRequest(`O campo "${field}" precisa de um email.`);
+  }
+  const email = value.email.trim().toLowerCase();
+  if (
+    email.length < 5 ||
+    email.length > 254 ||
+    !REGISTRATION_EMAIL_PATTERN.test(email)
+  ) {
+    throw badRequest(`O email de "${field}" não é válido.`);
+  }
+  let fullName: string | null = null;
+  if (value.fullName !== undefined && value.fullName !== null) {
+    if (typeof value.fullName !== 'string') {
+      throw badRequest(`O campo "nome" de "${field}" tem de ser texto.`);
+    }
+    fullName = value.fullName.trim();
+    if (fullName.length === 0) fullName = null;
+    if (fullName !== null && fullName.length < 2) {
+      throw badRequest(`O nome de "${field}" é demasiado curto.`);
+    }
+    if (fullName !== null && fullName.length > 160) {
+      throw badRequest(`O nome de "${field}" é demasiado longo (máx. 160).`);
+    }
+  }
+  return { email, fullName: fullName ?? deriveFullNameFromEmail(email) };
+}
+
+function parseRegistrationContacts(
+  value: unknown,
+  field: string,
+  requireUnitCode: boolean,
+): ResidentRegistrationContactInput[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw badRequest(`O campo "${field}" tem de ser uma lista de emails.`);
+  }
+  if (value.length > MAX_REGISTRATION_CONTACTS) {
+    throw badRequest(
+      `O campo "${field}" aceita no máximo ${MAX_REGISTRATION_CONTACTS} pessoas.`,
+    );
+  }
+  const seen = new Set<string>();
+  const contacts: ResidentRegistrationContactInput[] = [];
+  for (const item of value) {
+    const contact = parseRegistrationContact(item, field);
+    if (contact === null) continue;
+    if (seen.has(contact.email)) {
+      throw badRequest(`O email "${contact.email}" está repetido em "${field}".`);
+    }
+    seen.add(contact.email);
+    let unitCode: string | null = null;
+    if (
+      isRecord(item) &&
+      item.unitCode !== undefined &&
+      item.unitCode !== null
+    ) {
+      if (typeof item.unitCode !== 'string' || item.unitCode.trim().length === 0) {
+        throw badRequest(`O campo "unidade" de "${field}" tem de ser texto.`);
+      }
+      unitCode = item.unitCode.trim();
+      if (unitCode.length > 64) {
+        throw badRequest(
+          `O código da unidade em "${field}" é demasiado longo (máx. 64).`,
+        );
+      }
+    }
+    if (requireUnitCode && unitCode === null) {
+      throw badRequest(
+        `Cada morador de "${field}" precisa da unidade (condomínio).`,
+      );
+    }
+    contacts.push({ ...contact, unitCode });
+  }
+  return contacts;
+}
+
 export function validateCreateOrganizationInput(
   body: unknown,
 ): CreateOrganizationInput {
@@ -521,6 +685,24 @@ export function validateCreateOrganizationInput(
     throw badRequest('O campo "documento" tem de ter 8 a 32 caracteres (letras, números, "." ou "-").');
   }
   const timezone = optionalTrimmedString(body.timezone, 'fuso horário', 64) ?? 'America/Sao_Paulo';
+  // Pessoas a convidar na criação (passo 2): administrador + moradores.
+  // No condomínio cada morador indica a unidade; nas outras a unidade
+  // é a única do imóvel e o campo é ignorado. O administrador não
+  // pode ser também um morador do mesmo cadastro.
+  const adminContact = parseRegistrationContact(body.adminContact, 'administrador');
+  const residentContacts = parseRegistrationContacts(
+    body.residentContacts,
+    'moradores',
+    body.type === 'condominium',
+  );
+  if (
+    adminContact !== null &&
+    residentContacts.some((c) => c.email === adminContact.email)
+  ) {
+    throw badRequest(
+      'O email do administrador não pode ser também um morador.',
+    );
+  }
   return {
     name,
     type: body.type,
@@ -533,6 +715,8 @@ export function validateCreateOrganizationInput(
     declaredUnitCount: optionalInteger(body.declaredUnitCount, 'nº de unidades', 1, 100000),
     documentNumber,
     timezone,
+    adminContact,
+    residentContacts,
   };
 }
 
@@ -575,6 +759,23 @@ export function validateUpdateOrganizationInput(
       throw badRequest('O campo "estado" tem de ser "active" ou "suspended".');
     }
     patch.status = body.status;
+  }
+  // Pessoas novas a convidar na edição (passo 2). A unidade é
+  // obrigatória no condomínio, mas o tipo do imóvel só é conhecido
+  // no serviço (a edição carrega o imóvel) — o validador aceita o
+  // campo quando vem e o serviço exige-o para condomínios.
+  if (body.newAdminContact !== undefined) {
+    patch.newAdminContact = parseRegistrationContact(
+      body.newAdminContact,
+      'administrador',
+    );
+  }
+  if (body.newResidentContacts !== undefined) {
+    patch.newResidentContacts = parseRegistrationContacts(
+      body.newResidentContacts,
+      'moradores',
+      false,
+    );
   }
   if (Object.keys(patch).length === 0) {
     throw badRequest('Nada para atualizar: indique pelo menos um campo.');

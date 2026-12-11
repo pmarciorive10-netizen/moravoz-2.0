@@ -53,6 +53,11 @@ export function hashInvitationToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
+/** URL de primeiro acesso de um convite (o token em claro só existe aqui). */
+export function buildInvitationUrl(token: string): string {
+  return `${webAppBaseUrl()}/primeiro-acesso?token=${token}`;
+}
+
 interface OrganizationRow {
   readonly id: string;
   readonly name: string;
@@ -224,25 +229,24 @@ export class InvitationService {
           );
         }
         const tenantId = requireOrganizationId(organizationId);
-        const created = await this.createInvitationTx(executor, {
+        const created = await this.createInvitationInTransaction(executor, {
           tenantId,
           input,
           invitedBy: session.userId,
         });
         const inviterName =
           (await this.loadUserFullName(executor, session.userId)) ?? 'MoraVoz';
-        const emailResult = await this.emailService.sendInvitation({
+        const emailResult = await this.sendInvitationEmail({
           toEmail: input.email,
           toFullName: input.fullName,
           organizationName: created.organizationName,
           invitedByName: inviterName,
           role: input.role,
-          invitationUrl: `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`,
-          validDays: INVITATION_VALIDITY_DAYS,
+          token: created.token,
         });
         return {
           ...created.view,
-          invitationUrl: `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`,
+          invitationUrl: buildInvitationUrl(created.token),
           emailSent: emailResult.sent,
         };
       },
@@ -319,22 +323,24 @@ export class InvitationService {
           session.tenantId,
           session.userId,
         );
-        const created = await this.createInvitationTx(executor, {
+        const created = await this.createInvitationInTransaction(executor, {
           tenantId: session.tenantId,
           input,
           invitedBy: session.userId,
         });
-        const invitationUrl = `${webAppBaseUrl()}/primeiro-acesso?token=${created.token}`;
-        const emailResult = await this.emailService.sendInvitation({
+        const emailResult = await this.sendInvitationEmail({
           toEmail: input.email,
           toFullName: input.fullName,
           organizationName: created.organizationName,
           invitedByName: inviter.full_name ?? 'MoraVoz',
           role: input.role,
-          invitationUrl,
-          validDays: INVITATION_VALIDITY_DAYS,
+          token: created.token,
         });
-        return { ...created.view, invitationUrl, emailSent: emailResult.sent };
+        return {
+          ...created.view,
+          invitationUrl: buildInvitationUrl(created.token),
+          emailSent: emailResult.sent,
+        };
       },
     );
   }
@@ -771,11 +777,87 @@ export class InvitationService {
   }
 
   /**
+   * Envia o email de convite de um convite já criado (o token em
+   * claro vem do retorno de `createInvitationInTransaction` — nunca
+   * da base). O envio nunca lança: falha de envio devolve
+   * `{sent: false}` e o chamador mostra o link para partilha
+   * manual. Público para o `AdminService` enviar os convites do
+   * cadastro de imóvel (passo 2) depois do commit da transação.
+   */
+  async sendInvitationEmail(input: {
+    toEmail: string;
+    toFullName: string;
+    organizationName: string;
+    invitedByName: string;
+    role: MembershipRole;
+    token: string;
+  }): Promise<{ sent: boolean }> {
+    return this.emailService.sendInvitation({
+      toEmail: input.toEmail,
+      toFullName: input.toFullName,
+      organizationName: input.organizationName,
+      invitedByName: input.invitedByName,
+      role: input.role,
+      invitationUrl: buildInvitationUrl(input.token),
+      validDays: INVITATION_VALIDITY_DAYS,
+    });
+  }
+
+  /**
+   * Verifica se já existe acesso para `{email, role, unitId}` no
+   * condomínio — convite pendente válido ou vínculo ativo. Usado
+   * pela edição de imóvel (passo 2) para não re-convidar quem já
+   * foi convidado ou já é membro: esses emails são ignorados, sem
+   * erro e sem novo convite.
+   *
+   * - Convite pendente: só por `{email, role}` no condomínio
+   *   (sem unidade), igual ao `createInvitationInTransaction` —
+   *   um convite pendente de morador bloqueia outro convite de
+   *   morador do mesmo email, seja qual for a unidade.
+   * - Vínculo ativo: por `{email, role, unitId}` — o mesmo email
+   *   pode ser morador de duas unidades diferentes.
+   */
+  async checkExistingAccess(
+    executor: QueryExecutor,
+    tenantId: string,
+    input: { email: string; role: MembershipRole; unitId: string | null },
+  ): Promise<'pending_invite' | 'active_member' | null> {
+    const pending = await executor.query<{ id: string }>(
+      `SELECT id FROM moravoz_core.user_invitations
+        WHERE tenant_id = $1 AND email = $2 AND role = $3
+          AND status = 'pending' AND valid_until > now()
+        -- admin:invite-check-pending
+        LIMIT 1`,
+      [tenantId, input.email, input.role],
+    );
+    if (pending.rows.length > 0) return 'pending_invite';
+    const member = await executor.query<{ id: string }>(
+      `SELECT id FROM moravoz_core.organization_memberships
+        WHERE tenant_id = $1 AND role = $2
+          AND unit_id IS NOT DISTINCT FROM $3
+          AND status = 'active'
+          AND user_id IN (
+            SELECT id FROM moravoz_core.users WHERE email = $4
+          )
+        -- admin:invite-check-member
+        LIMIT 1`,
+      [tenantId, input.role, input.unitId, input.email],
+    );
+    return member.rows.length > 0 ? 'active_member' : null;
+  }
+
+  /**
    * Cria utilizador (se novo) + vínculo (`invited`) + convite, numa
    * só transação do chamador. O token em claro só é devolvido no
    * retorno (uma vez); na base fica só o hash.
+   *
+   * Público para o `AdminService` criar os convites do cadastro
+   * de imóvel (passo 2) dentro da mesma transação da criação/
+   * edição do imóvel — ou o imóvel nasce com os convites, ou não
+   * nasce. O email é enviado depois, pelo chamador, com
+   * `sendInvitationEmail` (só convites confirmados recebem email).
    */
-  private async createInvitationTx(
+  public async createInvitationInTransaction(
     executor: QueryExecutor,
     input: {
       tenantId: string;

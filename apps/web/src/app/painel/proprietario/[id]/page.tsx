@@ -374,6 +374,17 @@ export default function ImovelDetailPage() {
   const [editPhotoUrl, setEditPhotoUrl] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Pessoas novas a convidar na edição (passo 2): só emails novos
+  // disparam convite — um email já convidado ou já membro é ignorado
+  // (o servidor devolve-o em `invitationsSkipped`). No condomínio,
+  // cada morador novo indica a unidade (seletor das unidades do
+  // imóvel); na residência / casa de temporada, a unidade é a única.
+  const [editAdminEmail, setEditAdminEmail] = useState('');
+  const [editAdminName, setEditAdminName] = useState('');
+  const [editResidents, setEditResidents] = useState<
+    { email: string; name: string; unitId: string }[]
+  >([]);
+
   // Formulário de novo módulo.
   const [devName, setDevName] = useState('');
   const [devHardwareUid, setDevHardwareUid] = useState('');
@@ -423,9 +434,9 @@ export default function ImovelDetailPage() {
   const [generatingQr, setGeneratingQr] = useState(false);
   const [qrStatus, setQrStatus] = useState<QrInvitationStatus | null>(null);
 
-  // Convites de moradores/síndicos (item 2). O link do convite só
-  // existe em claro na criação — fica em memória nesta sessão e
-  // mostra-se uma vez quando o email não foi enviado.
+  // Convites de moradores/síndicos (item 2). Os links dos convites só
+  // existem em claro na criação — ficam em memória nesta sessão e
+  // mostram-se uma vez quando o email não foi enviado.
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
   const [invitationsError, setInvitationsError] = useState<string | null>(null);
   const [units, setUnits] = useState<readonly UnitView[]>([]);
@@ -436,7 +447,11 @@ export default function ImovelDetailPage() {
   const [invUnitId, setInvUnitId] = useState('');
   const [savingInvitation, setSavingInvitation] = useState(false);
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
-  const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
+  // Links de convite sem email enviado, para partilha manual — um ou
+  // vários (a edição pode criar vários convites de uma vez).
+  const [revealedInvitations, setRevealedInvitations] = useState<
+    readonly CreatedInvitation[]
+  >([]);
 
   // Residência e casa de temporada são de unidade única por desenho
   // (a unidade cria-se sozinha no servidor): o detalhe não mostra
@@ -529,6 +544,14 @@ export default function ImovelDetailPage() {
     event.preventDefault();
     const token = readToken();
     if (!token || !org) return;
+    // No condomínio cada morador novo precisa da unidade.
+    if (
+      org.type === 'condominium' &&
+      editResidents.some((r) => r.email.trim() !== '' && r.unitId === '')
+    ) {
+      setError('Indique a unidade de cada morador novo.');
+      return;
+    }
     setError(null);
     setNotice(null);
     setSavingEdit(true);
@@ -544,9 +567,68 @@ export default function ImovelDetailPage() {
         plan: editPlan,
         logoUrl: editLogoUrl.trim() || null,
         entrancePhotoUrl: editPhotoUrl.trim() || null,
+        // Pessoas novas a convidar (passo 2): só emails novos disparam
+        // convite — o servidor ignora os já convidados/membros.
+        newAdminContact: editAdminEmail.trim()
+          ? {
+              email: editAdminEmail.trim(),
+              fullName: editAdminName.trim() || undefined,
+            }
+          : null,
+        newResidentContacts: editResidents
+          .filter((r) => r.email.trim() !== '')
+          .map((r) => ({
+            email: r.email.trim(),
+            fullName: r.name.trim() || undefined,
+            // No condomínio, o código da unidade escolhida; na
+            // residência / casa de temporada, a unidade é a única e o
+            // servidor ignora o campo.
+            unitCode: isSingleUnit
+              ? undefined
+              : units.find((u) => u.id === r.unitId)?.code,
+          })),
       });
       setOrg(updated);
-      setNotice('Dados do imóvel atualizados.');
+      const created = updated.invitationsCreated;
+      const skipped = updated.invitationsSkipped;
+      if (created.length > 0) {
+        setInvitations((current) => [...created, ...current]);
+        setEditAdminEmail('');
+        setEditAdminName('');
+        setEditResidents([]);
+        // As unidades podem ter sido criadas automaticamente (morador
+        // novo de condomínio sem unidade registada) — recarregar.
+        try {
+          setUnits(await listOrganizationUnits(token, org.id));
+        } catch {
+          // O detalhe continua a funcionar sem a lista atualizada.
+        }
+        const manual = created.filter((i) => !i.emailSent);
+        if (manual.length > 0) {
+          setRevealedInvitations(manual);
+        }
+        const parts: string[] = [];
+        if (created.length > 0) {
+          parts.push(
+            `${created.length} ${created.length === 1 ? 'convite criado' : 'convites criados'}`,
+          );
+        }
+        if (skipped.length > 0) {
+          parts.push(
+            `${skipped.length} ${skipped.length === 1 ? 'email ignorado' : 'emails ignorados'} (já convidado ou já membro)`,
+          );
+        }
+        if (manual.length > 0) {
+          parts.push('partilhe os links abaixo — o email não foi enviado');
+        }
+        setNotice(`Dados do imóvel atualizados. ${parts.join('; ')}.`);
+      } else if (skipped.length > 0) {
+        setNotice(
+          'Dados do imóvel atualizados. Os emails indicados já tinham convite ou já eram membros — nenhum convite novo.',
+        );
+      } else {
+        setNotice('Dados do imóvel atualizados.');
+      }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível atualizar o imóvel.'));
     } finally {
@@ -845,7 +927,7 @@ export default function ImovelDetailPage() {
     if (!token || !org) return;
     setError(null);
     setNotice(null);
-    setRevealedInvitation(null);
+    setRevealedInvitations([]);
     setSavingInvitation(true);
     try {
       const created = await createAdminInvitation(token, org.id, {
@@ -868,7 +950,7 @@ export default function ImovelDetailPage() {
       } else {
         // Sem serviço de email configurado, o link é a única via: mostra-se
         // uma vez, nesta sessão, para partilhar manualmente.
-        setRevealedInvitation(created);
+        setRevealedInvitations([created]);
         setNotice('Convite criado. O email não foi enviado — partilhe o link abaixo.');
       }
     } catch (err: unknown) {
@@ -1207,6 +1289,170 @@ export default function ImovelDetailPage() {
             disabled={savingEdit}
           />
         </div>
+
+        <div style={{ marginTop: 24 }}>
+          <h3 style={{ margin: '0 0 4px' }}>Adicionar pessoas</h3>
+          <p className="owner-hint" style={{ margin: '0 0 12px' }}>
+            Só emails novos recebem convite — quem já foi convidado ou já é
+            membro deste imóvel é ignorado, sem novo convite. Os convites
+            já enviados aparecem na secção “Convidar morador / síndico”
+            abaixo.
+          </p>
+          <div className="owner-form-grid">
+            <div className="owner-field">
+              <label htmlFor="edit-admin-email">
+                Administrador novo (email)
+              </label>
+              <input
+                id="edit-admin-email"
+                type="email"
+                placeholder="Ex.: sindico@exemplo.com"
+                value={editAdminEmail}
+                onChange={(event) => setEditAdminEmail(event.target.value)}
+                disabled={savingEdit}
+              />
+              <p className="owner-hint">
+                Gere só este imóvel, na página web.
+              </p>
+            </div>
+            <div className="owner-field">
+              <label htmlFor="edit-admin-nome">Nome do administrador</label>
+              <input
+                id="edit-admin-nome"
+                type="text"
+                placeholder="Opcional — usa-se o email se ficar vazio"
+                value={editAdminName}
+                onChange={(event) => setEditAdminName(event.target.value)}
+                disabled={savingEdit}
+              />
+            </div>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <label style={{ display: 'block', fontWeight: 600, marginBottom: 6 }}>
+              {org?.type === 'seasonal_house'
+                ? 'Gestores novos da casa'
+                : 'Moradores novos'}
+            </label>
+            <p className="owner-hint" style={{ margin: '0 0 8px' }}>
+              {org?.type === 'seasonal_house'
+                ? 'Quem gere a casa e as senhas dos hóspedes — não recebem chamadas.'
+                : org?.type === 'condominium'
+                  ? 'Indique a unidade de cada morador novo.'
+                  : 'Quem mora na residência — cada um recebe o convite para entrar no aplicativo.'}
+            </p>
+            {editResidents.map((resident, index) => (
+              <div
+                key={index}
+                className="owner-form-grid"
+                style={{ marginBottom: 8 }}
+              >
+                <div className="owner-field">
+                  <label htmlFor={`edit-morador-email-${index}`}>Email</label>
+                  <input
+                    id={`edit-morador-email-${index}`}
+                    type="email"
+                    placeholder="Ex.: maria@exemplo.com"
+                    value={resident.email}
+                    onChange={(event) =>
+                      setEditResidents((rows) =>
+                        rows.map((row, i) =>
+                          i === index
+                            ? { ...row, email: event.target.value }
+                            : row,
+                        ),
+                      )
+                    }
+                    disabled={savingEdit}
+                  />
+                </div>
+                <div className="owner-field">
+                  <label htmlFor={`edit-morador-nome-${index}`}>Nome</label>
+                  <input
+                    id={`edit-morador-nome-${index}`}
+                    type="text"
+                    placeholder="Opcional"
+                    value={resident.name}
+                    onChange={(event) =>
+                      setEditResidents((rows) =>
+                        rows.map((row, i) =>
+                          i === index
+                            ? { ...row, name: event.target.value }
+                            : row,
+                        ),
+                      )
+                    }
+                    disabled={savingEdit}
+                  />
+                </div>
+                {org?.type === 'condominium' ? (
+                  <div className="owner-field">
+                    <label htmlFor={`edit-morador-unidade-${index}`}>
+                      Unidade
+                    </label>
+                    <select
+                      id={`edit-morador-unidade-${index}`}
+                      value={resident.unitId}
+                      onChange={(event) =>
+                        setEditResidents((rows) =>
+                          rows.map((row, i) =>
+                            i === index
+                              ? { ...row, unitId: event.target.value }
+                              : row,
+                          ),
+                        )
+                      }
+                      disabled={savingEdit}
+                    >
+                      <option value="">Escolher unidade…</option>
+                      {units.map((unit) => (
+                        <option key={unit.id} value={unit.id}>
+                          {unitLabel(unit)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+                <div
+                  className="owner-field"
+                  style={{ display: 'flex', alignItems: 'flex-end' }}
+                >
+                  <button
+                    type="button"
+                    className="owner-btn owner-btn-ghost"
+                    onClick={() =>
+                      setEditResidents((rows) =>
+                        rows.filter((_, i) => i !== index),
+                      )
+                    }
+                    disabled={savingEdit}
+                  >
+                    Remover
+                  </button>
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              className="owner-btn owner-btn-ghost"
+              onClick={() =>
+                setEditResidents((rows) => [
+                  ...rows,
+                  { email: '', name: '', unitId: '' },
+                ])
+              }
+              disabled={savingEdit}
+            >
+              + Adicionar{' '}
+              {org?.type === 'seasonal_house' ? 'gestor' : 'morador'}
+            </button>
+            <p className="owner-hint" style={{ marginTop: 8 }}>
+              Se um email já tiver conta MoraVoz noutro imóvel, aceitar o
+              convite redefine a senha dessa conta — convide só quem deve
+              ter acesso a este imóvel.
+            </p>
+          </div>
+        </div>
+
         <div className="owner-form-actions">
           <button
             type="button"
@@ -1411,34 +1657,45 @@ export default function ImovelDetailPage() {
           {invitationsError}
         </div>
       ) : null}
-      {revealedInvitation ? (
+      {revealedInvitations.length > 0 ? (
         <div className="owner-code-reveal" role="status">
           <div>
-            <b>Link de convite de “{revealedInvitation.fullName}” — partilhe-o agora</b>
+            <b>
+              {revealedInvitations.length === 1
+                ? `Link de convite de “${revealedInvitations[0]?.fullName}” — partilhe-o agora`
+                : 'Links de convite — partilhe-os agora'}
+            </b>
             <p>
               O email não foi enviado (serviço de email não configurado).
-              Este link só aparece uma vez: depois de sair desta página já
-              não é possível vê-lo — se o perder, revogue o convite e crie
-              outro.
+              Estes links só aparecem uma vez: depois de sair desta página
+              já não é possível vê-los — se os perder, revogue os convites
+              e crie outros.
             </p>
           </div>
-          <div className="owner-link-box" style={{ marginTop: 14 }}>
-            <code>{revealedInvitation.inviteUrl}</code>
-            <button
-              type="button"
-              className="owner-btn owner-btn-ghost"
-              onClick={() =>
-                void copyText(revealedInvitation.inviteUrl, 'Link de convite copiado.')
-              }
-            >
-              Copiar link
-            </button>
-          </div>
+          {revealedInvitations.map((invitation) => (
+            <div key={invitation.id} style={{ marginTop: 14 }}>
+              <div className="owner-link-label">
+                {invitation.fullName} ({invitation.email})
+              </div>
+              <div className="owner-link-box">
+                <code>{invitation.invitationUrl}</code>
+                <button
+                  type="button"
+                  className="owner-btn owner-btn-ghost"
+                  onClick={() =>
+                    void copyText(invitation.invitationUrl, 'Link de convite copiado.')
+                  }
+                >
+                  Copiar link
+                </button>
+              </div>
+            </div>
+          ))}
           <div className="owner-code-reveal-actions" style={{ marginTop: 12 }}>
             <button
               type="button"
               className="owner-link-btn"
-              onClick={() => setRevealedInvitation(null)}
+              onClick={() => setRevealedInvitations([])}
             >
               Esconder
             </button>

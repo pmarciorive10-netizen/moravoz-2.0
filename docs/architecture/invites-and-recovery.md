@@ -203,3 +203,45 @@ continua com o seu próprio limitador.
   de validade continuam listados como `pending` até lá (a validade
   é sempre reavaliada contra `valid_until`).
 - **Rate-limit em memória**: ver § Rate-limit público.
+
+## Convites do cadastro do imóvel (passo 2, 2026-12-11)
+
+O formulário de cadastro do imóvel (web, painel do proprietário)
+tem os campos **Administrador** (um email) e **Moradores** (lista
+de emails). Na criação — e na edição, só para emails novos — o
+servidor cria os convites na MESMA transação do imóvel (ou o imóvel
+nasce com os convites, ou não nasce) e os emails saem DEPOIS do
+commit (só convites confirmados recebem email).
+
+- Administrador → convite `org_admin` desse imóvel (gere só esse
+  imóvel, na web). Moradores → convite `resident` (na unidade
+  indicada, no condomínio; na unidade única, na residência).
+  Gestores da casa de temporada → convite `org_admin` (sem vínculo
+  de morador — gerem a casa e as senhas dos hóspedes e NÃO recebem
+  chamadas).
+- No condomínio, cada morador indica o código da unidade; o
+  servidor reutiliza a unidade ativa com esse código ou cria-a
+  (tipo `apartment`, sem bloco) na mesma transação — o dono não
+  precisa de registar a unidade à mão primeiro.
+- Na edição, um email já convidado (pendente) ou já membro ativo
+  com esse papel/unidade é ignorado — devolvido em
+  `invitationsSkipped` (`pending_invite` / `active_member`), sem
+  erro e sem novo convite. É o que permite reenviar o formulário
+  sem re-convidar ninguém.
+- Sem migration nova: organizações + convites já existem. O nome do
+  convidado, quando o formulário só dá o email, deriva-se da parte
+  local do email (`maria.silva@…` → `Maria Silva`) — é só um
+  palpite; o formulário tem campo de nome opcional por pessoa.
+- A criação/edição devolve `invitationsCreated` (com
+  `invitationUrl` + `emailSent`) e `invitationsSkipped`; a
+  auditoria regista `invitation_created` com os convites criados.
+
+**Ressalva — convidar um email que já tem conta.** O convite é
+criado para a conta existente (o utilizador é reutilizado, não se
+cria outro). **Aceitar o convite SOBRESCREVE a senha dessa conta**
+(`acceptInvite` define a senha sem condição de estado) — isto é o
+comportamento atual, NÃO alterado pelo passo 2. Convidar o email
+do dono, ou de alguém que já é morador noutro imóvel, e aceitar o
+convite troca-lhe a senha em todos os imóveis (e revoga as
+sessões). O formulário avisa disto junto aos campos; a decisão de
+mudar este comportamento fica para depois do passo 2.

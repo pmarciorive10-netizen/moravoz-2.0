@@ -418,10 +418,42 @@ export interface SeasonalInvitation {
   readonly url: string;
 }
 
-/** Resposta de POST /admin/organizations: o imóvel + convite (só `seasonal_house`). */
+/** Resposta de POST /admin/organizations: o imóvel + convite (só `seasonal_house`) + convites do cadastro (passo 2). */
 export type CreateOrganizationResult = Organization & {
   readonly seasonalInvitation: SeasonalInvitation | null;
+  /** Convites criados no cadastro (admin + moradores). */
+  readonly invitationsCreated: readonly CreatedInvitation[];
+  /** Emails ignorados na criação (já membro ativo do imóvel). */
+  readonly invitationsSkipped: readonly SkippedRegistrationInvitation[];
 };
+
+/** Resposta de PATCH /admin/organizations/:id: o imóvel + convites novos (passo 2). */
+export type UpdateOrganizationResult = Organization & {
+  /** Convites criados nesta edição (só emails novos). */
+  readonly invitationsCreated: readonly CreatedInvitation[];
+  /** Emails ignorados (já convidados ou já membros). */
+  readonly invitationsSkipped: readonly SkippedRegistrationInvitation[];
+};
+
+/**
+ * Pessoa a convidar no cadastro do imóvel (passo 2): email + nome
+ * opcional (o servidor deriva-o do email quando falta).
+ */
+export interface RegistrationContact {
+  readonly email: string;
+  readonly fullName?: string;
+}
+
+export interface ResidentRegistrationContact extends RegistrationContact {
+  /** Código da unidade (condomínio); ignorado nos outros tipos. */
+  readonly unitCode?: string | null;
+}
+
+/** Email ignorado na edição: já tinha convite pendente ou já era membro. */
+export interface SkippedRegistrationInvitation {
+  readonly email: string;
+  readonly reason: 'pending_invite' | 'active_member';
+}
 
 /** Código de acesso visto no painel (nunca traz a senha em claro). */
 export interface AccessCodeView {
@@ -485,6 +517,10 @@ export interface CreateOrganizationBody {
   readonly entrancePhotoUrl?: string | null;
   readonly declaredUnitCount?: number | null;
   readonly documentNumber?: string | null;
+  /** Administrador do imóvel (passo 2): gere só este imóvel. Opcional. */
+  readonly adminContact?: RegistrationContact | null;
+  /** Moradores a convidar na criação (passo 2). Opcional. */
+  readonly residentContacts?: readonly ResidentRegistrationContact[];
 }
 
 export interface UpdateOrganizationBody {
@@ -497,6 +533,10 @@ export interface UpdateOrganizationBody {
   readonly entrancePhotoUrl?: string | null;
   readonly declaredUnitCount?: number | null;
   readonly status?: 'active' | 'suspended';
+  /** Administrador novo a convidar na edição (passo 2). */
+  readonly newAdminContact?: RegistrationContact | null;
+  /** Moradores novos a convidar na edição (passo 2). */
+  readonly newResidentContacts?: readonly ResidentRegistrationContact[];
 }
 
 export interface GateDevice {
@@ -645,8 +685,8 @@ export async function updateOrganization(
   token: string,
   id: string,
   body: UpdateOrganizationBody,
-): Promise<Organization> {
-  return adminRequest<Organization>(
+): Promise<UpdateOrganizationResult> {
+  return adminRequest<UpdateOrganizationResult>(
     token,
     `/admin/organizations/${encodeURIComponent(id)}`,
     'PATCH',
@@ -938,9 +978,12 @@ export interface InvitationView {
  * Resposta da criação do convite: o link vem SÓ aqui — o backend não
  * o devolve na lista. Quando `emailSent` é `false`, não há serviço de
  * email configurado e quem convidou tem de partilhar o link à mão.
+ *
+ * Nota: o campo chama-se `invitationUrl` (o nome que o backend
+ * devolve em `InvitationCreatedView`).
  */
 export interface CreatedInvitation extends InvitationView {
-  readonly inviteUrl: string;
+  readonly invitationUrl: string;
   readonly emailSent: boolean;
 }
 

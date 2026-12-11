@@ -282,7 +282,7 @@ export default function PainelPage() {
   async function copyInvitationLink() {
     if (!revealedInvitation) return;
     try {
-      await navigator.clipboard.writeText(revealedInvitation.inviteUrl);
+      await navigator.clipboard.writeText(revealedInvitation.invitationUrl);
       setInvitationNotice('Link de convite copiado.');
     } catch {
       setInvitationsError(
@@ -433,7 +433,7 @@ export default function PainelPage() {
                       agora.
                     </div>
                     <p style={{ overflowWrap: 'anywhere' }}>
-                      <code>{revealedInvitation.inviteUrl}</code>
+                      <code>{revealedInvitation.invitationUrl}</code>
                     </p>
                     <div className="actions-row">
                       <button
