@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import 'reflect-metadata';
 import { generateKeyPairSync } from 'node:crypto';
 import { ForbiddenException, HttpException } from '@nestjs/common';
+import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants.js';
+import { RouteParamtypes } from '@nestjs/common/enums/route-paramtypes.enum.js';
 
 import {
   validateBackendEnv,
@@ -1039,4 +1041,25 @@ test('25. O controlador /tenant devolve o resumo do imóvel do token', async () 
   const org = await tenantPanelController.getOrganization(request);
   assert.equal(org.id, TENANT_A);
   assert.equal(org.name, 'Condomínio A');
+});
+
+test('26. Todos os handlers declaram @Req() no primeiro parâmetro (regressão: sem o decorador o Nest passa undefined e request.authToken rebenta com TypeError 500 em produção)', () => {
+  const handlers = [
+    'getOrganization',
+    'listMembers',
+    'listQrCallPoints',
+    'setQrCallPointDefaultDevice',
+    'getQrInvitation',
+    'createQrInvitation',
+    'saveQrInvitationImage',
+  ];
+  for (const handler of handlers) {
+    const metadata =
+      Reflect.getMetadata(ROUTE_ARGS_METADATA, TenantPanelController, handler) ?? {};
+    const requestParam = metadata[`${RouteParamtypes.REQUEST}:0`];
+    assert.ok(
+      requestParam && requestParam.index === 0,
+      `${handler}: sem @Req() no primeiro parâmetro`,
+    );
+  }
 });
