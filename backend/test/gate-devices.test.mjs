@@ -89,6 +89,7 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       provider: 'mqtt',
       status: 'active',
       online: true,
+      onlineState: 'online',
       lastSeenAt: new Date(now - 60_000).toISOString(),
     },
     {
@@ -98,6 +99,7 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       provider: 'mqtt',
       status: 'active',
       online: false,
+      onlineState: 'offline',
       lastSeenAt: new Date(now - 10 * 60_000).toISOString(),
     },
     {
@@ -107,6 +109,7 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       provider: 'mqtt',
       status: 'provisioning',
       online: false,
+      onlineState: 'offline',
       lastSeenAt: new Date(now).toISOString(),
     },
     {
@@ -116,6 +119,7 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       provider: 'mqtt',
       status: 'disabled',
       online: false,
+      onlineState: 'offline',
       lastSeenAt: null,
     },
   ]);
@@ -173,4 +177,101 @@ test('GateController.listDevices: sem token responde 401; com token delega ao se
   );
   assert.deepEqual(await controller.listDevices({ authToken: 'jwt-de-teste' }), expected);
   assert.deepEqual(seenTokens, ['jwt-de-teste']);
+});
+
+// ===========================================================================
+// GateService.listDevices: presença Tuya (o cartão Portão mostrava sempre
+// Offline para o EWS 222 porque last_seen_at só é atualizado pelo ack MQTT)
+// ===========================================================================
+
+function tuyaListService(rows, presenceOnline) {
+  const seenMarks = [];
+  const presenceCalls = [];
+  const authStub = tenantAuthStub(async (text, params) => {
+    if (text.includes('mark-tuya-device-seen')) {
+      seenMarks.push({ text, params });
+      return { rows: [] };
+    }
+    if (text.includes('FROM moravoz_core.gate_devices')) {
+      return { rows };
+    }
+    throw new Error(`SQL inesperado: ${text}`);
+  });
+  const presenceStub = {
+    getOnlineState: async (deviceId) => {
+      presenceCalls.push(deviceId);
+      return presenceOnline;
+    },
+    noteObserved: () => {},
+  };
+  const service = new GateService({}, authStub, {}, {}, presenceStub);
+  return { service, seenMarks, presenceCalls };
+}
+
+function tuyaRow(overrides = {}) {
+  return {
+    id: 'dev-tuya-1',
+    name: 'Portão Casa LL',
+    device_code: 'portao-casa-ll',
+    provider: 'tuya',
+    tuya_device_id: 'ews222testdevice01',
+    status: 'active',
+    // Nunca visto: sem ack MQTT, last_seen_at fica null para sempre.
+    last_seen_at: null,
+    ...overrides,
+  };
+}
+
+test('listDevices Tuya: nuvem diz online -> Online mesmo sem last_seen_at, e regista last_seen_at', async () => {
+  const { service, seenMarks, presenceCalls } = tuyaListService(
+    [tuyaRow()],
+    true,
+  );
+  const devices = await service.listDevices('jwt-de-teste');
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].provider, 'tuya');
+  assert.equal(devices[0].online, true);
+  assert.equal(devices[0].onlineState, 'online');
+  assert.deepEqual(presenceCalls, ['ews222testdevice01']);
+  // Write-through para os painéis web (que leem last_seen_at).
+  assert.equal(seenMarks.length, 1);
+  assert.deepEqual(seenMarks[0].params, [TENANT, 'dev-tuya-1']);
+  assert.notEqual(devices[0].lastSeenAt, null);
+});
+
+test('listDevices Tuya: nuvem diz offline -> Offline de verdade, sem marcar last_seen_at', async () => {
+  const { service, seenMarks } = tuyaListService([tuyaRow()], false);
+  const devices = await service.listDevices('jwt-de-teste');
+  assert.equal(devices[0].online, false);
+  assert.equal(devices[0].onlineState, 'offline');
+  assert.equal(seenMarks.length, 0);
+});
+
+test('listDevices Tuya: nuvem não responde -> unknown (Sem sinal), nunca falso Offline', async () => {
+  const { service, seenMarks } = tuyaListService([tuyaRow()], null);
+  const devices = await service.listDevices('jwt-de-teste');
+  assert.equal(devices[0].online, false);
+  assert.equal(devices[0].onlineState, 'unknown');
+  assert.equal(seenMarks.length, 0);
+});
+
+test('listDevices Tuya: nuvem não responde mas comando recente provou vida -> Online', async () => {
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  const { service } = tuyaListService(
+    [tuyaRow({ last_seen_at: recent })],
+    null,
+  );
+  const devices = await service.listDevices('jwt-de-teste');
+  assert.equal(devices[0].online, true);
+  assert.equal(devices[0].onlineState, 'online');
+});
+
+test('listDevices Tuya: módulo não ativo não consulta a nuvem', async () => {
+  const { service, presenceCalls } = tuyaListService(
+    [tuyaRow({ status: 'disabled' })],
+    true,
+  );
+  const devices = await service.listDevices('jwt-de-teste');
+  assert.equal(devices[0].onlineState, 'offline');
+  assert.deepEqual(presenceCalls, []);
 });

@@ -553,6 +553,8 @@ export interface GateDevice {
   readonly firmwareVersion: string | null;
   readonly status: string;
   readonly online: boolean;
+  /** `unknown` = backend não conseguiu confirmar (ex.: nuvem Tuya). */
+  readonly onlineState?: 'online' | 'offline' | 'unknown';
   readonly lastSeenAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -1332,6 +1334,8 @@ export interface TenantGateDevice {
   readonly provider: 'mqtt' | 'tuya';
   readonly status: string;
   readonly online: boolean;
+  /** `unknown` = backend não conseguiu confirmar (ex.: nuvem Tuya). */
+  readonly onlineState?: 'online' | 'offline' | 'unknown';
   readonly lastSeenAt: string | null;
 }
 

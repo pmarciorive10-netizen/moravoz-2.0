@@ -10,6 +10,7 @@ import { GateController } from './gate.controller';
 import { GateService } from './gate.service';
 import { TuyaClientService } from './tuya-client.service';
 import { TuyaGateCommandService } from './tuya-gate-command.service';
+import { TuyaPresenceService } from './tuya-presence.service';
 
 /**
  * Abertura do portão (auditoria `gate_access_logs`).
@@ -33,7 +34,12 @@ import { TuyaGateCommandService } from './tuya-gate-command.service';
  * `provider = 'tuya'` (migration 0016; ver
  * `docs/architecture/gate-tuya.md`). Sem credenciais Tuya
  * configuradas o serviço fica desativado (fail-safe) e os comandos
- * Tuya ficam registados como `device_offline`.
+ * Tuya ficam registados como `device_offline`. O
+ * `TuyaPresenceService` lê o estado online real na nuvem (com cache)
+ * para exibição — sem ele o módulo Tuya aparecia sempre "Offline"
+ * porque nunca recebe ack nem atualiza `last_seen_at` — e é
+ * exportado para o painel do dono (`AdminModule`) usar a mesma
+ * regra.
  */
 @Module({
   imports: [AuthModule],
@@ -44,6 +50,7 @@ import { TuyaGateCommandService } from './tuya-gate-command.service';
     MqttGateCommandPublisher,
     TuyaClientService,
     TuyaGateCommandService,
+    TuyaPresenceService,
     {
       provide: GATE_COMMAND_PUBLISHER_TOKEN,
       useExisting: MqttGateCommandPublisher,
@@ -55,6 +62,6 @@ import { TuyaGateCommandService } from './tuya-gate-command.service';
       inject: [GateAckService],
     },
   ],
-  exports: [GateService],
+  exports: [GateService, TuyaPresenceService],
 })
 export class GateModule {}

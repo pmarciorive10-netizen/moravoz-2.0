@@ -1900,7 +1900,11 @@ export default function ImovelDetailPage() {
                   {ACTIVATION_TYPE_LABELS[device.activationType]} · {device.pulseDurationMs} ms
                 </span>
                 <span className={`owner-pill ${device.online ? 'on' : 'off'}`}>
-                  {device.online ? 'Online' : 'Offline'}
+                  {device.online
+                    ? 'Online'
+                    : device.onlineState === 'unknown'
+                      ? 'Sem sinal'
+                      : 'Offline'}
                 </span>
                 <button
                   type="button"

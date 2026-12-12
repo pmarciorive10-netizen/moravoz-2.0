@@ -22,6 +22,10 @@ import type {
 } from '../invitations/invitation.types';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
+  resolveGateOnlineState,
+  TuyaPresenceService,
+} from '../gate/tuya-presence.service';
+import {
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
@@ -194,12 +198,18 @@ function mapOrganizationRow(row: OrganizationRow): OrganizationView {
   };
 }
 
-function mapGateDeviceRow(row: GateDeviceRow): GateDeviceView {
+function mapGateDeviceRow(
+  row: GateDeviceRow,
+  tuyaOnline: boolean | null = null,
+): GateDeviceView {
   const lastSeenAt = row.last_seen_at === null ? null : toIso(row.last_seen_at);
-  const online =
-    row.status === 'active' &&
-    lastSeenAt !== null &&
-    Date.now() - new Date(lastSeenAt).getTime() < 5 * 60 * 1000;
+  const provider = (row.provider === 'tuya' ? 'tuya' : 'mqtt') as GateDeviceProvider;
+  const onlineState = resolveGateOnlineState({
+    status: row.status,
+    provider,
+    lastSeenAt,
+    tuyaOnline,
+  });
   return {
     id: row.id,
     organizationId: row.tenant_id,
@@ -207,7 +217,7 @@ function mapGateDeviceRow(row: GateDeviceRow): GateDeviceView {
     deviceCode: row.device_code,
     hardwareUid: row.hardware_uid,
     deviceType: row.device_type as GateDeviceView['deviceType'],
-    provider: (row.provider === 'tuya' ? 'tuya' : 'mqtt') as GateDeviceProvider,
+    provider,
     tuyaDeviceId: row.tuya_device_id ?? null,
     tuyaSwitchCode: row.tuya_switch_code ?? null,
     activationType: row.activation_type as GateDeviceView['activationType'],
@@ -216,7 +226,8 @@ function mapGateDeviceRow(row: GateDeviceRow): GateDeviceView {
     wifiSsid: row.wifi_ssid,
     firmwareVersion: row.firmware_version,
     status: row.status,
-    online,
+    online: onlineState === 'online',
+    onlineState,
     lastSeenAt,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -286,6 +297,7 @@ export class AdminService {
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
     private readonly invitationService: InvitationService,
+    private readonly tuyaPresenceService: TuyaPresenceService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -929,7 +941,44 @@ export class AdminService {
           ORDER BY created_at DESC, id DESC`,
         [organizationId],
       );
-      return result.rows.map(mapGateDeviceRow);
+      // Presença Tuya real (com cache de 60 s): sem isto um módulo
+      // Tuya aparecia sempre offline no painel, porque nunca recebe
+      // ack MQTT nem atualiza last_seen_at. Confirmado online na
+      // nuvem, regista last_seen_at para as contagens SQL
+      // (onlineDeviceCount) também o verem online.
+      const views: GateDeviceView[] = [];
+      for (const row of result.rows) {
+        let tuyaOnline: boolean | null = null;
+        let effectiveRow = row;
+        if (
+          row.provider === 'tuya' &&
+          row.status === 'active' &&
+          row.tuya_device_id !== null
+        ) {
+          tuyaOnline =
+            (await this.tuyaPresenceService?.getOnlineState(
+              row.tuya_device_id,
+            )) ?? null;
+          const lastSeenAt =
+            row.last_seen_at === null ? null : toIso(row.last_seen_at);
+          const stale =
+            lastSeenAt === null ||
+            Date.now() - new Date(lastSeenAt).getTime() >= 60 * 1000;
+          if (tuyaOnline === true && stale) {
+            await executor.query(
+              `-- admin:mark-tuya-device-seen
+               UPDATE moravoz_core.gate_devices
+                  SET last_seen_at = pg_catalog.now()
+                WHERE tenant_id = $1
+                  AND id = $2`,
+              [organizationId, row.id],
+            );
+            effectiveRow = { ...row, last_seen_at: new Date() };
+          }
+        }
+        views.push(mapGateDeviceRow(effectiveRow, tuyaOnline));
+      }
+      return views;
     });
   }
 

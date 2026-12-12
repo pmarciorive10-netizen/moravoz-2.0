@@ -1032,15 +1032,20 @@ export default function TenantPanelPage() {
                     </span>
                     <span className="value">
                       {device.provider === 'tuya' ? 'Tuya' : 'MQTT'} ·{' '}
-                      {device.status} · {device.online ? 'Online' : 'Offline'}
+                      {device.status} ·{' '}
+                      {device.online
+                        ? 'Online'
+                        : device.onlineState === 'unknown'
+                          ? 'Sem sinal'
+                          : 'Offline'}
                     </span>
                   </li>
                 ))}
               </ul>
             )}
             <p className="subtitle">
-              Um módulo pode aparecer como Offline e mesmo assim abrir o
-              portão — o estado depende do último contacto registado.
+              "Sem sinal" quer dizer que não foi possível confirmar o
+              estado do módulo agora — não é o mesmo que Offline.
             </p>
 
             <h2>Pontos de chamada QR · {qrPoints.length}</h2>
@@ -1092,7 +1097,11 @@ export default function TenantPanelPage() {
                       {selectableDevices.map((device) => (
                         <option key={device.id} value={device.id}>
                           {device.name}
-                          {device.online ? '' : ' (offline)'}
+                          {device.online
+                            ? ''
+                            : device.onlineState === 'unknown'
+                              ? ' (sem sinal)'
+                              : ' (offline)'}
                         </option>
                       ))}
                     </select>

@@ -613,6 +613,8 @@ function fakeExecutor(handler) {
 
 function gateServiceWithTuya(deviceRow, tuyaPulse) {
   const audits = [];
+  const seenMarks = [];
+  const presenceNotes = [];
   const authStub = {
     withNeonValidatedSession: async (_token, operation) =>
       operation(
@@ -627,6 +629,10 @@ function gateServiceWithTuya(deviceRow, tuyaPulse) {
             audits.push({ text, params });
             return { rows: [] };
           }
+          if (text.includes('mark-tuya-device-seen')) {
+            seenMarks.push({ text, params });
+            return { rows: [] };
+          }
           throw new Error(`SQL inesperado: ${text}`);
         }),
         { tenantId: TENANT, userId: USER, role: 'resident', unitId: null },
@@ -636,8 +642,14 @@ function gateServiceWithTuya(deviceRow, tuyaPulse) {
     isEnabled: () => true,
     pulseGateCommand: async () => tuyaPulse,
   };
-  const service = new GateService({}, authStub, null, tuyaStub);
-  return { service, audits };
+  const presenceStub = {
+    getOnlineState: async () => null,
+    noteObserved: (deviceId, online) => {
+      presenceNotes.push({ deviceId, online });
+    },
+  };
+  const service = new GateService({}, authStub, null, tuyaStub, presenceStub);
+  return { service, audits, seenMarks, presenceNotes };
 }
 
 function tuyaDeviceRow(overrides = {}) {
@@ -656,12 +668,15 @@ function tuyaDeviceRow(overrides = {}) {
 }
 
 test('GateService.openGate Tuya: dispatched com provider tuya e deviceOnline, auditoria registada', async () => {
-  const { service, audits } = gateServiceWithTuya(tuyaDeviceRow(), {
-    ok: true,
-    reason: 'dispatched',
-    deviceOnline: true,
-    switchOffAfterPulse: true,
-  });
+  const { service, audits, seenMarks, presenceNotes } = gateServiceWithTuya(
+    tuyaDeviceRow(),
+    {
+      ok: true,
+      reason: 'dispatched',
+      deviceOnline: true,
+      switchOffAfterPulse: true,
+    },
+  );
   const result = await service.openGate('jwt-de-teste', {});
   assert.equal(result.status, 'dispatched');
   assert.equal(result.result, 'dispatched');
@@ -674,6 +689,13 @@ test('GateService.openGate Tuya: dispatched com provider tuya e deviceOnline, au
   assert.equal(audits.length, 1);
   assert.equal(audits[0].params[10], 'dispatched');
   assert.equal(audits[0].params[11], null);
+  // Presença: comando aceite marca last_seen_at (equivalente Tuya do
+  // ack) e alimenta o cache do cartão Portão.
+  assert.equal(seenMarks.length, 1);
+  assert.deepEqual(seenMarks[0].params, [TENANT, 'dev-tuya-1']);
+  assert.deepEqual(presenceNotes, [
+    { deviceId: TUYA_DEVICE_ID, online: true },
+  ]);
 });
 
 test('GateService.openGate Tuya: device_offline + tuya_not_configured quando a integração não existe', async () => {
@@ -758,6 +780,9 @@ test('GateService.openGate Tuya: predefinido revogado no ponto QR cai para o mó
           }
           if (text.includes('INSERT INTO moravoz_core.gate_access_logs')) {
             audits.push({ text, params });
+            return { rows: [] };
+          }
+          if (text.includes('mark-tuya-device-seen')) {
             return { rows: [] };
           }
           throw new Error(`SQL inesperado: ${text}`);

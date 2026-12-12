@@ -57,11 +57,18 @@ O canal Tuya corresponde sempre ao canal do relé
   relé atuou — a API da Tuya não confirma execução. A resposta de
   `POST /gate/open` diz isto por escrito, e o campo `deviceOnline`
   diz se o módulo estava online na nuvem no momento do comando.
-- **Não há `device_ack` para Tuya.** O estágio `device_ack` (e o
-  `last_seen_at` que põe o módulo "online" em `GET /gate/devices`)
-  só existe no caminho MQTT. Um módulo Tuya aparece sempre offline
-  nessa listagem até existir uma consulta de estado em tempo real —
-  limitação conhecida, não é um avaria.
+- **Não há `device_ack` para Tuya.** O estágio `device_ack` só
+  existe no caminho MQTT. O estado online de exibição
+  (`GET /gate/devices`, painel do dono) vem da nuvem:
+  `TuyaPresenceService` lê `result.online` de
+  `GET /v1.0/iot-03/devices/{id}` com cache de 60 s (falha da API =
+  estado `unknown`/"Sem sinal" com cache de 30 s, nunca um falso
+  offline; um `last_seen_at` recente ainda prova vida). Quando a
+  nuvem confirma o módulo vivo — na listagem ou num comando aceite —
+  o backend regista `last_seen_at`, o equivalente Tuya do ack, para
+  as contagens dos painéis também o verem online. (Antes disto o
+  módulo Tuya aparecia sempre "Offline" no cartão Portão mesmo a
+  abrir o portão.)
 - **`switchOffAfterPulse`** (só na resposta, não na auditoria):
   leitura do estado do canal depois do pulso — `true` = confirmado
   desligado; `false` = o canal ficou ligado; `null` = não foi
@@ -233,9 +240,10 @@ módulo está provada. Falta:
 
 ## Limitações conhecidas
 
-- Sem `device_ack`: não há confirmação de execução nem
-  `last_seen_at` — `GET /gate/devices` mostra o módulo Tuya sempre
-  offline.
+- Sem `device_ack`: não há confirmação de execução. O estado
+  online de exibição vem da nuvem Tuya com cache de 60 s (ver
+  "Semântica honesta") — pode estar até ~1 minuto atrasado, e sem
+  resposta da nuvem mostra "Sem sinal" (`unknown`), não offline.
 - Um módulo revogado nunca é usado como predefinido do ponto QR:
   se o `default_gate_device_id` apontar para um módulo revogado, o
   botão da chamada cai para o primeiro dispositivo do condomínio

@@ -19,6 +19,11 @@ import {
 } from './gate-command-publisher';
 import { TuyaGateCommandService } from './tuya-gate-command.service';
 import type { TuyaPulseReason } from './tuya-gate-command.service';
+import {
+  resolveGateOnlineState,
+  TuyaPresenceService,
+  type GateOnlineState,
+} from './tuya-presence.service';
 
 /** Papéis que podem pedir a abertura do portão. */
 export const GATE_OPEN_ROLES: readonly MembershipRole[] = [
@@ -96,16 +101,20 @@ interface GateDeviceListRow {
   readonly name: string;
   readonly device_code: string;
   readonly provider: string;
+  readonly tuya_device_id: string | null;
   readonly status: string;
   readonly last_seen_at: string | Date | null;
 }
 
 /**
  * Módulo do portão com estado online (o que `GET /gate/devices`
- * devolve). `online` usa a MESMA regra do painel do dono
- * (`AdminService.mapGateDeviceRow`): `status = 'active'` E visto nos
- * últimos 5 minutos. Sem hardware ligado, os módulos ficam offline —
- * a API nunca inventa um módulo online.
+ * devolve). A regra é a de `resolveGateOnlineState`: MQTT pela
+ * presença do ack (`last_seen_at` nos últimos 5 minutos); Tuya pelo
+ * estado real na nuvem (com cache — ver `TuyaPresenceService`), com
+ * `unknown` quando a nuvem não responde e não há prova recente de
+ * vida. Antes, um módulo Tuya aparecia sempre offline porque nunca
+ * recebe ack nem atualiza `last_seen_at`. `online` (booleano) mantém
+ * a compatibilidade com apps antigos: é `onlineState === 'online'`.
  */
 export interface GateDeviceView {
   readonly id: string;
@@ -114,11 +123,9 @@ export interface GateDeviceView {
   readonly provider: 'mqtt' | 'tuya';
   readonly status: string;
   readonly online: boolean;
+  readonly onlineState: GateOnlineState;
   readonly lastSeenAt: string | null;
 }
-
-/** Janela de "visto recentemente" para um módulo contar como online. */
-const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 
 /**
  * Mensagens honestas para cada falha do caminho Tuya (o `result_code`
@@ -184,6 +191,7 @@ export class GateService {
     @Inject(GATE_COMMAND_PUBLISHER_TOKEN)
     private readonly gateCommandPublisher: GateCommandPublisher,
     private readonly tuyaGateCommandService: TuyaGateCommandService,
+    private readonly tuyaPresenceService: TuyaPresenceService,
   ) {}
 
   async openGate(
@@ -260,30 +268,80 @@ export class GateService {
       async (executor, session: VerifiedAuthSession) => {
         const result = await executor.query(
           `-- gate:list-devices
-           SELECT id, name, device_code, provider, status, last_seen_at
+           SELECT id, name, device_code, provider, tuya_device_id,
+                  status, last_seen_at
              FROM moravoz_core.gate_devices
             WHERE tenant_id = $1
               AND status <> 'revoked'
             ORDER BY created_at ASC`,
           [session.tenantId],
         );
-        return (result.rows as GateDeviceListRow[]).map((row) => {
-          const lastSeenAt =
+        const rows = result.rows as GateDeviceListRow[];
+        // Presença Tuya em paralelo (com cache de 60 s no serviço —
+        // refreshes do app não martelam a API Tuya). Só módulos Tuya
+        // ativos precisam da nuvem; MQTT resolve pelo last_seen_at.
+        const tuyaOnlineByDeviceId = new Map<string, boolean | null>();
+        await Promise.all(
+          rows
+            .filter(
+              (row) =>
+                row.provider === 'tuya' &&
+                row.status === 'active' &&
+                row.tuya_device_id !== null,
+            )
+            .map(async (row) => {
+              const online =
+                (await this.tuyaPresenceService?.getOnlineState(
+                  row.tuya_device_id as string,
+                )) ?? null;
+              tuyaOnlineByDeviceId.set(row.id, online);
+            }),
+        );
+        const views: GateDeviceView[] = [];
+        for (const row of rows) {
+          const provider = row.provider === 'tuya' ? 'tuya' : 'mqtt';
+          let lastSeenAt =
             row.last_seen_at === null ? null : toIso(row.last_seen_at);
-          const online =
-            row.status === 'active' &&
-            lastSeenAt !== null &&
-            Date.now() - new Date(lastSeenAt).getTime() < ONLINE_WINDOW_MS;
-          return {
+          const tuyaOnline = tuyaOnlineByDeviceId.get(row.id) ?? null;
+          if (provider === 'tuya' && tuyaOnline === true) {
+            // A nuvem acabou de confirmar o módulo vivo: regista o
+            // last_seen_at (o equivalente Tuya do ack MQTT) para os
+            // painéis web, que leem essa coluna, também o mostrarem
+            // online. Só quando está velho/ausente, para a listagem
+            // não escrever a cada refresh.
+            const stale =
+              lastSeenAt === null ||
+              Date.now() - new Date(lastSeenAt).getTime() >= 60 * 1000;
+            if (stale) {
+              await executor.query(
+                `-- gate:mark-tuya-device-seen
+                 UPDATE moravoz_core.gate_devices
+                    SET last_seen_at = pg_catalog.now()
+                  WHERE tenant_id = $1
+                    AND id = $2`,
+                [session.tenantId, row.id],
+              );
+              lastSeenAt = new Date().toISOString();
+            }
+          }
+          const onlineState = resolveGateOnlineState({
+            status: row.status,
+            provider,
+            lastSeenAt,
+            tuyaOnline,
+          });
+          views.push({
             id: row.id,
             name: row.name,
             deviceCode: row.device_code,
-            provider: row.provider === 'tuya' ? 'tuya' : 'mqtt',
+            provider,
             status: row.status,
-            online,
+            online: onlineState === 'online',
+            onlineState,
             lastSeenAt,
-          };
-        });
+          });
+        }
+        return views;
       },
     );
   }
@@ -464,6 +522,25 @@ export class GateService {
     const result = pulse.ok ? 'dispatched' : 'device_offline';
     const resultCode = pulse.ok ? null : pulse.reason;
     await this.insertDispatchAudit(executor, input, commandId, result, resultCode);
+    // Presença para exibição (não muda a semântica do comando): o
+    // estado online que a nuvem acabou de dizer alimenta o cache do
+    // cartão Portão, e um módulo comprovadamente vivo (online na
+    // nuvem, ou pulso aceite) regista last_seen_at — o equivalente
+    // Tuya do ack MQTT, para os painéis web também o verem online.
+    this.tuyaPresenceService?.noteObserved(
+      input.device.tuya_device_id,
+      pulse.ok ? true : pulse.deviceOnline,
+    );
+    if (pulse.ok || pulse.deviceOnline === true) {
+      await executor.query(
+        `-- gate:mark-tuya-device-seen-on-command
+         UPDATE moravoz_core.gate_devices
+            SET last_seen_at = pg_catalog.now()
+          WHERE tenant_id = $1
+            AND id = $2`,
+        [input.tenantId, input.device.id],
+      );
+    }
     return {
       ...base,
       status: result,

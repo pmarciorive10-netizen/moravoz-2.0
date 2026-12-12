@@ -579,16 +579,23 @@ export function HomeScreen({
     session !== null && GUEST_LINK_ALLOWED_ROLES.includes(session.role);
 
   // Estado do selo do Portão, sempre a partir da lista real de
-  // módulos: online se algum estiver online, offline se há módulos
-  // mas nenhum online, sem dispositivo se a lista está vazia.
-  const gateStatus: 'online' | 'offline' | 'none' | null =
+  // módulos: online se algum estiver online; sem sinal se nenhum
+  // estiver online mas algum estiver desconhecido (o backend não
+  // conseguiu confirmar — ex.: nuvem Tuya inacessível; não é
+  // offline); offline se há módulos e todos estão offline; sem
+  // dispositivo se a lista está vazia.
+  const deviceState = (device: GateDeviceView) =>
+    device.onlineState ?? (device.online ? 'online' : 'offline');
+  const gateStatus: 'online' | 'offline' | 'unknown' | 'none' | null =
     devices === null
       ? null
       : devices.length === 0
         ? 'none'
-        : devices.some((device) => device.online)
+        : devices.some((device) => deviceState(device) === 'online')
           ? 'online'
-          : 'offline';
+          : devices.some((device) => deviceState(device) === 'unknown')
+            ? 'unknown'
+            : 'offline';
 
   const firstName = firstNameOf(session?.fullName ?? null);
 
@@ -735,6 +742,14 @@ export function HomeScreen({
                       >
                         <Text style={styles.homeBadgeTextOffline}>
                           Offline
+                        </Text>
+                      </View>
+                    ) : gateStatus === 'unknown' ? (
+                      <View
+                        style={[styles.homeBadge, styles.homeBadgeOffline]}
+                      >
+                        <Text style={styles.homeBadgeTextOffline}>
+                          Sem sinal
                         </Text>
                       </View>
                     ) : gateStatus === 'none' ? (

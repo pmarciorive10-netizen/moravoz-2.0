@@ -632,6 +632,12 @@ export interface GateDeviceView {
   readonly deviceCode: string;
   readonly status: string;
   readonly online: boolean;
+  /**
+   * Estado de exibição: `unknown` quando o backend não conseguiu
+   * confirmar (ex.: nuvem Tuya inacessível) — não é offline.
+   * Ausente em backends antigos; nesse caso usa-se `online`.
+   */
+  readonly onlineState?: 'online' | 'offline' | 'unknown';
   readonly lastSeenAt: string | null;
 }
 

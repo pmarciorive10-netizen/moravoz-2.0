@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import type { GateOnlineState } from '../gate/tuya-presence.service';
 
 /**
  * Tipos de imóvel do painel do proprietário (`organizations.organization_type`).
@@ -189,11 +190,15 @@ export interface GateDeviceView {
   readonly firmwareVersion: string | null;
   readonly status: string;
   /**
-   * Online = `status = 'active'` E visto nos últimos 5 minutos
-   * (`last_seen_at`). Sem hardware ligado, os módulos ficam offline —
-   * a resposta diz isso com honestidade, nunca inventa online.
+   * Estado online de exibição (`resolveGateOnlineState`): MQTT pela
+   * presença do ack (`last_seen_at` nos últimos 5 minutos); Tuya pelo
+   * estado real na nuvem (com cache), `unknown` quando a nuvem não
+   * responde e não há prova recente de vida. Antes um módulo Tuya
+   * aparecia sempre offline (nunca recebe ack). `online` é
+   * `onlineState === 'online'`, para compatibilidade.
    */
   readonly online: boolean;
+  readonly onlineState: GateOnlineState;
   readonly lastSeenAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
