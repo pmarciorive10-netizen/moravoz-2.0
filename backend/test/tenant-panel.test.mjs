@@ -1,0 +1,1042 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { generateKeyPairSync } from 'node:crypto';
+import { ForbiddenException, HttpException } from '@nestjs/common';
+
+import {
+  validateBackendEnv,
+} from '../dist/config/env.validation.js';
+import { AppConfigService } from '../dist/config/config.service.js';
+import { TenantContextService } from '../dist/core/tenancy/tenant-context.service.js';
+import { DatabaseAccessService } from '../dist/core/database/database-access.service.js';
+import { SanitizedLoggerService } from '../dist/shared/logging/sanitized-logger.service.js';
+import { AuthContextService } from '../dist/core/auth/auth-context.service.js';
+import { AuthSessionService } from '../dist/core/auth/auth-session.service.js';
+import { AuthTokenService } from '../dist/core/auth/auth-token.service.js';
+import { JwtAuthGuard } from '../dist/core/auth/auth.guard.js';
+import { InvalidAuthTokenError } from '../dist/core/auth/auth.errors.js';
+import { hashInvitationToken } from '../dist/core/guest/guest-token.js';
+import { TenantPanelService } from '../dist/core/tenant-panel/tenant-panel.service.js';
+import { TenantPanelController } from '../dist/core/tenant-panel/tenant-panel.controller.js';
+
+/**
+ * Painel de gestão por imóvel (passo 3): o administrador do imóvel
+ * gere SÓ o seu imóvel — moradores, pontos de chamada QR (módulo
+ * padrão) e QR fixo — e o tenant vem sempre da sessão validada.
+ *
+ * Os testes provam o isolamento: o administrador do imóvel A não
+ * lê nem altera nada do imóvel B (404 nos ids de B, e as listagens
+ * nunca devolvem linhas de B); o dono continua pelo caminho do dono
+ * (401 aqui); morador e porteiro recebem 403.
+ */
+
+const TENANT_A = '11111111-1111-4111-8111-111111111111';
+const TENANT_B = '22222222-2222-4222-8222-222222222222';
+const TENANT_SEASONAL = '33333333-3333-4333-8333-333333333333';
+const TENANT_RESIDENCE = '44444444-4444-4444-8444-444444444444';
+const UNIT_A1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const UNIT_A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab';
+const UNIT_B1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const UNIT_SEASONAL = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const UNIT_RES = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const OWNER_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+const ADMIN_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01';
+const SYNDIC_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02';
+const RESIDENT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03';
+const DOORMAN_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04';
+const INVITED_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05';
+const ADMIN_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+const ADMIN_SEASONAL = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+const ADMIN_RES = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+const MEMBERSHIP_A_ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab01';
+const MEMBERSHIP_A_SYNDIC = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab02';
+const MEMBERSHIP_A_RESIDENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab03';
+const MEMBERSHIP_A_DOORMAN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab04';
+const MEMBERSHIP_A_INVITED = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab05';
+const MEMBERSHIP_B_ADMIN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+const MEMBERSHIP_SEASONAL_ADMIN = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+const MEMBERSHIP_RES_ADMIN = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2';
+const DEV_A1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaac01';
+const DEV_A2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaac02';
+const DEV_A3 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaac03';
+const DEV_B1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbc1';
+const POINT_A_ENTRANCE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaad01';
+const POINT_A_UNIT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaad02';
+const POINT_B_ENTRANCE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbd1';
+const INV_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaae01';
+const INV_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbe1';
+const INV_SEASONAL = 'cccccccc-cccc-4ccc-8ccc-ccccccccccce1';
+const OWNER_EMAIL = 'dono@moravoz.local';
+const QR_IMAGE = 'data:image/png;base64,iVBORw0KGgo=';
+
+function makeTestKeyPair(kid = 'test-kid-1') {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const publicJwk = { ...publicKey.export({ format: 'jwk' }), kid };
+  const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  return { publicKey, privateKey, publicJwk, privatePem };
+}
+
+function createBaseTestEnv(keyPair, overrides = {}) {
+  return {
+    NODE_ENV: 'test',
+    PORT: '3001',
+    CORS_ALLOWED_ORIGINS: 'https://admin.moravoz.local',
+    DATABASE_HOST: '127.0.0.1',
+    DATABASE_PORT: '1',
+    DATABASE_NAME: 'moravoz_test_db',
+    DATABASE_USER: 'moravoz_app',
+    DATABASE_PASSWORD: 'test-only-ephemeral-value',
+    DATABASE_SSL_MODE: 'disable',
+    DATABASE_POOL_MAX: '5',
+    AUTH_JWT_ISSUER: 'moravoz',
+    AUTH_JWT_AUDIENCE: 'moravoz',
+    AUTH_JWT_TTL_SECONDS: '900',
+    AUTH_JWT_PUBLIC_JWK: JSON.stringify(keyPair.publicJwk),
+    AUTH_JWT_PRIVATE_KEY_PEM: keyPair.privatePem,
+    ...overrides,
+  };
+}
+
+function makeStore() {
+  const createdAt = '2026-12-01T10:00:00.000Z';
+  return {
+    organizations: [
+      { id: TENANT_A, name: 'Condomínio A', slug: 'condominio-a', organization_type: 'condominium', status: 'active', timezone: 'America/Sao_Paulo', logo_url: null, address: 'Rua A, 100', latitude: null, longitude: null, plan: 'professional', entrance_photo_url: null, declared_unit_count: 2, created_at: createdAt, updated_at: createdAt },
+      { id: TENANT_B, name: 'Condomínio B', slug: 'condominio-b', organization_type: 'condominium', status: 'active', timezone: 'America/Sao_Paulo', logo_url: null, address: 'Rua B, 200', latitude: null, longitude: null, plan: 'basic', entrance_photo_url: null, declared_unit_count: 1, created_at: createdAt, updated_at: createdAt },
+      { id: TENANT_SEASONAL, name: 'Casa de Temporada S', slug: 'casa-temporada-s', organization_type: 'seasonal_house', status: 'active', timezone: 'America/Sao_Paulo', logo_url: null, address: 'Praia S, 1', latitude: null, longitude: null, plan: 'basic', entrance_photo_url: null, declared_unit_count: null, created_at: createdAt, updated_at: createdAt },
+      { id: TENANT_RESIDENCE, name: 'Residência R', slug: 'residencia-r', organization_type: 'residence', status: 'active', timezone: 'America/Sao_Paulo', logo_url: null, address: 'Rua R, 9', latitude: null, longitude: null, plan: 'basic', entrance_photo_url: null, declared_unit_count: null, created_at: createdAt, updated_at: createdAt },
+    ],
+    users: [
+      { id: OWNER_ID, full_name: 'Dono Teste', email: OWNER_EMAIL, status: 'active' },
+      { id: ADMIN_A, full_name: 'Ana Administradora', email: 'ana@moravoz.local', status: 'active' },
+      { id: SYNDIC_A, full_name: 'Sérgio Síndico', email: 'sergio@moravoz.local', status: 'active' },
+      { id: RESIDENT_A, full_name: 'Maria Moradora', email: 'maria@moravoz.local', status: 'active' },
+      { id: DOORMAN_A, full_name: 'José Porteiro', email: 'jose@moravoz.local', status: 'active' },
+      { id: INVITED_A, full_name: 'Igor Convidado', email: 'igor@moravoz.local', status: 'invited' },
+      { id: ADMIN_B, full_name: 'Bruno Administrador', email: 'bruno@moravoz.local', status: 'active' },
+      { id: ADMIN_SEASONAL, full_name: 'Sónia Temporada', email: 'sonia@moravoz.local', status: 'active' },
+      { id: ADMIN_RES, full_name: 'Rui Residência', email: 'rui@moravoz.local', status: 'active' },
+    ],
+    memberships: [
+      { id: MEMBERSHIP_A_ADMIN, tenant_id: TENANT_A, user_id: ADMIN_A, role: 'org_admin', unit_id: null, status: 'active' },
+      { id: MEMBERSHIP_A_SYNDIC, tenant_id: TENANT_A, user_id: SYNDIC_A, role: 'syndic', unit_id: null, status: 'active' },
+      { id: MEMBERSHIP_A_RESIDENT, tenant_id: TENANT_A, user_id: RESIDENT_A, role: 'resident', unit_id: UNIT_A1, status: 'active' },
+      { id: MEMBERSHIP_A_DOORMAN, tenant_id: TENANT_A, user_id: DOORMAN_A, role: 'doorman', unit_id: null, status: 'active' },
+      { id: MEMBERSHIP_A_INVITED, tenant_id: TENANT_A, user_id: INVITED_A, role: 'resident', unit_id: UNIT_A2, status: 'invited' },
+      { id: MEMBERSHIP_B_ADMIN, tenant_id: TENANT_B, user_id: ADMIN_B, role: 'org_admin', unit_id: null, status: 'active' },
+      { id: MEMBERSHIP_SEASONAL_ADMIN, tenant_id: TENANT_SEASONAL, user_id: ADMIN_SEASONAL, role: 'org_admin', unit_id: null, status: 'active' },
+      { id: MEMBERSHIP_RES_ADMIN, tenant_id: TENANT_RESIDENCE, user_id: ADMIN_RES, role: 'org_admin', unit_id: null, status: 'active' },
+    ],
+    units: [
+      { id: UNIT_A1, tenant_id: TENANT_A, code: '101', unit_type: 'apartment', status: 'active', created_at: createdAt },
+      { id: UNIT_A2, tenant_id: TENANT_A, code: '102', unit_type: 'apartment', status: 'active', created_at: createdAt },
+      { id: UNIT_B1, tenant_id: TENANT_B, code: '201', unit_type: 'apartment', status: 'active', created_at: createdAt },
+      { id: UNIT_SEASONAL, tenant_id: TENANT_SEASONAL, code: 'UNICA', unit_type: 'house', status: 'active', created_at: createdAt },
+      { id: UNIT_RES, tenant_id: TENANT_RESIDENCE, code: 'UNICA', unit_type: 'house', status: 'active', created_at: createdAt },
+    ],
+    gateDevices: [
+      { id: DEV_A1, tenant_id: TENANT_A, name: 'Portão A1', device_code: 'DEV-A1', hardware_uid: 'hw-a1', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: new Date().toISOString(), created_at: createdAt, updated_at: createdAt },
+      { id: DEV_A2, tenant_id: TENANT_A, name: 'Portão A2 desligado', device_code: 'DEV-A2', hardware_uid: 'hw-a2', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'disabled', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
+      { id: DEV_A3, tenant_id: TENANT_A, name: 'Portão A3 revogado', device_code: 'DEV-A3', hardware_uid: 'hw-a3', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'revoked', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
+      { id: DEV_B1, tenant_id: TENANT_B, name: 'Portão B1', device_code: 'DEV-B1', hardware_uid: 'hw-b1', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
+    ],
+    qrPoints: [
+      { id: POINT_A_ENTRANCE, tenant_id: TENANT_A, unit_id: null, point_scope: 'condominium_entrance', label: 'Portaria — Condomínio A', public_token: 'pt-a-entrance', default_gate_device_id: null, status: 'active', created_at: createdAt, updated_at: createdAt },
+      { id: POINT_A_UNIT, tenant_id: TENANT_A, unit_id: UNIT_A1, point_scope: 'unit_direct', label: 'Portaria — Unidade 101', public_token: 'pt-a-unit', default_gate_device_id: DEV_A1, status: 'active', created_at: createdAt, updated_at: createdAt },
+      { id: POINT_B_ENTRANCE, tenant_id: TENANT_B, unit_id: null, point_scope: 'condominium_entrance', label: 'Portaria — Condomínio B', public_token: 'pt-b-entrance', default_gate_device_id: null, status: 'active', created_at: createdAt, updated_at: createdAt },
+    ],
+    fixedInvitations: [
+      { id: INV_A, tenant_id: TENANT_A, unit_id: null, invited_email: 'ana@moravoz.local', invited_full_name: 'Ana Administradora', target_role: 'resident_owner', status: 'approved', activation_token_hash: 'hash-a', invited_by_user_id: ADMIN_A, invited_by_membership_id: MEMBERSHIP_A_ADMIN, expires_at: '2031-12-01T00:00:00.000Z', is_fixed_qr_invitation: true, is_fixed_seasonal_invitation: false, qr_image_data_url: null, created_at: createdAt, revoked_by_user_id: null, revoked_by_membership_id: null, revoked_at: null },
+      { id: INV_B, tenant_id: TENANT_B, unit_id: null, invited_email: 'bruno@moravoz.local', invited_full_name: 'Bruno Administrador', target_role: 'resident_owner', status: 'approved', activation_token_hash: 'hash-b', invited_by_user_id: ADMIN_B, invited_by_membership_id: MEMBERSHIP_B_ADMIN, expires_at: '2031-12-01T00:00:00.000Z', is_fixed_qr_invitation: true, is_fixed_seasonal_invitation: false, qr_image_data_url: null, created_at: createdAt, revoked_by_user_id: null, revoked_by_membership_id: null, revoked_at: null },
+      { id: INV_SEASONAL, tenant_id: TENANT_SEASONAL, unit_id: UNIT_SEASONAL, invited_email: 'sonia@moravoz.local', invited_full_name: 'Sónia Temporada', target_role: 'resident_owner', status: 'approved', activation_token_hash: 'hash-s', invited_by_user_id: ADMIN_SEASONAL, invited_by_membership_id: MEMBERSHIP_SEASONAL_ADMIN, expires_at: '2031-12-01T00:00:00.000Z', is_fixed_qr_invitation: false, is_fixed_seasonal_invitation: true, qr_image_data_url: null, created_at: createdAt, revoked_by_user_id: null, revoked_by_membership_id: null, revoked_at: null },
+    ],
+  };
+}
+
+function createFakeAppPool(store) {
+  let seq = 0;
+  const nowIso = () => {
+    seq += 1;
+    return new Date(Date.now() + seq).toISOString();
+  };
+  let idCounter = 1000;
+  const nextId = () => {
+    idCounter += 1;
+    return `00000000-0000-4000-8000-${String(idCounter).padStart(12, '0')}`;
+  };
+
+  function orgViewRow(org) {
+    const unitCount = store.units.filter(
+      (u) => u.tenant_id === org.id && u.status === 'active',
+    ).length;
+    const residentCount = store.memberships.filter(
+      (m) =>
+        m.tenant_id === org.id &&
+        m.status === 'active' &&
+        ['resident_owner', 'resident', 'dependent'].includes(m.role),
+    ).length;
+    const deviceCount = store.gateDevices.filter(
+      (d) => d.tenant_id === org.id && d.status !== 'revoked',
+    ).length;
+    const onlineDeviceCount = store.gateDevices.filter(
+      (d) =>
+        d.tenant_id === org.id &&
+        d.status === 'active' &&
+        d.last_seen_at !== null &&
+        Date.now() - new Date(d.last_seen_at).getTime() < 5 * 60 * 1000,
+    ).length;
+    return {
+      ...org,
+      unit_count: unitCount,
+      resident_count: residentCount,
+      device_count: deviceCount,
+      online_device_count: onlineDeviceCount,
+    };
+  }
+
+  function pointViewRow(point) {
+    const unit = point.unit_id
+      ? store.units.find((u) => u.id === point.unit_id)
+      : null;
+    const device = point.default_gate_device_id
+      ? store.gateDevices.find((d) => d.id === point.default_gate_device_id)
+      : null;
+    return {
+      id: point.id,
+      label: point.label,
+      point_scope: point.point_scope,
+      unit_id: point.unit_id,
+      unit_code: unit ? unit.code : null,
+      default_gate_device_id: point.default_gate_device_id,
+      default_gate_device_name: device ? device.name : null,
+      status: point.status,
+    };
+  }
+
+  function handleTenantPanelQuery(text, params) {
+    // -- tenant-panel:get-organization
+    if (text.includes('tenant-panel:get-organization')) {
+      const org = store.organizations.find(
+        (o) => o.id === params[0] && o.status === 'active',
+      );
+      return { rows: org ? [orgViewRow(org)] : [], rowCount: org ? 1 : 0 };
+    }
+    // -- tenant-panel:list-members
+    if (text.includes('tenant-panel:list-members')) {
+      const rows = store.memberships
+        .filter((m) => m.tenant_id === params[0])
+        .map((m) => {
+          const user = store.users.find((u) => u.id === m.user_id);
+          const unit = m.unit_id
+            ? store.units.find((u) => u.id === m.unit_id)
+            : null;
+          return {
+            user_id: m.user_id,
+            full_name: user ? user.full_name : '',
+            email: user ? user.email : '',
+            role: m.role,
+            unit_id: m.unit_id,
+            unit_code: unit ? unit.code : null,
+            status: m.status,
+          };
+        })
+        .sort((a, b) =>
+          a.status.localeCompare(b.status) ||
+          a.full_name.localeCompare(b.full_name) ||
+          a.email.localeCompare(b.email),
+        );
+      return { rows, rowCount: rows.length };
+    }
+    // -- tenant-panel:list-qr-points
+    if (text.includes('tenant-panel:list-qr-points')) {
+      const rows = store.qrPoints
+        .filter((p) => p.tenant_id === params[0] && p.status === 'active')
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .map(pointViewRow);
+      return { rows, rowCount: rows.length };
+    }
+    // -- tenant-panel:read-qr-point
+    if (text.includes('tenant-panel:read-qr-point')) {
+      const point = store.qrPoints.find(
+        (p) =>
+          p.tenant_id === params[0] && p.id === params[1] && p.status === 'active',
+      );
+      return {
+        rows: point ? [pointViewRow(point)] : [],
+        rowCount: point ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:read-gate-device
+    if (text.includes('tenant-panel:read-gate-device')) {
+      const device = store.gateDevices.find(
+        (d) =>
+          d.tenant_id === params[0] && d.id === params[1] && d.status !== 'revoked',
+      );
+      return {
+        rows: device ? [{ id: device.id, status: device.status }] : [],
+        rowCount: device ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:set-qr-point-default-device
+    if (text.includes('tenant-panel:set-qr-point-default-device')) {
+      const point = store.qrPoints.find(
+        (p) =>
+          p.tenant_id === params[0] && p.id === params[1] && p.status === 'active',
+      );
+      if (!point) {
+        return { rows: [], rowCount: 0 };
+      }
+      point.default_gate_device_id = params[2];
+      point.updated_at = nowIso();
+      return { rows: [{ id: point.id }], rowCount: 1 };
+    }
+    // -- tenant-panel:get-qr-invitation
+    if (text.includes('tenant-panel:get-qr-invitation')) {
+      const seasonal = text.includes('is_fixed_seasonal_invitation');
+      const rows = store.fixedInvitations
+        .filter(
+          (i) =>
+            i.tenant_id === params[0] &&
+            i.status === 'approved' &&
+            (seasonal ? i.is_fixed_seasonal_invitation : i.is_fixed_qr_invitation),
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const row = rows[0];
+      return {
+        rows: row
+          ? [{ expires_at: row.expires_at, qr_image_data_url: row.qr_image_data_url }]
+          : [],
+        rowCount: row ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:issuer-contact
+    if (text.includes('tenant-panel:issuer-contact')) {
+      const user = store.users.find((u) => u.id === params[0]);
+      return {
+        rows: user ? [{ full_name: user.full_name, email: user.email }] : [],
+        rowCount: user ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:admin-membership
+    if (text.includes('tenant-panel:admin-membership')) {
+      const membership = store.memberships.find(
+        (m) =>
+          m.tenant_id === params[0] &&
+          m.user_id === params[1] &&
+          m.role === params[2] &&
+          m.status === 'active',
+      );
+      return {
+        rows: membership ? [{ id: membership.id }] : [],
+        rowCount: membership ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:list-org-units-with-code
+    if (text.includes('tenant-panel:list-org-units-with-code')) {
+      const rows = store.units
+        .filter((u) => u.tenant_id === params[0] && u.status === 'active')
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .map((u) => ({ id: u.id, code: u.code }));
+      return { rows, rowCount: rows.length };
+    }
+    // -- tenant-panel:get-active-unit
+    if (text.includes('tenant-panel:get-active-unit')) {
+      const unit = store.units.find(
+        (u) => u.tenant_id === params[0] && u.id === params[1] && u.status === 'active',
+      );
+      return {
+        rows: unit ? [{ id: unit.id, code: unit.code }] : [],
+        rowCount: unit ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:insert-single-unit
+    if (text.includes('tenant-panel:insert-single-unit')) {
+      const unit = {
+        id: nextId(),
+        tenant_id: params[0],
+        code: 'UNICA',
+        unit_type: 'house',
+        status: 'active',
+        created_at: nowIso(),
+      };
+      store.units.push(unit);
+      return { rows: [{ id: unit.id }], rowCount: 1 };
+    }
+    // -- tenant-panel:check-qr-point
+    if (text.includes('tenant-panel:check-qr-point')) {
+      const point = store.qrPoints.find(
+        (p) =>
+          p.tenant_id === params[0] &&
+          p.point_scope === params[1] &&
+          p.status === 'active' &&
+          (params[2] === null ? p.unit_id === null : p.unit_id === params[2]),
+      );
+      return {
+        rows: point ? [{ id: point.id }] : [],
+        rowCount: point ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:insert-qr-point
+    if (text.includes('tenant-panel:insert-qr-point')) {
+      store.qrPoints.push({
+        id: nextId(),
+        tenant_id: params[0],
+        unit_id: params[1],
+        point_scope: params[2],
+        label: params[3],
+        public_token: params[4],
+        default_gate_device_id: null,
+        status: 'active',
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      });
+      return { rows: [], rowCount: 0 };
+    }
+    // -- tenant-panel:revoke-fixed-qr-invitation
+    if (text.includes('tenant-panel:revoke-fixed-qr-invitation')) {
+      for (const invitation of store.fixedInvitations) {
+        if (
+          invitation.tenant_id === params[0] &&
+          invitation.is_fixed_qr_invitation &&
+          invitation.status === 'approved'
+        ) {
+          invitation.status = 'revoked';
+          invitation.revoked_by_user_id = params[1];
+          invitation.revoked_by_membership_id = params[2];
+          invitation.revoked_at = nowIso();
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    // -- tenant-panel:revoke-fixed-invitation
+    if (text.includes('tenant-panel:revoke-fixed-invitation')) {
+      for (const invitation of store.fixedInvitations) {
+        if (
+          invitation.tenant_id === params[0] &&
+          invitation.unit_id === params[1] &&
+          invitation.is_fixed_seasonal_invitation &&
+          invitation.status === 'approved'
+        ) {
+          invitation.status = 'revoked';
+          invitation.revoked_by_user_id = params[2];
+          invitation.revoked_by_membership_id = params[3];
+          invitation.revoked_at = nowIso();
+        }
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    // -- tenant-panel:insert-fixed-qr-invitation
+    if (text.includes('tenant-panel:insert-fixed-qr-invitation')) {
+      const [tenantId, unitId, email, fullName, hash, byUser, byMembership, expiresAt] = params;
+      store.fixedInvitations.push({
+        id: nextId(),
+        tenant_id: tenantId,
+        unit_id: unitId,
+        invited_email: email,
+        invited_full_name: fullName,
+        target_role: 'resident_owner',
+        status: 'approved',
+        activation_token_hash: hash,
+        invited_by_user_id: byUser,
+        invited_by_membership_id: byMembership,
+        expires_at: expiresAt,
+        is_fixed_qr_invitation: true,
+        is_fixed_seasonal_invitation: false,
+        qr_image_data_url: null,
+        created_at: nowIso(),
+        revoked_by_user_id: null,
+        revoked_by_membership_id: null,
+        revoked_at: null,
+      });
+      return { rows: [], rowCount: 0 };
+    }
+    // -- tenant-panel:insert-fixed-invitation
+    if (text.includes('tenant-panel:insert-fixed-invitation')) {
+      const [tenantId, unitId, email, fullName, hash, byUser, byMembership, expiresAt] = params;
+      store.fixedInvitations.push({
+        id: nextId(),
+        tenant_id: tenantId,
+        unit_id: unitId,
+        invited_email: email,
+        invited_full_name: fullName,
+        target_role: 'resident_owner',
+        status: 'approved',
+        activation_token_hash: hash,
+        invited_by_user_id: byUser,
+        invited_by_membership_id: byMembership,
+        expires_at: expiresAt,
+        is_fixed_qr_invitation: false,
+        is_fixed_seasonal_invitation: true,
+        qr_image_data_url: null,
+        created_at: nowIso(),
+        revoked_by_user_id: null,
+        revoked_by_membership_id: null,
+        revoked_at: null,
+      });
+      return { rows: [], rowCount: 0 };
+    }
+    // -- tenant-panel:save-qr-image
+    if (text.includes('tenant-panel:save-qr-image')) {
+      const rows = store.fixedInvitations
+        .filter(
+          (i) =>
+            i.tenant_id === params[0] &&
+            (i.is_fixed_qr_invitation || i.is_fixed_seasonal_invitation) &&
+            i.status === 'approved',
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const row = rows[0];
+      if (!row) {
+        return { rows: [], rowCount: 0 };
+      }
+      row.qr_image_data_url = params[1];
+      return { rows: [{ id: row.id }], rowCount: 1 };
+    }
+    return null;
+  }
+
+  function makeClient() {
+    const state = { scope: '' };
+    return {
+      isBroken: () => false,
+      async query(text, params = []) {
+        if (text === 'BEGIN' || text === 'COMMIT' || text === 'ROLLBACK') {
+          return { rows: [], rowCount: 0 };
+        }
+        if (text === 'DISCARD ALL') {
+          state.scope = '';
+          return { rows: [], rowCount: 0 };
+        }
+        if (text.startsWith('SELECT set_config($1, $2, true)')) {
+          const [k1, v1, k2, v2] = params;
+          if (k1 === 'app.current_access_scope') state.scope = v1;
+          if (k2 === 'app.current_access_scope') state.scope = v2;
+          return { rows: [{ set_config: v1 }], rowCount: 1 };
+        }
+        if (state.scope !== 'tenant') {
+          return { rows: [], rowCount: 0 };
+        }
+
+        const tenantPanel = handleTenantPanelQuery(text, params);
+        if (tenantPanel) {
+          return tenantPanel;
+        }
+
+        // Validação do vínculo ativo da sessão (withNeonValidatedSession).
+        if (text.includes('FROM moravoz_core.organization_memberships')) {
+          const [tenantId, userId, role, unitId] = params;
+          const membership = store.memberships.find(
+            (m) =>
+              m.tenant_id === tenantId &&
+              m.user_id === userId &&
+              m.role === role &&
+              m.status === 'active' &&
+              (m.unit_id === unitId || (unitId === null && m.unit_id === null)),
+          );
+          if (!membership) {
+            return { rows: [], rowCount: 0 };
+          }
+          const org = store.organizations.find((o) => o.id === tenantId);
+          if (!org || org.status !== 'active') {
+            return { rows: [], rowCount: 0 };
+          }
+          const user = store.users.find((u) => u.id === userId);
+          if (!user || user.status !== 'active') {
+            return { rows: [], rowCount: 0 };
+          }
+          return { rows: [{ unit_id: membership.unit_id }], rowCount: 1 };
+        }
+        throw new Error(`SQL inesperado (pool app): ${text}`);
+      },
+      release() {},
+    };
+  }
+
+  return {
+    isConfigured: () => true,
+    async checkHealth() {
+      return { status: 'up', latencyMs: 1 };
+    },
+    async connect() {
+      return makeClient();
+    },
+    nextId,
+    nowIso,
+  };
+}
+
+function makeStack() {
+  const store = makeStore();
+  const keyPair = makeTestKeyPair();
+  const config = validateBackendEnv(createBaseTestEnv(keyPair));
+  const configService = new AppConfigService(config);
+  const tokenService = new AuthTokenService(configService);
+  const tenantContext = new TenantContextService();
+  const logger = new SanitizedLoggerService(tenantContext);
+  const authContext = new AuthContextService();
+  const appPool = createFakeAppPool(store);
+  const dbAccess = new DatabaseAccessService(
+    appPool,
+    tenantContext,
+    logger,
+    undefined,
+  );
+  const authSessionService = new AuthSessionService(
+    tokenService,
+    dbAccess,
+    authContext,
+    tenantContext,
+  );
+  const tenantPanelService = new TenantPanelService(authSessionService);
+  const tenantPanelController = new TenantPanelController(tenantPanelService);
+  const guard = new JwtAuthGuard(tokenService);
+  return {
+    tokenService,
+    authSessionService,
+    tenantPanelService,
+    tenantPanelController,
+    guard,
+    store,
+    nextId: appPool.nextId,
+  };
+}
+
+function ownerToken(tokenService) {
+  return tokenService.signAuthToken({
+    userId: OWNER_ID,
+    tenantId: null,
+    role: 'global_admin',
+  });
+}
+
+function tenantToken(tokenService, userId, tenantId, role, unitId) {
+  return tokenService.signAuthToken({
+    userId,
+    tenantId,
+    role,
+    unitId: unitId ?? null,
+  });
+}
+
+function fakeHttpRequest(token) {
+  return {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+    authSession: undefined,
+    authToken: token,
+  };
+}
+
+function fakeExecutionContext(request) {
+  return {
+    switchToHttp: () => ({ getRequest: () => request }),
+  };
+}
+
+function httpStatus(error) {
+  return error instanceof HttpException ? error.getStatus() : null;
+}
+
+// ---------------------------------------------------------------------------
+// Papel da sessão (withTenantAdminSession)
+// ---------------------------------------------------------------------------
+
+test('1. Token do dono (global_admin) recebe 401 no painel do imóvel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  await assert.rejects(
+    () => tenantPanelService.getOrganization(ownerToken(tokenService)),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+});
+
+test('2. Morador (resident) recebe 403 no painel do imóvel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'resident', UNIT_A1);
+  await assert.rejects(
+    () => tenantPanelService.getOrganization(token),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+});
+
+test('3. Porteiro (doorman) recebe 403 no painel do imóvel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, DOORMAN_A, TENANT_A, 'doorman', null);
+  await assert.rejects(
+    () => tenantPanelService.listMembers(token),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+});
+
+test('4. Token com papel que não corresponde ao vínculo no banco recebe 401', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  // Maria é resident do imóvel A; o token diz org_admin.
+  const token = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () => tenantPanelService.getOrganization(token),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+});
+
+test('5. JwtAuthGuard rejeita o pedido sem token com 401', async () => {
+  const { guard } = makeStack();
+  const request = fakeHttpRequest(null);
+  assert.throws(
+    () => guard.canActivate(fakeExecutionContext(request)),
+    (error) => error instanceof HttpException && httpStatus(error) === 401,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Resumo do imóvel e moradores
+// ---------------------------------------------------------------------------
+
+test('6. org_admin vê o resumo do seu imóvel, com contagens', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const org = await tenantPanelService.getOrganization(token);
+  assert.equal(org.id, TENANT_A);
+  assert.equal(org.name, 'Condomínio A');
+  assert.equal(org.type, 'condominium');
+  assert.equal(org.unitCount, 2);
+  assert.equal(org.residentCount, 1); // só o vínculo ativo; o convidado (invited) não conta
+  assert.equal(org.deviceCount, 2);
+  assert.equal(org.onlineDeviceCount, 1);
+});
+
+test('7. Síndico também gere o imóvel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, SYNDIC_A, TENANT_A, 'syndic', null);
+  const org = await tenantPanelService.getOrganization(token);
+  assert.equal(org.id, TENANT_A);
+});
+
+test('8. listMembers devolve só os vínculos do próprio imóvel, com unidade e estado', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const members = await tenantPanelService.listMembers(token);
+  assert.equal(members.length, 5);
+  assert.ok(members.every((m) => m.email !== 'bruno@moravoz.local'));
+  const resident = members.find((m) => m.email === 'maria@moravoz.local');
+  assert.equal(resident.role, 'resident');
+  assert.equal(resident.unitCode, '101');
+  assert.equal(resident.status, 'active');
+  const invited = members.find((m) => m.email === 'igor@moravoz.local');
+  assert.equal(invited.status, 'invited');
+  assert.equal(invited.unitCode, '102');
+  const admin = members.find((m) => m.email === 'ana@moravoz.local');
+  assert.equal(admin.role, 'org_admin');
+  assert.equal(admin.unitId, null);
+});
+
+test('9. listMembers do imóvel B não vê membros do imóvel A', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_B, TENANT_B, 'org_admin', null);
+  const members = await tenantPanelService.listMembers(token);
+  assert.equal(members.length, 1);
+  assert.equal(members[0].email, 'bruno@moravoz.local');
+});
+
+// ---------------------------------------------------------------------------
+// Pontos de chamada QR (módulo padrão)
+// ---------------------------------------------------------------------------
+
+test('10. listQrCallPoints devolve só os pontos do próprio imóvel, com o módulo padrão', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const points = await tenantPanelService.listQrCallPoints(token);
+  assert.equal(points.length, 2);
+  const entrance = points.find((p) => p.id === POINT_A_ENTRANCE);
+  assert.equal(entrance.pointScope, 'condominium_entrance');
+  assert.equal(entrance.unitId, null);
+  assert.equal(entrance.defaultGateDeviceId, null);
+  const unit = points.find((p) => p.id === POINT_A_UNIT);
+  assert.equal(unit.pointScope, 'unit_direct');
+  assert.equal(unit.unitCode, '101');
+  assert.equal(unit.defaultGateDeviceId, DEV_A1);
+  assert.equal(unit.defaultGateDeviceName, 'Portão A1');
+});
+
+test('11. Mudar o módulo padrão do ponto da portaria e depois limpar', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const updated = await tenantPanelService.setQrCallPointDefaultDevice(
+    token,
+    POINT_A_ENTRANCE,
+    { deviceId: DEV_A1 },
+  );
+  assert.equal(updated.id, POINT_A_ENTRANCE);
+  assert.equal(updated.defaultGateDeviceId, DEV_A1);
+  assert.equal(updated.defaultGateDeviceName, 'Portão A1');
+  const point = store.qrPoints.find((p) => p.id === POINT_A_ENTRANCE);
+  assert.equal(point.default_gate_device_id, DEV_A1);
+  const cleared = await tenantPanelService.setQrCallPointDefaultDevice(
+    token,
+    POINT_A_ENTRANCE,
+    { deviceId: null },
+  );
+  assert.equal(cleared.defaultGateDeviceId, null);
+  assert.equal(cleared.defaultGateDeviceName, null);
+});
+
+test('12. Mudar o módulo padrão de um ponto de outro imóvel responde 404', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(token, POINT_B_ENTRANCE, {
+        deviceId: DEV_A1,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 404,
+  );
+});
+
+test('13. Mudar o módulo padrão para um módulo de outro imóvel responde 404', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(token, POINT_A_ENTRANCE, {
+        deviceId: DEV_B1,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 404,
+  );
+});
+
+test('14. Módulo revogado como padrão responde 404; módulo desligado responde 400', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(token, POINT_A_ENTRANCE, {
+        deviceId: DEV_A3,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 404,
+  );
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(token, POINT_A_ENTRANCE, {
+        deviceId: DEV_A2,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 400,
+  );
+});
+
+test('15. Corpo inválido do módulo padrão responde 400; morador recebe 403', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(token, POINT_A_ENTRANCE, {
+        deviceId: 42,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 400,
+  );
+  const residentToken = tenantToken(
+    tokenService,
+    RESIDENT_A,
+    TENANT_A,
+    'resident',
+    UNIT_A1,
+  );
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(residentToken, POINT_A_ENTRANCE, {
+        deviceId: DEV_A1,
+      }),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// QR fixo do imóvel
+// ---------------------------------------------------------------------------
+
+test('16. getQrInvitation devolve o QR existente; sem QR, exists=false', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const tokenA = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const statusA = await tenantPanelService.getQrInvitation(tokenA);
+  assert.equal(statusA.exists, true);
+  assert.equal(statusA.expiresAt, '2031-12-01T00:00:00.000Z');
+  assert.equal(statusA.qrImageDataUrl, null);
+  // A residência R ainda não tem QR fixo.
+  const tokenR = tenantToken(tokenService, ADMIN_RES, TENANT_RESIDENCE, 'org_admin', null);
+  const statusR = await tenantPanelService.getQrInvitation(tokenR);
+  assert.equal(statusR.exists, false);
+  assert.equal(statusR.expiresAt, null);
+});
+
+test('17. getQrInvitation da casa de temporada lê o convite fixo de temporada', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(
+    tokenService,
+    ADMIN_SEASONAL,
+    TENANT_SEASONAL,
+    'org_admin',
+    null,
+  );
+  const status = await tenantPanelService.getQrInvitation(token);
+  assert.equal(status.exists, true);
+  assert.equal(status.expiresAt, '2031-12-01T00:00:00.000Z');
+});
+
+test('18. Gerar o QR do condomínio revoga o anterior e reutiliza o ponto da portaria', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const invitation = await tenantPanelService.createQrInvitation(token, {});
+  assert.ok(invitation.token.length >= 32);
+  assert.equal(invitation.url, `/?convite=${invitation.token}`);
+  const old = store.fixedInvitations.find((i) => i.id === INV_A);
+  assert.equal(old.status, 'revoked');
+  assert.equal(old.revoked_by_user_id, ADMIN_A);
+  assert.equal(old.revoked_by_membership_id, MEMBERSHIP_A_ADMIN);
+  const created = store.fixedInvitations.find(
+    (i) => i.tenant_id === TENANT_A && i.status === 'approved',
+  );
+  assert.ok(created);
+  assert.equal(created.is_fixed_qr_invitation, true);
+  assert.equal(created.unit_id, null);
+  assert.equal(
+    created.activation_token_hash,
+    hashInvitationToken(invitation.token),
+  );
+  // O QR do outro imóvel não foi tocado.
+  const other = store.fixedInvitations.find((i) => i.id === INV_B);
+  assert.equal(other.status, 'approved');
+  // O ponto da portaria foi reutilizado, não duplicado.
+  const entrances = store.qrPoints.filter(
+    (p) =>
+      p.tenant_id === TENANT_A &&
+      p.point_scope === 'condominium_entrance' &&
+      p.status === 'active',
+  );
+  assert.equal(entrances.length, 1);
+});
+
+test('19. Gerar o QR de uma unidade do condomínio cria o ponto unit_direct', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const invitation = await tenantPanelService.createQrInvitation(token, {
+    unitId: UNIT_A2,
+  });
+  assert.ok(invitation.token.length >= 32);
+  const created = store.fixedInvitations.find(
+    (i) =>
+      i.tenant_id === TENANT_A &&
+      i.status === 'approved' &&
+      i.unit_id === UNIT_A2,
+  );
+  assert.ok(created);
+  const point = store.qrPoints.find(
+    (p) =>
+      p.tenant_id === TENANT_A &&
+      p.unit_id === UNIT_A2 &&
+      p.point_scope === 'unit_direct' &&
+      p.status === 'active',
+  );
+  assert.ok(point);
+});
+
+test('20. Gerar o QR de unidade de outro imóvel responde 404', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () => tenantPanelService.createQrInvitation(token, { unitId: UNIT_B1 }),
+    (error) => error instanceof HttpException && httpStatus(error) === 404,
+  );
+});
+
+test('21. Gerar o QR da residência usa a unidade única e cria o ponto', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_RES, TENANT_RESIDENCE, 'org_admin', null);
+  const invitation = await tenantPanelService.createQrInvitation(token, {});
+  assert.ok(invitation.token.length >= 32);
+  const created = store.fixedInvitations.find(
+    (i) => i.tenant_id === TENANT_RESIDENCE && i.status === 'approved',
+  );
+  assert.ok(created);
+  assert.equal(created.unit_id, UNIT_RES);
+  const point = store.qrPoints.find(
+    (p) =>
+      p.tenant_id === TENANT_RESIDENCE &&
+      p.point_scope === 'unit_direct' &&
+      p.status === 'active',
+  );
+  assert.ok(point);
+  const status = await tenantPanelService.getQrInvitation(token);
+  assert.equal(status.exists, true);
+});
+
+test('22. Gerar o QR da casa de temporada revoga o convite de temporada anterior e não cria ponto', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(
+    tokenService,
+    ADMIN_SEASONAL,
+    TENANT_SEASONAL,
+    'org_admin',
+    null,
+  );
+  const invitation = await tenantPanelService.createQrInvitation(token, {});
+  assert.ok(invitation.token.length >= 32);
+  const old = store.fixedInvitations.find((i) => i.id === INV_SEASONAL);
+  assert.equal(old.status, 'revoked');
+  const created = store.fixedInvitations.find(
+    (i) => i.tenant_id === TENANT_SEASONAL && i.status === 'approved',
+  );
+  assert.ok(created);
+  assert.equal(created.is_fixed_seasonal_invitation, true);
+  assert.equal(created.unit_id, UNIT_SEASONAL);
+  // A casa de temporada não usa ponto de chamada (senha da estadia).
+  const points = store.qrPoints.filter((p) => p.tenant_id === TENANT_SEASONAL);
+  assert.equal(points.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Imagem do QR fixo
+// ---------------------------------------------------------------------------
+
+test('23. Guardar a imagem do QR no convite fixo aprovado mais recente', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const result = await tenantPanelService.saveQrInvitationImage(token, {
+    qrImageDataUrl: QR_IMAGE,
+  });
+  assert.deepEqual(result, { saved: true });
+  const invitation = store.fixedInvitations.find((i) => i.id === INV_A);
+  assert.equal(invitation.qr_image_data_url, QR_IMAGE);
+  const status = await tenantPanelService.getQrInvitation(token);
+  assert.equal(status.qrImageDataUrl, QR_IMAGE);
+});
+
+test('24. Guardar imagem sem QR fixo responde 404; imagem inválida responde 400', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const tokenR = tenantToken(tokenService, ADMIN_RES, TENANT_RESIDENCE, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.saveQrInvitationImage(tokenR, {
+        qrImageDataUrl: QR_IMAGE,
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 404,
+  );
+  const tokenA = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.saveQrInvitationImage(tokenA, {
+        qrImageDataUrl: 'data:image/jpeg;base64,abcd',
+      }),
+    (error) => error instanceof HttpException && httpStatus(error) === 400,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Controlador (passagem do token)
+// ---------------------------------------------------------------------------
+
+test('25. O controlador /tenant devolve o resumo do imóvel do token', async () => {
+  const { tokenService, tenantPanelController, guard } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const request = fakeHttpRequest(token);
+  assert.equal(guard.canActivate(fakeExecutionContext(request)), true);
+  const org = await tenantPanelController.getOrganization(request);
+  assert.equal(org.id, TENANT_A);
+  assert.equal(org.name, 'Condomínio A');
+});

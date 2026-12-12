@@ -1,4 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import type { TenantScopedContext } from '../tenancy/tenant-context.interface';
 import { TenantContextService } from '../tenancy/tenant-context.service';
 import { DatabaseAccessService } from '../database/database-access.service';
@@ -236,6 +239,43 @@ export class AuthSessionService {
         }),
       ),
     );
+  }
+
+  /**
+   * Validação da sessão do administrador do imóvel (passo 3: painel
+   * de gestão por imóvel).
+   *
+   * - Só aceita sessões de tenant com papel `org_admin` ou `syndic`
+   *   (token do proprietário → 401, como em
+   *   `withNeonValidatedSession`; outro papel de tenant → 403, como
+   *   em `requireTenantInviter` / `requireManageRole`);
+   * - o vínculo ativo é confirmado no banco e a operação corre na
+   *   transação do tenant (`withNeonValidatedSession`), por isso o
+   *   RLS restringe tudo ao tenant da sessão;
+   * - o tenant NUNCA vem da URL, do corpo nem da query: vem da
+   *   sessão validada. Um administrador do imóvel A não consegue
+   *   pedir dados do imóvel B — não há parâmetro nenhum para o
+   *   fazer, e a transação do tenant nem sequer vê as linhas de B.
+   */
+  async withTenantAdminSession<T>(
+    rawToken: string,
+    operation: (
+      executor: QueryExecutor,
+      session: VerifiedAuthSession,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const session = this.authTokenService.verifyAuthToken(rawToken);
+    if (session.role === 'global_admin' || session.tenantId === null) {
+      throw new InvalidAuthTokenError(
+        'Sessão do proprietário não dá acesso ao painel do imóvel.',
+      );
+    }
+    if (session.role !== 'org_admin' && session.role !== 'syndic') {
+      throw new ForbiddenException(
+        'O seu papel não permite gerir este imóvel.',
+      );
+    }
+    return this.withNeonValidatedSession(rawToken, operation);
   }
 
   /**

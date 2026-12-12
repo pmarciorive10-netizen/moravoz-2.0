@@ -1113,7 +1113,7 @@ export async function revokeAdminInvitation(
 async function tenantRequest<T>(
   token: string,
   path: string,
-  method: 'GET' | 'POST' | 'DELETE',
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   body?: unknown,
 ): Promise<T> {
   return withAuthRetry(token, async (activeToken) => {
@@ -1177,6 +1177,180 @@ export async function revokeMobileInvitation(
   return tenantRequest<{ revoked: boolean }>(
     token,
     `/mobile/invitations/${encodeURIComponent(invitationId)}`,
+    'DELETE',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Painel de gestão por imóvel (passo 3, /tenant/*)
+// ---------------------------------------------------------------------------
+//
+// O painel é sempre do imóvel da sessão (org_admin/síndico): nenhum
+// pedido leva o imóvel na URL — o backend tira o tenant do token.
+// Os convites de moradores e os códigos de acesso reutilizam os
+// endpoints de tenant que já existem (/mobile/invitations e
+// /mobile/access-codes); só o resumo, os membros, os pontos de
+// chamada QR e o QR fixo têm endpoints novos (/tenant/*).
+
+/** Um vínculo do imóvel (morador, síndico, porteiro, convidado). */
+export interface TenantMember {
+  readonly userId: string;
+  readonly fullName: string;
+  readonly email: string;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
+  /** `active` (membro) ou `invited` (convite pendente). */
+  readonly status: string;
+}
+
+/** Um ponto de chamada QR com o módulo padrão atual, se houver. */
+export interface TenantQrCallPoint {
+  readonly id: string;
+  readonly label: string;
+  readonly pointScope: 'condominium_entrance' | 'unit_direct';
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
+  readonly defaultGateDeviceId: string | null;
+  readonly defaultGateDeviceName: string | null;
+  readonly status: string;
+}
+
+/** Um módulo do portão com estado online (GET /gate/devices). */
+export interface TenantGateDevice {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly provider: 'mqtt' | 'tuya';
+  readonly status: string;
+  readonly online: boolean;
+  readonly lastSeenAt: string | null;
+}
+
+/** GET /tenant/organization (resumo do imóvel da sessão). */
+export async function getTenantOrganization(
+  token: string,
+): Promise<Organization> {
+  return tenantRequest<Organization>(token, '/tenant/organization', 'GET');
+}
+
+/** GET /tenant/members (vínculos do imóvel da sessão). */
+export async function listTenantMembers(
+  token: string,
+): Promise<readonly TenantMember[]> {
+  return tenantRequest<readonly TenantMember[]>(token, '/tenant/members', 'GET');
+}
+
+/** GET /tenant/qr-points (pontos de chamada QR do imóvel). */
+export async function listTenantQrPoints(
+  token: string,
+): Promise<readonly TenantQrCallPoint[]> {
+  return tenantRequest<readonly TenantQrCallPoint[]>(
+    token,
+    '/tenant/qr-points',
+    'GET',
+  );
+}
+
+/**
+ * PATCH /tenant/qr-points/:pointId/default-device. `deviceId: null`
+ * limpa o padrão do ponto (o portão passa a usar o módulo mais
+ * antigo do imóvel).
+ */
+export async function setTenantQrPointDefaultDevice(
+  token: string,
+  pointId: string,
+  deviceId: string | null,
+): Promise<TenantQrCallPoint> {
+  return tenantRequest<TenantQrCallPoint>(
+    token,
+    `/tenant/qr-points/${encodeURIComponent(pointId)}/default-device`,
+    'PATCH',
+    { deviceId },
+  );
+}
+
+/** GET /tenant/qr-invitation (estado do QR fixo do imóvel). */
+export async function getTenantQrInvitation(
+  token: string,
+): Promise<QrInvitationStatus> {
+  return tenantRequest<QrInvitationStatus>(token, '/tenant/qr-invitation', 'GET');
+}
+
+/**
+ * POST /tenant/qr-invitation (gera ou regenera o QR fixo do imóvel;
+ * revoga o anterior). Na casa de temporada emite o convite fixo
+ * próprio; nos outros tipos, o convite QR fixo.
+ */
+export async function generateTenantQrInvitation(
+  token: string,
+  body?: { unitId?: string },
+): Promise<QrInvitation> {
+  return tenantRequest<QrInvitation>(
+    token,
+    '/tenant/qr-invitation',
+    'POST',
+    body ?? {},
+  );
+}
+
+/** POST /tenant/qr-invitation/image (guarda a imagem do QR fixo). */
+export async function saveTenantQrInvitationImage(
+  token: string,
+  qrImageDataUrl: string,
+): Promise<{ saved: boolean }> {
+  return tenantRequest<{ saved: boolean }>(
+    token,
+    '/tenant/qr-invitation/image',
+    'POST',
+    { qrImageDataUrl },
+  );
+}
+
+/** GET /gate/devices (módulos do imóvel da sessão, com estado online). */
+export async function listTenantGateDevices(
+  token: string,
+): Promise<readonly TenantGateDevice[]> {
+  return tenantRequest<readonly TenantGateDevice[]>(
+    token,
+    '/gate/devices',
+    'GET',
+  );
+}
+
+/** GET /mobile/access-codes (códigos do imóvel da sessão). */
+export async function listMobileAccessCodes(
+  token: string,
+): Promise<readonly AccessCodeView[]> {
+  const body = await tenantRequest<{ codes: readonly AccessCodeView[] }>(
+    token,
+    '/mobile/access-codes',
+    'GET',
+  );
+  return body.codes;
+}
+
+/** POST /mobile/access-codes (cria um código; devolve o código uma vez). */
+export async function createMobileAccessCode(
+  token: string,
+  body: CreateAccessCodeBody,
+): Promise<CreatedAccessCode> {
+  return tenantRequest<CreatedAccessCode>(
+    token,
+    '/mobile/access-codes',
+    'POST',
+    body,
+  );
+}
+
+/** DELETE /mobile/access-codes/:codeId (revoga o código). */
+export async function revokeMobileAccessCode(
+  token: string,
+  codeId: string,
+): Promise<{ revoked: boolean }> {
+  return tenantRequest<{ revoked: boolean }>(
+    token,
+    `/mobile/access-codes/${encodeURIComponent(codeId)}`,
     'DELETE',
   );
 }

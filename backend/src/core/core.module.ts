@@ -23,6 +23,7 @@ import { HealthService } from './health/health.service';
 import { PushModule } from './push/push.module';
 import { RequestContextMiddleware } from './tenancy/request-context.middleware';
 import { TenancyModule } from './tenancy/tenancy.module';
+import { TenantPanelModule } from './tenant-panel/tenant-panel.module';
 import { TurnModule } from './turn/turn.module';
 
 @Module({
@@ -41,6 +42,7 @@ import { TurnModule } from './turn/turn.module';
     NotificationsModule,
     CrashReportModule,
     PushModule,
+    TenantPanelModule,
     TurnModule,
   ],
   controllers: [HealthController],
@@ -66,6 +68,7 @@ import { TurnModule } from './turn/turn.module';
     NotificationsModule,
     CrashReportModule,
     PushModule,
+    TenantPanelModule,
     TurnModule,
     HealthService,
   ],

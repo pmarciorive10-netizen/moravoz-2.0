@@ -13,6 +13,7 @@ Web (`apps/web`, `NEXT_PUBLIC_API_URL` = backend):
 | Rota | O que faz |
 |---|---|
 | `/painel` | Painel do condomínio (síndico/porteiro). A sessão do dono é redirecionada daqui para `/painel/proprietario`. |
+| `/painel/gestao` | Gestão do imóvel (passo 3): o administrador/síndico gere SÓ o seu imóvel — moradores, módulos, QR e códigos. |
 | `/painel/proprietario` | Painel do dono: só resumo + atalhos (4 blocos: Condomínio, Residência, Casa de temporada, Relatório). |
 | `/painel/proprietario/condominios` | Só condomínios. |
 | `/painel/proprietario/residencias` | Só residências. |
@@ -205,9 +206,66 @@ Não toca nas migrations 0001–0009.
   aqui; a edição só adiciona pessoas novas e mostra as já
   convidadas na secção de convites existente.
 
+## Gestão do imóvel pelo administrador/síndico (passo 3, 2026-12-11)
+
+O administrador/síndico gere UM imóvel — o dele — a partir de
+`/painel/gestao` (web) e dos endpoints `/tenant/*` (backend,
+`backend/src/core/tenant-panel/`). O dono continua pelo caminho do
+dono (`/admin/*`); o painel do imóvel não toca no painel do dono.
+
+Endpoints novos (todos com `JwtAuthGuard` + `withTenantAdminSession`):
+
+- `GET /tenant/organization` — resumo do imóvel da sessão.
+- `GET /tenant/members` — vínculos do imóvel (nome, email, papel,
+  unidade, estado `active`/`invited`).
+- `GET /tenant/qr-points` · `PATCH /tenant/qr-points/:pointId/default-device`
+  — pontos de chamada QR e o módulo padrão de cada ponto
+  (`deviceId: null` limpa o padrão; sem padrão, o portão abre pelo
+  módulo mais antigo do imóvel).
+- `GET /tenant/qr-invitation` · `POST /tenant/qr-invitation` (201) ·
+  `POST /tenant/qr-invitation/image` — QR fixo do imóvel (na casa de
+  temporada, o convite fixo próprio; nos outros tipos, o convite QR
+  fixo, com ponto de chamada criado quando falta — as mesmas regras do
+  `POST /admin/organizations/:id/qr-invitation`).
+
+Convites de moradores e códigos de acesso NÃO têm endpoints novos:
+a web reutiliza os endpoints de tenant que já existem e já são
+isolados por tenant — `POST/GET/DELETE /mobile/invitations`
+(convites; só papéis de morador) e `GET/POST/DELETE
+/mobile/access-codes` (códigos; a secção de códigos só aparece na
+casa de temporada, que é onde a API os suporta). Os módulos vêm de
+`GET /gate/devices` (já tenant-scoped).
+
+Segurança (o essencial do passo 3): o tenant NUNCA vem da URL, do
+corpo nem da query — vem da sessão validada. `withTenantAdminSession`
+(`AuthSessionService`, ao lado de `withOwnerValidatedSession`) só
+aceita `org_admin`/`syndic` com vínculo ativo no banco; token do
+dono responde 401, outro papel de tenant responde 403, e um id de
+outro imóvel (ponto, módulo, unidade) responde 404 — como se não
+existisse. Testes de isolamento em
+`backend/test/tenant-panel.test.mjs` (25 testes: o administrador de
+A não lê nem altera nada de B; o de A gere A; o dono recebe 401;
+morador e porteiro recebem 403).
+
+Deliberadamente FORA (documentado no `TenantPanelService`):
+
+- Remover membros: não existe mecanismo seguro — nenhuma
+  suspensão/desativação no código, e as FKs `ON DELETE RESTRICT`
+  impedem apagar a linha.
+- Criar módulos: a criação exige identificadores de hardware
+  (hardware_uid, Tuya device id) que o administrador do imóvel não
+  tem no painel; o formulário web de módulos não tem campos Tuya, e
+  os módulos hoje são registados pelo dono/instalador.
+- Editar dados do imóvel (nome, morada, foto): só visual no painel
+  do imóvel; a edição fica com o dono.
+- Auditoria: as escritas do painel do imóvel (gerar QR, mudar o
+  módulo padrão) NÃO vão para `admin_audit_log`, porque o `CHECK` de
+  `actor_role` da migration 0010 só aceita `'global_admin'`.
+  Registar ações de tenant exige uma migration nova — decisão futura
+  do Marcio.
+
 ## Por fazer (fora desta tarefa)
 
-- Gestão de moradores por imóvel (páginas e endpoints) — as unidades já têm cadastro e listagem.
 - Upload de ficheiros para logótipo/foto da entrada (hoje são URLs).
 - Impressão do QR no painel (o token e o URL já existem; falta a página de impressão/QR como imagem).
 - Módulos Sonoff com Tasmota/MQTT: o tipo de acionamento já cobre o

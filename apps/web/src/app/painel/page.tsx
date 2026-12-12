@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
@@ -334,6 +335,11 @@ export default function PainelPage() {
               ) : null}
             </ul>
             <div className="actions-row">
+              {canInvite ? (
+                <Link href="/painel/gestao" className="btn btn-secondary">
+                  Gerir o imóvel (moradores, módulos, QR e códigos)
+                </Link>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-secondary"
