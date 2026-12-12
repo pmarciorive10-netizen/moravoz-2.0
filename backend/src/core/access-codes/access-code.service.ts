@@ -32,11 +32,17 @@ import {
 /** Mensagem genérica para senha errada, expirada ou revogada (sem enumeração). */
 export const GENERIC_ACCESS_CODE_FAILURE_MESSAGE = 'Código inválido ou expirado.';
 
-/** Papéis de tenant que podem gerir senhas de acesso no app do morador. */
+/**
+ * Papéis de tenant que podem gerir senhas de acesso no app do morador.
+ * O técnico entrou no passo 4 (gere os imóveis atribuídos pelo dono,
+ * incluindo as senhas da casa de temporada) — a mesma superfície do
+ * org_admin no painel por imóvel.
+ */
 export const ACCESS_CODE_MANAGE_ROLES: readonly MembershipRole[] = [
   'resident_owner',
   'org_admin',
   'syndic',
+  'technician',
 ] as const;
 
 /** Resposta de `POST /guest/access-code/open` (abertura aceite). */

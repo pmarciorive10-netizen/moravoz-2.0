@@ -3,6 +3,7 @@ import { AuthModule } from '../auth/auth.module';
 import { InvitationsModule } from '../invitations/invitations.module';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { TechnicianService } from './technician.service';
 
 /**
  * Painel do proprietário (`/admin/*`).
@@ -16,7 +17,7 @@ import { AdminService } from './admin.service';
 @Module({
   imports: [AuthModule, InvitationsModule],
   controllers: [AdminController],
-  providers: [AdminService],
+  providers: [AdminService, TechnicianService],
   exports: [AdminService],
 })
 export class AdminModule {}

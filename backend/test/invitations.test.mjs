@@ -739,7 +739,7 @@ test('dono cria convite de morador: utilizador invited + vínculo invited + URL 
   assert.equal(stack.emailService.sent[0].invitationUrl, created.invitationUrl);
 });
 
-test('dono convida síndico sem unidade; porteiro e técnico não são convidáveis', async () => {
+test('dono convida síndico e técnico sem unidade; porteiro não é convidável', async () => {
   const stack = await makeStack();
   const syndic = await stack.invitationService.createInvitationForOwner(
     ownerToken(stack.tokenService),
@@ -749,21 +749,22 @@ test('dono convida síndico sem unidade; porteiro e técnico não são convidáv
   assert.equal(syndic.role, 'syndic');
   assert.equal(syndic.unitId, null);
 
+  // Passo 4: o técnico passou a ser convidável — mas só pelo dono
+  // (a página de técnicos usa este caminho para o primeiro imóvel).
+  const technician = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    { email: 'tec@moravoz.local', fullName: 'Técnico', role: 'technician' },
+  );
+  assert.equal(technician.role, 'technician');
+  assert.equal(technician.unitId, null);
+
   await assert.rejects(
     () =>
       stack.invitationService.createInvitationForOwner(
         ownerToken(stack.tokenService),
         TENANT_A,
         { email: 'porteiro2@moravoz.local', fullName: 'Porteiro Dois', role: 'doorman' },
-      ),
-    ForbiddenException,
-  );
-  await assert.rejects(
-    () =>
-      stack.invitationService.createInvitationForOwner(
-        ownerToken(stack.tokenService),
-        TENANT_A,
-        { email: 'tec@moravoz.local', fullName: 'Técnico', role: 'technician' },
       ),
     ForbiddenException,
   );

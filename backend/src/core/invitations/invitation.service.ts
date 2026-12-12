@@ -174,12 +174,14 @@ function isResidentRole(role: MembershipRole): boolean {
  * - `POST /admin/organizations/:id/invitations` (dono global):
  *   cria o utilizador em estado `invited` (sem senha) + o vínculo
  *   (`invited`) + o convite (7 dias). Papéis: `org_admin`,
- *   `syndic`, `resident_owner`, `resident`, `dependent`.
- * - `POST /mobile/invitations` (org_admin/síndico do condomínio):
- *   o mesmo, só para o próprio condomínio e só para
- *   `resident`, `resident_owner`, `dependent`.
+ *   `syndic`, `technician` (passo 4 — só o dono concede técnico),
+ *   `resident_owner`, `resident`, `dependent`.
+ * - `POST /mobile/invitations` (org_admin/síndico/técnico do
+ *   condomínio): o mesmo, só para o próprio condomínio e só para
+ *   `resident`, `resident_owner`, `dependent` — ninguém do imóvel
+ *   convida técnicos nem papéis de gestão.
  * - `GET /admin/organizations/:id/units` (dono global) e
- *   `GET /mobile/units` (org_admin/síndico): unidades ATIVAS da
+ *   `GET /mobile/units` (org_admin/síndico/técnico): unidades ATIVAS da
  *   organização, ordenadas por bloco e código, para o seletor de
  *   convites (`{units: [{id, code, block}]}`). Organização
  *   inexistente/inativa responde 404; cada chamador só vê as
@@ -321,7 +323,7 @@ export class InvitationService {
   }
 
   // -------------------------------------------------------------------------
-  // Convites do condomínio (org_admin / síndico no app)
+  // Convites do condomínio (org_admin / síndico / técnico no app e na web)
   // -------------------------------------------------------------------------
 
   async createInvitationForTenant(
@@ -401,7 +403,7 @@ export class InvitationService {
 
   /**
    * Unidades ativas do próprio condomínio para o seletor de
-   * convites do app (org_admin/síndico). O tenant vem da sessão
+   * convites do app (org_admin/síndico/técnico). O tenant vem da sessão
    * verificada — nunca do corpo — por isso outro condomínio não
    * aparece aqui. Morador/porteiro (sem vínculo de gestão) é 403
    * via `requireTenantInviter`.
@@ -914,7 +916,7 @@ export class InvitationService {
          JOIN moravoz_core.users u ON u.id = m.user_id
         WHERE m.tenant_id = $1
           AND m.user_id = $2
-          AND m.role IN ('org_admin', 'syndic')
+          AND m.role IN ('org_admin', 'syndic', 'technician')
           AND m.status = 'active'
           AND o.status = 'active'
           AND u.status = 'active'`,

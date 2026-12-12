@@ -927,6 +927,7 @@ button.owner-stat:hover {
 }
 
 .owner-field input[type="text"],
+.owner-field input[type="email"],
 .owner-field input[type="number"],
 .owner-field input[type="url"],
 .owner-field input[type="date"],
@@ -1344,4 +1345,86 @@ button.owner-stat:hover {
   .owner-qr-print .owner-qr-caption span {
     color: #333;
   }
+}
+
+
+/* ---------- Técnicos (passo 4) ---------- */
+.owner-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.owner-check-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--owner-bg-2);
+  border: 1px solid var(--owner-line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 14px;
+  color: var(--owner-ink);
+}
+
+.owner-check-item input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--owner-blue);
+  flex: 0 0 auto;
+}
+
+.owner-check-item small {
+  color: var(--owner-ink-3);
+  font-weight: 600;
+}
+
+.owner-assign-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.owner-assign-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--owner-bg-2);
+  border: 1px solid var(--owner-line);
+  border-radius: 999px;
+  padding: 6px 8px 6px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--owner-ink);
+}
+
+.owner-assign-chip small {
+  color: var(--owner-ink-3);
+  font-weight: 600;
+}
+
+.owner-assign-chip button {
+  border: 0;
+  background: rgba(248, 113, 113, 0.14);
+  color: #fca5a5;
+  border-radius: 999px;
+  width: 24px;
+  height: 24px;
+  line-height: 1;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.owner-assign-chip button:hover {
+  background: rgba(248, 113, 113, 0.28);
+}
+
+.owner-assign-chip button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }

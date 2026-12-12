@@ -18,6 +18,7 @@ const NAV_ITEMS = [
   { href: '/painel/proprietario/condominios', label: 'Condomínios', exact: false },
   { href: '/painel/proprietario/residencias', label: 'Residências', exact: false },
   { href: '/painel/proprietario/temporadas', label: 'Casas de temporada', exact: false },
+  { href: '/painel/proprietario/tecnicos', label: 'Técnicos', exact: false },
   { href: '/painel/proprietario/relatorio', label: 'Relatório', exact: false },
 ];
 
@@ -26,6 +27,7 @@ const TITLES: Record<string, { title: string; crumb: string }> = {
   '/painel/proprietario/condominios': { title: 'Condomínios', crumb: 'MoraVoz · Condomínios' },
   '/painel/proprietario/residencias': { title: 'Residências', crumb: 'MoraVoz · Residências' },
   '/painel/proprietario/temporadas': { title: 'Casas de temporada', crumb: 'MoraVoz · Casas de temporada' },
+  '/painel/proprietario/tecnicos': { title: 'Técnicos', crumb: 'MoraVoz · Técnicos' },
   '/painel/proprietario/relatorio': { title: 'Relatório de eventos', crumb: 'MoraVoz · Auditoria' },
   '/painel/proprietario/novo': { title: 'Cadastrar imóvel', crumb: 'MoraVoz · Novo imóvel' },
 };

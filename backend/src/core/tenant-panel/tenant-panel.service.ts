@@ -27,22 +27,28 @@ import {
 } from './tenant-panel.types';
 
 /**
- * Painel de gestão por imóvel do administrador do imóvel (passo 3).
+ * Painel de gestão por imóvel do administrador do imóvel (passo 3;
+ * passo 4: o técnico atribuído pelo dono usa o mesmo painel).
  *
  * Todas as operações passam por
  * `AuthSessionService.withTenantAdminSession`: só entram sessões de
- * tenant com papel `org_admin` ou `syndic`, com o vínculo ativo
- * confirmado no banco, e tudo corre na transação do tenant — o RLS
- * restringe tudo ao imóvel da sessão. O tenant NUNCA vem da URL, do
- * corpo nem da query: vem da sessão validada. Não há parâmetro
- * nenhum que permita a um administrador pedir dados de outro
- * imóvel; um id de outro imóvel (ponto, módulo, unidade) responde
- * 404, como se não existisse.
+ * tenant com papel `org_admin`, `syndic` ou `technician`, com o
+ * vínculo ativo confirmado no banco, e tudo corre na transação do
+ * tenant — o RLS restringe tudo ao imóvel da sessão. O tenant
+ * NUNCA vem da URL, do corpo nem da query: vem da sessão validada.
+ * Não há parâmetro nenhum que permita a um administrador (ou a um
+ * técnico) pedir dados de outro imóvel; um id de outro imóvel
+ * (ponto, módulo, unidade) responde 404, como se não existisse.
+ * O técnico só tem sessão nos imóveis que o dono lhe atribuiu —
+ * sem vínculo ativo naquele tenant, nem login consegue fazer
+ * para ele.
  *
  * O que o painel NÃO faz (decisões documentadas):
- * - Remover membros: não existe mecanismo seguro — nenhuma
- *   suspensão/desativação no código, e as FKs `ON DELETE RESTRICT`
- *   impedem apagar a linha. Fica fora.
+ * - Remover membros: não existe mecanismo seguro de remoção de
+ *   moradores — nenhuma suspensão/desativação no código, e as FKs
+ *   `ON DELETE RESTRICT` impedem apagar a linha. Fica fora. (A
+ *   desatribuição de TÉCNICO pelo dono, passo 4, é outra coisa:
+ *   o vínculo passa a `revoked`, sem apagar.)
  * - Criar módulos: a criação exige identificadores de hardware
  *   (hardware_uid, Tuya device id) que o administrador do imóvel
  *   não tem no painel; o formulário web de módulos não tem campos

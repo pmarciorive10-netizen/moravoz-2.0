@@ -20,6 +20,12 @@ import type {
   UnitView,
 } from '../invitations/invitation.types';
 import { AdminService } from './admin.service';
+import { TechnicianService } from './technician.service';
+import type {
+  TechnicianAssignmentResult,
+  TechnicianUnassignResult,
+  TechnicianView,
+} from './technician.types';
 import type {
   AdminAuditLogEntry,
   AdminSummary,
@@ -81,6 +87,16 @@ import type {
  *   inexistente/inativa responde 404
  * - `GET /admin/audit-log?category=add|edit|remove&limit=50`
  * - `GET /admin/summary`
+ * - `GET /admin/technicians` — técnicos com os imóveis atribuídos
+ *   (passo 4; só o dono regista/atribui técnicos)
+ * - `POST /admin/technicians` (201) — regista um técnico
+ *   (`{email, fullName?, organizationIds}`); conta existente ganha
+ *   os vínculos ativos sem convite, email novo recebe UM convite
+ *   de primeiro acesso
+ * - `POST /admin/technicians/:userId/assignments` — atribui mais
+ *   imóveis a um técnico (`{organizationIds}`)
+ * - `DELETE /admin/technicians/:userId/assignments/:organizationId`
+ *   — desatribui um imóvel (vínculo `revoked`, nunca apagado)
  */
 @Controller('admin')
 @UseGuards(JwtAuthGuard)
@@ -88,6 +104,7 @@ export class AdminController {
   constructor(
     private readonly adminService: AdminService,
     private readonly invitationService: InvitationService,
+    private readonly technicianService: TechnicianService,
   ) {}
 
   @Get('organizations')
@@ -332,6 +349,55 @@ export class AdminController {
     @Req() request: AuthenticatedRequest,
   ): Promise<AdminSummary> {
     return this.adminService.getSummary(requireToken(request));
+  }
+
+  @Get('technicians')
+  async listTechnicians(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ technicians: readonly TechnicianView[] }> {
+    const technicians = await this.technicianService.listTechnicians(
+      requireToken(request),
+    );
+    return { technicians };
+  }
+
+  @Post('technicians')
+  @HttpCode(201)
+  async registerTechnician(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<TechnicianAssignmentResult> {
+    return this.technicianService.registerTechnician(
+      requireToken(request),
+      body,
+    );
+  }
+
+  @Post('technicians/:userId/assignments')
+  @HttpCode(200)
+  async assignTechnicianProperties(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+    @Body() body: unknown,
+  ): Promise<TechnicianAssignmentResult> {
+    return this.technicianService.assignProperties(
+      requireToken(request),
+      userId,
+      body,
+    );
+  }
+
+  @Delete('technicians/:userId/assignments/:organizationId')
+  async unassignTechnicianProperty(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId') userId: string,
+    @Param('organizationId') organizationId: string,
+  ): Promise<TechnicianUnassignResult> {
+    return this.technicianService.unassignProperty(
+      requireToken(request),
+      userId,
+      organizationId,
+    );
   }
 }
 

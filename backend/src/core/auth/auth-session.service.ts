@@ -243,12 +243,17 @@ export class AuthSessionService {
 
   /**
    * Validação da sessão do administrador do imóvel (passo 3: painel
-   * de gestão por imóvel).
+   * de gestão por imóvel; passo 4: o técnico entra também).
    *
-   * - Só aceita sessões de tenant com papel `org_admin` ou `syndic`
-   *   (token do proprietário → 401, como em
+   * - Só aceita sessões de tenant com papel `org_admin`, `syndic`
+   *   ou `technician` (token do proprietário → 401, como em
    *   `withNeonValidatedSession`; outro papel de tenant → 403, como
    *   em `requireTenantInviter` / `requireManageRole`);
+   * - o técnico só gere os imóveis que o dono lhe atribuiu: a
+   *   sessão dele nasce do login num vínculo `technician` ativo
+   *   daquele tenant, e o vínculo ativo é confirmado no banco a
+   *   cada pedido — desatribuir (vínculo `revoked`) corta o acesso
+   *   de imediato, mesmo com um access token ainda válido;
    * - o vínculo ativo é confirmado no banco e a operação corre na
    *   transação do tenant (`withNeonValidatedSession`), por isso o
    *   RLS restringe tudo ao tenant da sessão;
@@ -270,7 +275,11 @@ export class AuthSessionService {
         'Sessão do proprietário não dá acesso ao painel do imóvel.',
       );
     }
-    if (session.role !== 'org_admin' && session.role !== 'syndic') {
+    if (
+      session.role !== 'org_admin' &&
+      session.role !== 'syndic' &&
+      session.role !== 'technician'
+    ) {
       throw new ForbiddenException(
         'O seu papel não permite gerir este imóvel.',
       );

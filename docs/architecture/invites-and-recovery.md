@@ -55,7 +55,7 @@ expirado.`); endpoints públicos esgotados 429.
 Papéis de moradia exigem `unitId` no convite, mas não havia como
 listar as unidades — o painel/síndico não tinha seletor. As rotas
 `GET /admin/organizations/:id/units` (dono global) e
-`GET /mobile/units` (org_admin/síndico, tenant da sessão) devolvem
+`GET /mobile/units` (org_admin/síndico/técnico, tenant da sessão) devolvem
 `{units: [{id, code, block}]}` (`block` = `block_label`, null quando
 a unidade não tem bloco), só unidades `active`, ordenadas por bloco
 (sem bloco por último) e código. Organização inexistente/inativa
@@ -68,17 +68,20 @@ conhecida, fora deste endpoint).
 
 ## Papéis
 
-- **Dono global** pode convidar: `org_admin`, `syndic`,
+- **Dono global** pode convidar: `org_admin`, `syndic`, `technician`
+  (passo 4, 2026-12-11 — ver «Técnicos» em `admin-panel.md`),
   `resident_owner`, `resident`, `dependent`.
-- **Org_admin / síndico** (no próprio condomínio) só podem convidar:
-  `resident`, `resident_owner`, `dependent`. Um síndico **não** cria
-  outro síndico nem `org_admin` — os papéis de gestão são concedidos
+- **Org_admin / síndico / técnico** (no próprio condomínio) só podem
+  convidar: `resident`, `resident_owner`, `dependent`. Um síndico
+  **não** cria outro síndico nem `org_admin`, e ninguém do imóvel
+  convida técnicos — os papéis de gestão e o técnico são concedidos
   só pelo dono global. Morador e porteiro **não** convidam ninguém.
-- **Doorman / technician não são convidáveis por aqui** (decisão de
-  produto): o pessoal operacional é registado pelo dono noutro fluxo,
-  não por convite de morador. Tentar convidá-los responde 403.
+- **Doorman não é convidável por aqui** (decisão de produto): o
+  porteiro é registado pelo dono noutro fluxo, não por convite.
+  Tentar convidá-lo responde 403.
 - Papéis de moradia (`resident_owner`, `resident`, `dependent`)
-  **exigem** `unitId`; `org_admin` / `syndic` podem não ter unidade.
+  **exigem** `unitId`; `org_admin` / `syndic` / `technician` não têm
+  unidade.
 - Um email pode ter vínculos em vários condomínios; convidar um email
   que já existe noutro condomínio reutiliza a conta e cria só o
   vínculo + convite novos.
@@ -243,7 +246,8 @@ continua com o seu próprio limitador.
   pronto no backend).
 - **Email por configurar**: sem conta Resend, os convites dependem
   de partilha manual do link (`emailSent: false`) — ver § Email.
-- **Doorman/technician** não entram por convite (ver § Papéis);
+- **Doorman** não entra por convite; **technician** só pelo dono
+  (passo 4, ver § Papéis);
   o registo do pessoal operacional fica para outro fluxo.
 - **Sem confirmação de email separada**: aceitar o convite marca
   o email como verificado; não há fluxo próprio de "confirmar

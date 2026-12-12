@@ -780,6 +780,110 @@ export async function listAuditLog(
 }
 
 // ---------------------------------------------------------------------------
+// Técnicos (`/admin/technicians`, passo 4 — só o dono)
+// ---------------------------------------------------------------------------
+
+/** Um imóvel atribuído a um técnico. */
+export interface TechnicianAssignment {
+  readonly organizationId: string;
+  readonly organizationName: string;
+  readonly organizationType: string;
+  readonly organizationStatus: string;
+  /** Estado do vínculo: `active` | `invited` | `suspended`. */
+  readonly membershipStatus: string;
+}
+
+/** Um técnico com os imóveis que o dono lhe atribuiu. */
+export interface Technician {
+  readonly userId: string;
+  readonly fullName: string;
+  readonly email: string;
+  /** Estado da conta: `active` | `invited` | `suspended` | `archived`. */
+  readonly status: string;
+  readonly assignments: readonly TechnicianAssignment[];
+}
+
+/**
+ * Resposta do registo/atribuição de técnico. Conta existente ganha
+ * os vínculos sem convite (`existingAccount: true`, sem email);
+ * email novo recebe UM convite de primeiro acesso — o link vem só
+ * aqui, para partilha manual quando `emailSent` é `false`.
+ */
+export interface TechnicianAssignmentResult {
+  readonly technician: Technician;
+  readonly existingAccount: boolean;
+  readonly invitationUrl: string | null;
+  readonly emailSent: boolean;
+  readonly invitationPending: boolean;
+  readonly assignedOrganizationIds: readonly string[];
+  readonly alreadyAssignedOrganizationIds: readonly string[];
+}
+
+export interface TechnicianUnassignResult {
+  readonly unassigned: true;
+  readonly alreadyRevoked: boolean;
+  readonly needsNewInvitation: boolean;
+}
+
+export interface RegisterTechnicianBody {
+  readonly email: string;
+  readonly fullName?: string;
+  readonly organizationIds: readonly string[];
+}
+
+/** GET /admin/technicians. */
+export async function listTechnicians(
+  token: string,
+): Promise<readonly Technician[]> {
+  const body = await adminRequest<{ technicians: readonly Technician[] }>(
+    token,
+    '/admin/technicians',
+    'GET',
+  );
+  return body.technicians;
+}
+
+/** POST /admin/technicians (201). */
+export async function registerTechnician(
+  token: string,
+  body: RegisterTechnicianBody,
+): Promise<TechnicianAssignmentResult> {
+  return adminRequest<TechnicianAssignmentResult>(
+    token,
+    '/admin/technicians',
+    'POST',
+    body,
+  );
+}
+
+/** POST /admin/technicians/:userId/assignments. */
+export async function assignTechnicianProperties(
+  token: string,
+  userId: string,
+  organizationIds: readonly string[],
+): Promise<TechnicianAssignmentResult> {
+  return adminRequest<TechnicianAssignmentResult>(
+    token,
+    `/admin/technicians/${encodeURIComponent(userId)}/assignments`,
+    'POST',
+    { organizationIds },
+  );
+}
+
+/** DELETE /admin/technicians/:userId/assignments/:organizationId. */
+export async function unassignTechnicianProperty(
+  token: string,
+  userId: string,
+  organizationId: string,
+): Promise<TechnicianUnassignResult> {
+  return adminRequest<TechnicianUnassignResult>(
+    token,
+    `/admin/technicians/${encodeURIComponent(userId)}/assignments/${encodeURIComponent(organizationId)}`,
+    'DELETE',
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Códigos de acesso e convite da casa de temporada (`/admin/*`)
 // ---------------------------------------------------------------------------
 
@@ -939,9 +1043,12 @@ export function qrInvitationLink(invitation: QrInvitation): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Papéis que um convite pode atribuir. O dono pode convidar qualquer
- * papel de vínculo; o síndico (via /mobile/invitations) só morador,
- * morador proprietário e dependente — o backend impõe o limite.
+ * Papéis que os formulários de convite oferecem. O técnico NÃO está
+ * aqui de propósito (passo 4): regista-se e atribui-se só na página
+ * de técnicos do dono (`/painel/proprietario/tecnicos`), para haver
+ * uma só porta. O síndico/técnico (via /mobile/invitations) só
+ * convida morador, morador proprietário e dependente — o backend
+ * impõe o limite.
  */
 export type InvitationRole =
   | 'org_admin'
@@ -966,7 +1073,8 @@ export interface InvitationView {
   readonly id: string;
   readonly email: string;
   readonly fullName: string;
-  readonly role: InvitationRole;
+  /** Pode ser `technician` (convite da página de técnicos do dono). */
+  readonly role: MembershipRole;
   readonly unitId: string | null;
   readonly status: string;
   readonly validUntil: string;

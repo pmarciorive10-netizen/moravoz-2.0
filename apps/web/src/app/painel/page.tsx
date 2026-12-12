@@ -50,7 +50,7 @@ export default function PainelPage() {
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
 
-  // Convites de moradores (síndico / org_admin). O link do convite só
+  // Convites de moradores (síndico / org_admin / técnico). O link do convite só
   // existe em claro na criação — fica em memória nesta sessão e
   // mostra-se uma vez quando o email não foi enviado.
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
@@ -102,9 +102,13 @@ export default function PainelPage() {
           setVisitsError('Não foi possível carregar as visitas pendentes.');
         }
         // Os convites só existem para quem pode convidar (síndico /
-        // org_admin); se o backend ainda não tiver a rota, o resto do
-        // painel continua a funcionar.
-        if (view.role === 'syndic' || view.role === 'org_admin') {
+        // org_admin / técnico do imóvel, passo 4); se o backend ainda
+        // não tiver a rota, o resto do painel continua a funcionar.
+        if (
+          view.role === 'syndic' ||
+          view.role === 'org_admin' ||
+          view.role === 'technician'
+        ) {
           try {
             setInvitations(await listMobileInvitations(token));
             setInvitationsError(null);
@@ -194,8 +198,15 @@ export default function PainelPage() {
       : null;
 
   const canOpenGate = session !== null && GATE_ALLOWED_ROLES.includes(session.role);
+  // Quem gere o imóvel (síndico, org_admin ou o técnico que o dono
+  // atribuiu a este imóvel, passo 4): vê o link de gestão e os
+  // convites de moradores. Abrir o portão continua vedado ao técnico
+  // e ao org_admin (GATE_ALLOWED_ROLES, igual ao backend).
   const canInvite =
-    session !== null && (session.role === 'syndic' || session.role === 'org_admin');
+    session !== null &&
+    (session.role === 'syndic' ||
+      session.role === 'org_admin' ||
+      session.role === 'technician');
 
   async function onCreateInvitation(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();

@@ -49,13 +49,15 @@ import {
 } from '@/components/owner/owner-helpers';
 
 /**
- * Gestão do imóvel (passo 3): o painel do administrador/síndico de
+ * Gestão do imóvel (passo 3; passo 4: o técnico atribuído pelo dono
+ * usa o mesmo painel): o painel do administrador/síndico/técnico de
  * UM imóvel — o dele — com moradores, módulos, QR e códigos.
  *
  * O imóvel nunca vem da URL: cada pedido usa só o token da sessão e
  * o backend tira o tenant da sessão validada (`/tenant/*`,
- * `/mobile/*`). Quem não é org_admin/syndic do imóvel vê a mensagem
- * de sem-permissão — o backend impõe o mesmo limite (403).
+ * `/mobile/*`). Quem não é org_admin/syndic/technician do imóvel vê
+ * a mensagem de sem-permissão — o backend impõe o mesmo limite
+ * (403). O técnico só tem sessão nos imóveis que o dono lhe atribuiu.
  *
  * O que o painel NÃO faz (decisões do passo 3, documentadas no
  * backend): remover membros (não existe mecanismo seguro), registar
@@ -399,8 +401,14 @@ export default function TenantPanelPage() {
     try {
       const sessionData = await getSession(token);
       setSession(sessionData);
-      if (sessionData.role !== 'org_admin' && sessionData.role !== 'syndic') {
-        setError('Só o administrador ou o síndico do imóvel pode gerir o imóvel.');
+      if (
+        sessionData.role !== 'org_admin' &&
+        sessionData.role !== 'syndic' &&
+        sessionData.role !== 'technician'
+      ) {
+        setError(
+          'Só o administrador, o síndico ou o técnico do imóvel pode gerir o imóvel.',
+        );
         return;
       }
       const organization = await getTenantOrganization(token);

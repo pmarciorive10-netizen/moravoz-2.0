@@ -239,7 +239,8 @@ casa de temporada, que é onde a API os suporta). Os módulos vêm de
 Segurança (o essencial do passo 3): o tenant NUNCA vem da URL, do
 corpo nem da query — vem da sessão validada. `withTenantAdminSession`
 (`AuthSessionService`, ao lado de `withOwnerValidatedSession`) só
-aceita `org_admin`/`syndic` com vínculo ativo no banco; token do
+aceita `org_admin`/`syndic` com vínculo ativo no banco (passo 4:
+também `technician`, só nos imóveis atribuídos pelo dono); token do
 dono responde 401, outro papel de tenant responde 403, e um id de
 outro imóvel (ponto, módulo, unidade) responde 404 — como se não
 existisse. Testes de isolamento em
@@ -249,9 +250,10 @@ morador e porteiro recebem 403).
 
 Deliberadamente FORA (documentado no `TenantPanelService`):
 
-- Remover membros: não existe mecanismo seguro — nenhuma
-  suspensão/desativação no código, e as FKs `ON DELETE RESTRICT`
-  impedem apagar a linha.
+- Remover membros: não existe mecanismo seguro de remoção de
+  moradores — nenhuma suspensão/desativação no código, e as FKs
+  `ON DELETE RESTRICT` impedem apagar a linha. (Desatribuir um
+  técnico pelo dono, passo 4, revoga o vínculo sem apagar.)
 - Criar módulos: a criação exige identificadores de hardware
   (hardware_uid, Tuya device id) que o administrador do imóvel não
   tem no painel; o formulário web de módulos não tem campos Tuya, e
@@ -263,6 +265,75 @@ Deliberadamente FORA (documentado no `TenantPanelService`):
   `actor_role` da migration 0010 só aceita `'global_admin'`.
   Registar ações de tenant exige uma migration nova — decisão futura
   do Marcio.
+
+## Técnicos (passo 4, 2026-12-11)
+
+Só o proprietário regista técnicos e lhes atribui imóveis, na
+página `/painel/proprietario/tecnicos` (web) e nos endpoints
+`/admin/technicians` (backend, `backend/src/core/admin/technician.*`,
+sob `withOwnerValidatedSession`):
+
+- `GET /admin/technicians` — técnicos com os imóveis atribuídos.
+- `POST /admin/technicians` (201) — regista (`{email, fullName?,
+  organizationIds}`).
+- `POST /admin/technicians/:userId/assignments` — atribui mais imóveis.
+- `DELETE /admin/technicians/:userId/assignments/:organizationId` —
+  desatribui um imóvel.
+
+Modelo: cada atribuição é um vínculo `technician` sem unidade no
+tenant do imóvel. O técnico entra na web como qualquer papel
+(login com papel pedido + seletor quando tem vários imóveis) e usa
+o painel por imóvel do passo 3 nos imóveis atribuídos —
+`withTenantAdminSession` passou a aceitar `technician`, e o técnico
+também convida moradores (`requireTenantInviter`) e gere códigos de
+acesso (`ACCESS_CODE_MANAGE_ROLES`) nesses imóveis. É a mesma
+superfície do `org_admin`, que não tem operações de excluir imóvel,
+morador nem histórico de chamadas — respeita o modelo da
+especificação (técnico adiciona, não apaga). Registar módulos
+continua com o dono; abrir o portão continua vedado ao técnico
+(`canOpenGate` não mudou). `technician` entrou em
+`OWNER_INVITABLE_ROLES` (só o dono concede) e continua fora de
+`TENANT_INVITABLE_ROLES`: org_admin/síndico/técnico não convidam
+técnicos (403). Na web, os formulários de convite não oferecem o
+papel técnico — a página de técnicos é a única porta.
+
+Registo/atribuição, sem migration nova:
+
+- **Conta existente e ativa**: o vínculo nasce/reativa `active`
+  diretamente. Sem convite, sem email, sem tocar na senha nem nas
+  sessões.
+- **Email novo** (ou conta `invited` sem convite pendente): UM só
+  convite de primeiro acesso, criado no primeiro imóvel da lista
+  pelo fluxo existente; os restantes imóveis recebem o vínculo já
+  `active`. Sem conta ativa não há login (a validação de sessão
+  exige utilizador `active`), por isso nada fica acessível antes da
+  aceitação; ao aceitar e definir a senha, todos os imóveis
+  atribuídos desbloqueiam de uma vez. Um técnico novo recebe
+  exatamente um email, tenha 1 ou 20 imóveis. Se já houver um
+  convite pendente para o email, não se envia outro.
+- **Desatribuir**: o vínculo passa a `revoked` (valor que o CHECK
+  de `organization_memberships.status` da migration 0001 já aceita)
+  — nunca se apaga a linha — e os convites de técnico pendentes
+  desse imóvel são revogados (aceitar um convite recriaria o
+  acesso). O acesso cai de imediato: login e validação de sessão
+  exigem vínculo `active`. Reatribuir reativa a mesma linha. Se o
+  técnico ainda não fez o primeiro acesso e ficou sem convite
+  pendente mas com outros imóveis, a resposta avisa
+  (`needsNewInvitation`) e atribuir um imóvel gera convite novo.
+
+Auditoria: atribuir/desatribuir escreve no `admin_audit_log` na
+mesma transação, como ação do dono. Não há ação `technician_*` no
+CHECK das migrations 0010/0014, por isso regista-se
+`organization_updated` sobre o imóvel com o detalhe a explicar
+(categoria `add`/`remove`) — o mesmo padrão dos convites do passo
+2. As ações do próprio técnico dentro do painel têm a lacuna
+conhecida das ações de admin de tenant (`actor_role` só aceita
+`global_admin`).
+
+Testes: `backend/test/technicians.test.mjs` (11 testes: registo com
+um email, aceitação desbloqueia todos, conta existente sem tocar na
+senha, org_admin/técnico não convidam técnicos, desatribuir corta o
+acesso, isolamento no imóvel não atribuído).
 
 ## Por fazer (fora desta tarefa)
 

@@ -14,23 +14,25 @@ export const MAX_PASSWORD_LENGTH = 256;
 export const DEFAULT_WEB_APP_URL = 'https://moravoz-web.onrender.com';
 
 /**
- * Papéis que o dono global pode conceder por convite. Doorman e
- * technician ficam DE FORA por decisão de produto (ver
- * `docs/architecture/invites-and-recovery.md`): o pessoal operacional
- * é registado pelo dono noutro fluxo, não por convite de morador.
+ * Papéis que o dono global pode conceder por convite. `technician`
+ * entrou no passo 4 (página de técnicos do dono): só o dono regista
+ * técnicos e atribui-lhes imóveis. `doorman` continua DE FORA por
+ * decisão de produto (ver `docs/architecture/invites-and-recovery.md`).
  */
 export const OWNER_INVITABLE_ROLES: readonly MembershipRole[] = [
   'org_admin',
   'syndic',
+  'technician',
   'resident_owner',
   'resident',
   'dependent',
 ] as const;
 
 /**
- * Papéis que um org_admin/síndico pode conceder dentro do próprio
- * condomínio. Um síndico NÃO cria outro síndico nem org_admin: os
- * papéis de gestão são concedidos só pelo dono global.
+ * Papéis que um org_admin/síndico/técnico pode conceder dentro do
+ * próprio condomínio. Um síndico NÃO cria outro síndico nem
+ * org_admin, e ninguém do imóvel cria técnicos: os papéis de gestão
+ * e o técnico são concedidos só pelo dono global.
  */
 export const TENANT_INVITABLE_ROLES: readonly MembershipRole[] = [
   'resident',
@@ -38,10 +40,17 @@ export const TENANT_INVITABLE_ROLES: readonly MembershipRole[] = [
   'dependent',
 ] as const;
 
-/** Papéis de tenant que podem convidar moradores do condomínio. */
+/**
+ * Papéis de tenant que podem convidar moradores do condomínio.
+ * O técnico entrou no passo 4: gere os imóveis que o dono lhe
+ * atribuiu (painel por imóvel), incluindo convidar moradores —
+ * mas continua sem poder conceder papéis de gestão nem técnico
+ * (ver `TENANT_INVITABLE_ROLES`).
+ */
 export const TENANT_INVITER_ROLES: readonly MembershipRole[] = [
   'org_admin',
   'syndic',
+  'technician',
 ] as const;
 
 export interface CreateInvitationInput {
