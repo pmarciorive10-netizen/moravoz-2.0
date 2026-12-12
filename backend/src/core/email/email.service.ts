@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
 /**
  * Resultado de um envio de email. `sent: false` significa que o email
@@ -86,9 +86,25 @@ export interface GuestLinkEmailInput {
  * - conta em resend.com e uma API key (`EMAIL_API_KEY`);
  * - um domínio remetente verificado no Resend e o endereço
  *   correspondente em `EMAIL_FROM` (ex.: `MoraVoz <ola@moravoz.app>`).
+ *
+ * **Guarda de cota (2026-12-12)**: destinatários de teste — domínio
+ * `local` ou terminado em `.local` (ex.: `@moravoz.local`,
+ * `@teste.moravoz.local`) — NUNCA chegam ao Resend, em nenhum
+ * ambiente. Teste e produção partilham a mesma conta/cota gratuita
+ * do Resend (100 emails/dia) e os convites dos testes E2E da
+ * madrugada consumiram 81 envios num só dia, quase deixando a
+ * produção sem cota para convites/resets reais. `.local` é um
+ * domínio especial não encaminhável (nunca recebe email real), por
+ * isso o envio é silenciado: regista-se uma linha de log e a
+ * resposta é a mesma forma de sucesso `{sent: true}`, para os
+ * fluxos de convite/reset/link se comportarem exatamente igual
+ * nos testes.
+ * Endereços reais continuam a enviar normalmente nos dois ambientes.
  */
 @Injectable()
 export class EmailService {
+  private readonly logger = new Logger(EmailService.name);
+
   async sendInvitation(input: InvitationEmailInput): Promise<EmailSendResult> {
     const subject = `Convite para ${input.organizationName} — MoraVoz`;
     // Conta existente: o link só vincula o imóvel à conta que já
@@ -187,6 +203,16 @@ export class EmailService {
     text: string;
     html: string;
   }): Promise<EmailSendResult> {
+    // Guarda de cota: destinatário de teste (`.local`) nunca chega
+    // ao Resend — ver o comentário da classe. O log regista só o
+    // domínio (sem o destinatário nem o token) e a forma de sucesso
+    // mantém os fluxos idênticos nos testes.
+    if (isTestEmailRecipient(input.toEmail)) {
+      this.logger.log(
+        `email_suppressed_test_recipient domain=${recipientDomain(input.toEmail)}`,
+      );
+      return { sent: true };
+    }
     const provider = (process.env['EMAIL_PROVIDER']?.trim() || 'resend').toLowerCase();
     const apiKey = process.env['EMAIL_API_KEY']?.trim() || '';
     const from = process.env['EMAIL_FROM']?.trim() || '';
@@ -219,6 +245,35 @@ export class EmailService {
       return { sent: false, reason: 'email_send_failed' };
     }
   }
+}
+
+/**
+ * Domínio do destinatário, em minúsculas e sem o ponto final de
+ * FQDN (`moravoz.local.` → `moravoz.local`). Aceita também a forma
+ * `Nome <email>`. Devolve `''` quando não há `@`.
+ */
+function recipientDomain(toEmail: string): string {
+  const trimmed = toEmail.trim().toLowerCase();
+  const bracketed = /<([^<>]+)>/.exec(trimmed);
+  const address = (bracketed?.[1] ?? trimmed).trim();
+  const at = address.lastIndexOf('@');
+  if (at < 0) {
+    return '';
+  }
+  return address.slice(at + 1).replace(/\.$/, '');
+}
+
+/**
+ * Destinatário de teste: domínio `local` ou terminado em `.local`
+ * (`@moravoz.local`, `@teste.moravoz.local`, qualquer futuro
+ * `.local`). `.local` é um domínio especial não encaminhável —
+ * nunca é uma caixa de correio real — por isso estes envios são
+ * silenciados antes de chegar ao Resend (guarda de cota; ver o
+ * comentário da classe `EmailService`).
+ */
+export function isTestEmailRecipient(toEmail: string): boolean {
+  const domain = recipientDomain(toEmail);
+  return domain === 'local' || domain.endsWith('.local');
 }
 
 function escapeHtml(value: string): string {

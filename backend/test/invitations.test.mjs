@@ -1090,8 +1090,10 @@ test('email de convite: conta existente diz que a senha continua a mesma; conta 
   };
   try {
     const emailService = new EmailService();
+    // Destinatários em domínio real: `.local` é silenciado pela
+    // guarda de cota (email-guard.test.mjs) e nunca chega ao fetch.
     await emailService.sendInvitation({
-      toEmail: 'maria@moravoz.local',
+      toEmail: 'maria@exemplo.com',
       toFullName: 'Maria Moradora',
       organizationName: 'Condomínio Teste',
       invitedByName: 'Dono Teste',
@@ -1101,7 +1103,7 @@ test('email de convite: conta existente diz que a senha continua a mesma; conta 
       existingAccount: true,
     });
     await emailService.sendInvitation({
-      toEmail: 'novo@moravoz.local',
+      toEmail: 'novo@exemplo.com',
       toFullName: 'Novo Morador',
       organizationName: 'Condomínio Teste',
       invitedByName: 'Dono Teste',
@@ -1408,7 +1410,9 @@ test('endpoints públicos têm rate-limit 5/15 min por IP', async () => {
 
 test('sem chave de email, o convite é criado na mesma com emailSent false e link para partilha manual', async () => {
   const stack = await makeStack({ emailService: new EmailService() });
-  const created = await inviteResident(stack);
+  // Destinatário real: `.local` é silenciado pela guarda de cota e
+  // devolve sucesso mesmo sem chave (email-guard.test.mjs).
+  const created = await inviteResident(stack, 'novo@exemplo.com');
   assert.equal(created.emailSent, false);
   assert.ok(created.invitationUrl.includes('/primeiro-acesso?token='));
   assert.equal(stack.store.invitations.length, 1);

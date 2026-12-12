@@ -200,6 +200,19 @@ email do convite indica o nome do condomínio, quem convidou, o papel
 e a validade (7 dias); o de reset indica a validade (1 hora) e que o
 link só serve uma vez. O token nunca vai para logs.
 
+**Guarda de cota (2026-12-12)**: destinatários de teste — domínio
+`local` ou terminado em `.local` (ex.: `@moravoz.local`,
+`@teste.moravoz.local`) — nunca chegam ao Resend, em nenhum ambiente.
+Teste e produção partilham a mesma conta/cota gratuita do Resend
+(100 emails/dia) e os convites dos testes E2E consumiram 81 envios
+num só dia. Como `.local` é um domínio especial não encaminhável
+(nunca uma caixa de correio real), o envio é silenciado no ponto
+único `EmailService.send`: regista-se uma linha de log
+(`email_suppressed_test_recipient`, só o domínio) e a resposta é a
+mesma forma de sucesso `{sent: true}`, para os fluxos se
+comportarem igual nos testes. Endereços reais enviam normalmente
+nos dois ambientes.
+
 O que o Marcio tem de criar para o email sair de facto (nada foi
 criado aqui — não há conta nem chave inventadas):
 
