@@ -158,6 +158,15 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
             <Link className="owner-btn owner-btn-primary" href="/painel/proprietario/novo">
               + Cadastrar imóvel
             </Link>
+            {/* Sair também no topo: no telemóvel a barra lateral (com o
+                outro Sair) fica escondida e não havia como sair. */}
+            <button
+              type="button"
+              className="owner-btn owner-btn-ghost"
+              onClick={() => void onLogout()}
+            >
+              Sair
+            </button>
           </div>
         </header>
         <div className="owner-content">

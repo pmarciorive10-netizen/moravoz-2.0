@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -27,6 +28,7 @@ import {
   listTenantQrPoints,
   listTenantRecentCalls,
   listTenantUnits,
+  logoutFromServer,
   qrInvitationLink,
   removeTenantMember,
   revokeMobileAccessCode,
@@ -51,7 +53,7 @@ import {
   type TenantQrCallPoint,
   type UnitView,
 } from '@/lib/api';
-import { readToken } from '@/lib/auth';
+import { clearSession, readRefreshToken, readToken } from '@/lib/auth';
 import AddressPicker, {
   EMPTY_ADDRESS_PARTS,
   parseAddress,
@@ -377,6 +379,7 @@ function memberStatusLabel(status: string): string {
 }
 
 export default function TenantPanelPage() {
+  const router = useRouter();
   const [session, setSession] = useState<SessionView | null>(null);
   const [org, setOrg] = useState<Organization | null>(null);
   const [loading, setLoading] = useState(true);
@@ -927,12 +930,38 @@ export default function TenantPanelPage() {
   const isSeasonal = org?.type === 'seasonal_house';
   const photoUrl = org?.entrancePhotoUrl ?? org?.logoUrl ?? null;
 
+  async function onLogout() {
+    // Mesmo logout do painel principal: revoga a sessão de refresh no
+    // servidor (só este navegador) e limpa a sessão local na mesma,
+    // mesmo sem rede — nunca fica preso logado.
+    const token = readToken();
+    if (token) {
+      try {
+        await logoutFromServer(token, readRefreshToken() ?? undefined);
+      } catch {
+        // O logout local nunca falha por isto.
+      }
+    }
+    clearSession();
+    router.push('/login');
+  }
+
   return (
     <div className="container">
       <div className="card">
-        <p>
+        <div
+          className="actions-row"
+          style={{ justifyContent: 'space-between' }}
+        >
           <Link href="/painel">← Voltar ao painel</Link>
-        </p>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void onLogout()}
+          >
+            Sair
+          </button>
+        </div>
         <h1>Gestão do imóvel</h1>
         <p className="subtitle">
           Dados do imóvel, moradores, módulos, QR e códigos — só o
