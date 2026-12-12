@@ -22,6 +22,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Image,
   ImageBackground,
+  Modal,
   Pressable,
   ScrollView,
   Text,
@@ -232,6 +233,12 @@ function NotificationRow({
   );
 }
 
+/**
+ * Linha do histórico de chamadas. Com foto do visitante
+ * (capturada na chamada atendida), a miniatura substitui o avatar
+ * de iniciais e tocar na linha amplia a foto; sem foto, a linha é
+ * a de sempre, sem toque.
+ */
 function CallHistoryRow({
   call,
   last = false,
@@ -239,18 +246,28 @@ function CallHistoryRow({
   readonly call: CallHistoryEntry;
   readonly last?: boolean;
 }) {
+  const [photoOpen, setPhotoOpen] = useState(false);
   const detail =
     `${unitLabel(call)} · ${CALL_OUTCOME_LABELS[call.outcome]}` +
     (call.durationSeconds !== null
       ? ` · ${formatDuration(call.durationSeconds)}`
       : '');
-  return (
-    <View style={[styles.homeVisitRow, last ? styles.homeVisitRowLast : null]}>
-      <View style={styles.homeVisitAvatar}>
-        <Text style={styles.homeVisitAvatarText}>
-          {initialOf(call.visitorName)}
-        </Text>
-      </View>
+  const photo = call.visitorPhotoDataUrl ?? null;
+  const content = (
+    <>
+      {photo ? (
+        <Image
+          source={{ uri: photo }}
+          style={styles.homeVisitPhoto}
+          accessibilityLabel={`Foto de ${call.visitorName ?? 'Visitante'}`}
+        />
+      ) : (
+        <View style={styles.homeVisitAvatar}>
+          <Text style={styles.homeVisitAvatarText}>
+            {initialOf(call.visitorName)}
+          </Text>
+        </View>
+      )}
       <View style={styles.homeVisitInfo}>
         <Text style={styles.homeVisitName}>
           {call.visitorName ?? 'Visitante'}
@@ -260,7 +277,50 @@ function CallHistoryRow({
       <Text style={styles.homeVisitDate}>
         {formatRelativeDateTime(call.startedAt)}
       </Text>
-    </View>
+    </>
+  );
+  if (!photo) {
+    return (
+      <View style={[styles.homeVisitRow, last ? styles.homeVisitRowLast : null]}>
+        {content}
+      </View>
+    );
+  }
+  return (
+    <>
+      <Pressable
+        style={[styles.homeVisitRow, last ? styles.homeVisitRowLast : null]}
+        onPress={() => setPhotoOpen(true)}
+        accessibilityLabel={`Ver a foto de ${call.visitorName ?? 'Visitante'}`}
+      >
+        {content}
+      </Pressable>
+      <Modal
+        visible={photoOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPhotoOpen(false)}
+      >
+        <View style={styles.homePhotoModalBackdrop}>
+          <Image
+            source={{ uri: photo }}
+            style={styles.homePhotoModalImage}
+            resizeMode="contain"
+            accessibilityLabel={`Foto de ${call.visitorName ?? 'Visitante'}`}
+          />
+          <Text style={styles.homePhotoModalCaption}>
+            {call.visitorName ?? 'Visitante'} · {detail}
+          </Text>
+          <Pressable
+            style={styles.homePhotoModalClose}
+            onPress={() => setPhotoOpen(false)}
+            accessibilityLabel="Fechar a foto"
+          >
+            <Text style={styles.homePhotoModalCloseText}>Fechar</Text>
+          </Pressable>
+        </View>
+      </Modal>
+    </>
   );
 }
 

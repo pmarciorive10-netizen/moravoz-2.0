@@ -16,6 +16,7 @@ import type { AuthenticatedRequest } from '../auth/auth.guard';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { TenantPanelService } from './tenant-panel.service';
 import type { TenantAuditLogEntry } from '../audit/audit-log';
+import type { RecentCallEntry } from '../calls/call.service';
 import type {
   QrCallPointView,
   RemoveMemberResult,
@@ -109,6 +110,22 @@ export class TenantPanelController {
     @Query('limit') limit?: string,
   ): Promise<readonly TenantAuditLogEntry[]> {
     return this.tenantPanelService.listAuditLog(
+      request.authToken as string,
+      limit,
+    );
+  }
+
+  /**
+   * Chamadas recentes do imóvel da sessão, com a foto do visitante
+   * quando existe. Isoladas pelo tenant da sessão — outro imóvel
+   * nunca aparece aqui.
+   */
+  @Get('calls')
+  listRecentCalls(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+  ): Promise<readonly RecentCallEntry[]> {
+    return this.tenantPanelService.listRecentCalls(
       request.authToken as string,
       limit,
     );

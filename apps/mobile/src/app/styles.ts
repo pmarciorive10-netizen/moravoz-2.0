@@ -666,6 +666,47 @@ export const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '800',
   },
+  // Foto do visitante no histórico: miniatura redonda no lugar do
+  // avatar de iniciais; tocar na linha amplia (modal abaixo).
+  homeVisitPhoto: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    marginRight: 12,
+    backgroundColor: '#1B3A5C',
+  },
+  homePhotoModalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 11, 26, 0.92)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  homePhotoModalImage: {
+    width: '100%',
+    aspectRatio: 4 / 3,
+    borderRadius: 16,
+    backgroundColor: '#102344',
+  },
+  homePhotoModalCaption: {
+    color: theme.text,
+    fontSize: 15,
+    fontWeight: '700',
+    marginTop: 16,
+    textAlign: 'center',
+  },
+  homePhotoModalClose: {
+    marginTop: 20,
+    paddingHorizontal: 28,
+    paddingVertical: 12,
+    borderRadius: 999,
+    backgroundColor: theme.accent,
+  },
+  homePhotoModalCloseText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '800',
+  },
   homeVisitInfo: {
     flex: 1,
   },

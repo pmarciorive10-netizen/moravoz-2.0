@@ -25,6 +25,7 @@ import {
   listTenantGateDevices,
   listTenantMembers,
   listTenantQrPoints,
+  listTenantRecentCalls,
   listTenantUnits,
   qrInvitationLink,
   removeTenantMember,
@@ -42,6 +43,7 @@ import {
   type InvitationView,
   type Organization,
   type QrInvitationStatus,
+  type RecentCall,
   type SessionView,
   type TenantGateDevice,
   type TenantAuditLogEvent,
@@ -57,6 +59,7 @@ import AddressPicker, {
 } from '@/components/owner/address-picker';
 import ImageUploadField from '@/components/owner/image-upload-field';
 import { roleLabel } from '@/lib/roles';
+import { RecentCallsList } from '@/components/recent-calls';
 import {
   apiErrorMessage,
   formatDateTime,
@@ -457,6 +460,13 @@ export default function TenantPanelPage() {
   >([]);
   const [auditError, setAuditError] = useState<string | null>(null);
 
+  // Chamadas recentes do imóvel, com a foto do visitante quando
+  // existe (capturada na chamada atendida).
+  const [recentCalls, setRecentCalls] = useState<readonly RecentCall[]>([]);
+  const [recentCallsError, setRecentCallsError] = useState<string | null>(
+    null,
+  );
+
   const loadAll = useCallback(async () => {
     const token = readToken();
     if (!token) {
@@ -516,6 +526,13 @@ export default function TenantPanelPage() {
       } catch (err: unknown) {
         setAuditError(
           apiErrorMessage(err, 'Não foi possível carregar a atividade recente.'),
+        );
+      }
+      try {
+        setRecentCalls(await listTenantRecentCalls(token));
+      } catch (err: unknown) {
+        setRecentCallsError(
+          apiErrorMessage(err, 'Não foi possível carregar as chamadas recentes.'),
         );
       }
       if (organization.type === 'seasonal_house') {
@@ -1713,6 +1730,15 @@ export default function TenantPanelPage() {
                 </form>
               </>
             ) : null}
+
+            <h2>Chamadas recentes</h2>
+            <p>
+              As últimas chamadas dos visitantes às unidades, com quem
+              atendeu. Quando a chamada é atendida, uma foto do
+              visitante fica guardada no registo — toque na foto para
+              ampliar.
+            </p>
+            <RecentCallsList calls={recentCalls} error={recentCallsError} />
 
             <h2>Atividade recente</h2>
             <p>

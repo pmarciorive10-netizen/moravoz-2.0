@@ -429,3 +429,40 @@ export async function getGuestTurnCredentials(
   }
   return body as TurnCredentialsResponse;
 }
+
+/** Resultado de POST /guest/calls/:callId/photo. */
+export interface VisitorPhotoSaved {
+  readonly saved: boolean;
+  readonly alreadySaved: boolean;
+}
+
+/**
+ * POST /guest/calls/:callId/photo. Guarda a foto do visitante
+ * capturada quando a chamada foi atendida, ligada ao registo da
+ * chamada. Autentica com o token efémero da sessão da chamada (o
+ * mesmo da sinalização). Quem chama ignora falhas: a foto nunca
+ * pode afetar a chamada.
+ */
+export async function uploadVisitorPhoto(
+  callId: string,
+  guestSessionToken: string,
+  photoDataUrl: string,
+): Promise<VisitorPhotoSaved> {
+  const res = await fetch(
+    `${API_BASE_URL}/guest/calls/${encodeURIComponent(callId)}/photo`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestSessionToken, photoDataUrl }),
+    },
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Foto do visitante recusada (HTTP ${res.status}).`,
+    );
+  }
+  return body as VisitorPhotoSaved;
+}

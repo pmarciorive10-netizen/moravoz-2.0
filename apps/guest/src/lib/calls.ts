@@ -180,3 +180,75 @@ export async function createPeerConnection(
   };
   return pc;
 }
+
+// ---------------------------------------------------------------------------
+// Foto do visitante (migration 0023): quando a chamada é atendida,
+// a página captura UM fotograma da própria câmara do visitante e
+// guarda-o no registo da chamada, para o histórico do imóvel. A
+// captura é local (canvas), comprimida no navegador e enviada à
+// parte da mídia WebRTC — nunca atrasa o toque nem o atendimento,
+// e qualquer falha (sem câmara, só áudio, canvas recusado) devolve
+// `null` e a chamada segue sem foto.
+// ---------------------------------------------------------------------------
+
+/** Largura máxima da foto guardada: um rosto reconhecível, não um cartaz. */
+const VISITOR_PHOTO_MAX_WIDTH = 480;
+
+/** Qualidade JPEG da foto: dezenas de KB por chamada. */
+const VISITOR_PHOTO_JPEG_QUALITY = 0.72;
+
+/** Tempo máximo à espera de um fotograma utilizável da câmara. */
+const VISITOR_PHOTO_FRAME_TIMEOUT_MS = 3000;
+
+/**
+ * Captura um fotograma do stream local como data URL JPEG
+ * (largura máxima 480 px, qualidade 0,72). Devolve `null` quando
+ * não há track de vídeo ativo (câmara negada ou só áudio), quando
+ * nenhum fotograma chega a tempo ou quando o canvas falha — quem
+ * chama trata `null` como "sem foto" e segue a chamada.
+ */
+export async function captureVisitorPhotoDataUrl(
+  localStream: MediaStream,
+): Promise<string | null> {
+  const videoTrack = localStream.getVideoTracks()[0];
+  if (!videoTrack || videoTrack.readyState !== 'live' || !videoTrack.enabled) {
+    return null;
+  }
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.srcObject = localStream;
+  try {
+    await withTimeout(video.play(), VISITOR_PHOTO_FRAME_TIMEOUT_MS);
+    // Espera um fotograma com dimensões reais (a câmara já está a
+    // correr desde o toque, por isso normalmente é imediato).
+    const deadline = Date.now() + VISITOR_PHOTO_FRAME_TIMEOUT_MS;
+    while (
+      (video.videoWidth === 0 || video.videoHeight === 0) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (video.videoWidth === 0 || video.videoHeight === 0) {
+      return null;
+    }
+    const scale = Math.min(1, VISITOR_PHOTO_MAX_WIDTH / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) {
+      return null;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL(
+      'image/jpeg',
+      VISITOR_PHOTO_JPEG_QUALITY,
+    );
+    return dataUrl.startsWith('data:image/jpeg;base64,') ? dataUrl : null;
+  } catch {
+    return null;
+  } finally {
+    video.srcObject = null;
+  }
+}

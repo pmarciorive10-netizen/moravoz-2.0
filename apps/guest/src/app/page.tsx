@@ -15,6 +15,7 @@ import {
   getUnitAvailability,
   invitationUnitLabel,
   openWithAccessCode,
+  uploadVisitorPhoto,
   warmUpBackend,
   type AccessCodeOpenResult,
   type CallCreated,
@@ -22,6 +23,7 @@ import {
   type InvitationView,
 } from '@/lib/api';
 import {
+  captureVisitorPhotoDataUrl,
   connectGuestCallSocket,
   createPeerConnection,
   type CallAnsweredEvent,
@@ -273,6 +275,26 @@ function GuestPageInner() {
     const socket = connectGuestCallSocket(call.guestSessionToken, call.callId);
     socketRef.current = socket;
     socket.on('call-answered', async (_event: CallAnsweredEvent) => {
+      // Foto do visitante (migration 0023): um fotograma da própria
+      // câmara, guardado no registo da chamada para o histórico do
+      // imóvel. Corre em paralelo com a ligação WebRTC e nunca a
+      // atrasa nem a pode quebrar — sem câmara ou com falha no
+      // envio, a chamada segue sem foto. A página avisa disto na
+      // confirmação (LGPD).
+      void (async () => {
+        try {
+          const photoDataUrl = await captureVisitorPhotoDataUrl(stream);
+          if (photoDataUrl) {
+            await uploadVisitorPhoto(
+              call.callId,
+              call.guestSessionToken,
+              photoDataUrl,
+            );
+          }
+        } catch {
+          // A foto é acessória: falhar aqui nunca afeta a chamada.
+        }
+      })();
       const pc = await createPeerConnection(
         stream,
         handleRemoteStream,
@@ -801,6 +823,11 @@ function GuestPageInner() {
                 <p>
                   A chamada toca para os moradores da unidade. Quem
                   atender fala consigo e pode abrir o portão.
+                </p>
+                <p className="subtitle">
+                  Durante a chamada, uma foto sua pode ser registada e
+                  guardada no histórico do imóvel, para segurança dos
+                  moradores.
                 </p>
                 <button
                   type="submit"

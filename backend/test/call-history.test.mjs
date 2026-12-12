@@ -39,6 +39,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
     {
       id: 'call-answered',
       visitor_display_name: 'Lucas',
+      visitor_photo_data_url: 'data:image/jpeg;base64,/9j/foto-do-lucas',
       status: 'ended',
       end_reason: 'callee_hangup',
       ring_started_at: new Date('2026-12-05T16:00:00.000Z'),
@@ -53,6 +54,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
     {
       id: 'call-missed',
       visitor_display_name: 'Ana',
+      visitor_photo_data_url: null,
       status: 'missed',
       end_reason: 'timeout',
       ring_started_at: new Date('2026-12-05T15:30:00.000Z'),
@@ -66,6 +68,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
     {
       id: 'call-canceled',
       visitor_display_name: null,
+      visitor_photo_data_url: null,
       status: 'canceled',
       end_reason: 'rejected',
       ring_started_at: '2026-12-05T15:00:00.000Z',
@@ -103,6 +106,8 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
   // A duração vem do banco (ended_at - answered_at); nunca é
   // inventada para chamadas não atendidas.
   assert.match(text, /EXTRACT\(EPOCH FROM \(c\.ended_at - c\.answered_at\)\)/);
+  // A foto do visitante viaja no payload autenticado do histórico.
+  assert.match(text, /c\.visitor_photo_data_url AS visitor_photo_data_url/);
 
   assert.deepEqual(calls, [
     {
@@ -114,6 +119,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: 'A',
       startedAt: '2026-12-05T16:00:00.000Z',
       durationSeconds: 125,
+      visitorPhotoDataUrl: 'data:image/jpeg;base64,/9j/foto-do-lucas',
       rangUnit: true,
     },
     {
@@ -125,6 +131,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: 'A',
       startedAt: '2026-12-05T15:30:00.000Z',
       durationSeconds: null,
+      visitorPhotoDataUrl: null,
       rangUnit: false,
     },
     {
@@ -136,6 +143,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: null,
       startedAt: '2026-12-05T15:00:00.000Z',
       durationSeconds: null,
+      visitorPhotoDataUrl: null,
       rangUnit: true,
     },
   ]);

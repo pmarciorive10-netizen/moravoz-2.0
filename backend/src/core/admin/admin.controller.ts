@@ -21,6 +21,7 @@ import type {
 } from '../invitations/invitation.types';
 import { AdminService } from './admin.service';
 import { TechnicianService } from './technician.service';
+import type { RecentCallEntry } from '../calls/call.service';
 import type {
   TechnicianAssignmentResult,
   TechnicianUnassignResult,
@@ -105,6 +106,9 @@ import type {
  *   remove um membro de qualquer papel (vínculo `revoked`, acesso
  *   cortado de imediato, histórico preservado, com auditoria;
  *   nunca o último `org_admin` ativo — 409)
+ * - `GET /admin/organizations/:id/calls` — chamadas recentes do
+ *   imóvel (terminadas, mais recentes primeiro), com quem atendeu
+ *   e a foto do visitante quando existe
  */
 @Controller('admin')
 @UseGuards(JwtAuthGuard)
@@ -298,6 +302,20 @@ export class AdminController {
       id,
     );
     return { members };
+  }
+
+  @Get('organizations/:id/calls')
+  async listOrganizationRecentCalls(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+  ): Promise<{ calls: readonly RecentCallEntry[] }> {
+    const calls = await this.adminService.listOrganizationRecentCalls(
+      requireToken(request),
+      id,
+      limit,
+    );
+    return { calls };
   }
 
   @Delete('organizations/:id/members/:membershipId')

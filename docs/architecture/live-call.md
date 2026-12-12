@@ -331,3 +331,53 @@ Decisões técnicas:
   tentativa de chamada, ao nível da unidade, nome genérico
   "Visitante", para o painel do síndico/porteiro. A notificação
   guardada da chamada é registada para cada morador que tocou.
+
+## Foto do visitante (migration 0023)
+
+Quando a chamada é **atendida**, a página do visitante captura um
+fotograma da própria câmara e guarda-o no registo da chamada
+(`call_sessions.visitor_photo_data_url` +
+`visitor_photo_captured_at`), para os moradores reconhecerem quem
+esteve no portão. É a foto prevista na especificação original
+("foto do visitante guardada automaticamente durante a chamada,
+ligada ao registo, LGPD").
+
+- **Captura local, sem atrasar a chamada.** No evento
+  `call-answered`, a página guest desenha o stream local num
+  canvas (largura máx. 480 px, JPEG qualidade 0,72 — dezenas de
+  KB), em paralelo com o arranque do WebRTC. Sem câmara, câmara
+  recusada ou só áudio: não há foto e a chamada segue igual.
+  Qualquer falha de captura ou de upload é ignorada em silêncio —
+  a foto nunca pode estragar uma chamada. A câmara do morador
+  continua a começar desligada; isto é só a câmara do visitante.
+  A casa de temporada (senha no portão, sem chamada) não captura
+  foto.
+- **Upload ligado à chamada.** `POST /guest/calls/:callId/photo`
+  com `{ guestSessionToken, photoDataUrl }` (rate-limited como as
+  outras ações guest). O servidor só aceita JPEG embutido
+  (`data:image/jpeg;base64,…`, máx. 200 000 caracteres, bytes
+  começados por `FF D8`) e só grava se o token for o daquela
+  chamada **e** a chamada tiver sido atendida
+  (`answered_at IS NOT NULL`). Só a primeira foto fica: reenviar é
+  idempotente e nunca substitui. Token/chamada que não batem
+  respondem 404 genérico; chamada nunca atendida responde 200 sem
+  guardar nada. O trigger `validate_call_session_write` impõe as
+  mesmas regras no banco (foto só de `NULL` para valor, uma vez,
+  em chamada atendida; imutável depois).
+- **Quem vê.** A foto viaja embutida nos payloads autenticados —
+  não há URL público nem adivinhável. Vê-a: o morador no histórico
+  do app (`GET /mobile/calls/history`, miniatura + tocar para
+  ampliar; só as chamadas dirigidas a ele ou atendidas por ele);
+  o administrador/síndico/técnico do imóvel em "Chamadas recentes"
+  do painel de gestão (`GET /tenant/calls`, tenant sempre da
+  sessão); e o proprietário no detalhe do imóvel
+  (`GET /admin/organizations/:id/calls`). Chamadas recentes são as
+  terminadas, mais recentes primeiro, com unidade, resultado, quem
+  atendeu e duração.
+- **LGPD/transparência.** O ecrã de confirmação do visitante avisa:
+  "Durante a chamada, uma foto sua pode ser registada e guardada
+  no histórico do imóvel, para segurança dos moradores."
+  **Retenção:** a foto vive com o registo da chamada, sem expiração
+  automática nesta fase (o histórico de chamadas também não
+  expira); uma política de retenção/apagamento fica para quando o
+  produto a definir.

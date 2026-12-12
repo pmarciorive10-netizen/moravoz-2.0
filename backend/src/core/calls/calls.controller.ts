@@ -3,13 +3,18 @@ import {
   Controller,
   HttpCode,
   NotFoundException,
+  Param,
   Post,
   Req,
 } from '@nestjs/common';
 import { GuestRateLimiter } from '../guest/guest-rate-limiter';
 import { GENERIC_INVITATION_FAILURE_MESSAGE } from '../guest/guest.service';
 import { CallsGateway } from './calls.gateway';
-import { CallService, type CallCreated } from './call.service';
+import {
+  CallService,
+  type CallCreated,
+  type VisitorPhotoSaved,
+} from './call.service';
 import { PushService } from '../push/push.service';
 
 interface GuestRequestLike {
@@ -55,6 +60,14 @@ function clientIp(request: GuestRequestLike): string {
  * resposta): é o push que acorda o app fechado ou em segundo plano. O
  * envio é fail-safe — sem FCM configurado, a chamada continua só por
  * Socket.IO e este pedido nunca falha por causa do push.
+ *
+ * `POST /guest/calls/:callId/photo` (público, com o token efémero da
+ * sessão da chamada no corpo): guarda a foto do visitante capturada
+ * pela página guest quando a chamada é atendida, ligada ao registo
+ * da chamada (migration 0023). Só a primeira foto fica; chamada
+ * nunca atendida não guarda foto; token/chamada que não batem
+ * respondem 404 genérico. A foto só aparece depois no histórico de
+ * quem pertence ao imóvel — nunca num URL público.
  */
 @Controller('guest')
 export class CallsController {
@@ -97,5 +110,24 @@ export class CallsController {
     // visitante.
     const { candidateUserIds: _candidateUserIds, ...publicCall } = created;
     return publicCall;
+  }
+
+  @Post('calls/:callId/photo')
+  @HttpCode(200)
+  async saveVisitorPhoto(
+    @Req() request: GuestRequestLike,
+    @Param('callId') callId: string,
+    @Body() body: unknown,
+  ): Promise<VisitorPhotoSaved> {
+    this.guestRateLimiter.check(clientIp(request));
+    const { guestSessionToken, photoDataUrl } = body as {
+      guestSessionToken?: unknown;
+      photoDataUrl?: unknown;
+    };
+    return this.callService.saveVisitorPhoto(
+      guestSessionToken,
+      callId,
+      photoDataUrl,
+    );
   }
 }

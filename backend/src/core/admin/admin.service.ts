@@ -27,6 +27,10 @@ import {
   TuyaPresenceService,
 } from '../gate/tuya-presence.service';
 import {
+  listRecentCallsForTenant,
+  type RecentCallEntry,
+} from '../calls/call.service';
+import {
   ACTIVATION_TYPE_LABELS,
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
@@ -998,6 +1002,33 @@ export class AdminService {
         [orgId],
       );
       return result.rows.map(mapOrganizationMemberRow);
+    });
+  }
+
+  /**
+   * Chamadas recentes do imóvel, para o detalhe no painel do dono:
+   * as chamadas terminadas, mais recentes primeiro, com quem
+   * atendeu e a foto do visitante quando existe (migration 0023).
+   * A mesma leitura do painel de gestão (`GET /tenant/calls`) —
+   * aqui quem pede é o dono, para o imóvel do URL.
+   */
+  async listOrganizationRecentCalls(
+    rawToken: string,
+    organizationId: string,
+    limit: unknown,
+  ): Promise<readonly RecentCallEntry[]> {
+    return this.withOwner(rawToken, async (executor) => {
+      const orgId = requireAdminPathId(organizationId);
+      await this.requireActiveOrganization(executor, orgId);
+      const parsed =
+        limit === undefined || limit === null || limit === ''
+          ? 30
+          : Number(limit);
+      const safeLimit =
+        Number.isInteger(parsed) && parsed >= 1
+          ? Math.min(parsed, 100)
+          : 30;
+      return listRecentCallsForTenant(executor, orgId, safeLimit);
     });
   }
 

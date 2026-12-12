@@ -25,6 +25,10 @@ import {
   type SeasonalInvitation,
 } from '../admin/admin.types';
 import { resolveGateOnlineState } from '../gate/tuya-presence.service';
+import {
+  listRecentCallsForTenant,
+  type RecentCallEntry,
+} from '../calls/call.service';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
   isRemovableMemberRole,
@@ -1019,6 +1023,38 @@ export class TenantPanelService {
           actorRole: row.actor_role,
           createdAt: toIso(row.created_at),
         }));
+      },
+    );
+  }
+
+  /**
+   * Chamadas recentes do imóvel: as chamadas terminadas DESTE
+   * tenant, mais recentes primeiro, com quem atendeu e a foto do
+   * visitante quando existe (migration 0023). O tenant vem da
+   * sessão e o RLS só deixa ver chamadas do imóvel da sessão —
+   * outro imóvel nunca aparece aqui, e a foto só viaja neste
+   * payload autenticado.
+   */
+  async listRecentCalls(
+    rawToken: string,
+    limit: unknown,
+  ): Promise<readonly RecentCallEntry[]> {
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const parsed =
+          limit === undefined || limit === null || limit === ''
+            ? 30
+            : Number(limit);
+        const safeLimit =
+          Number.isInteger(parsed) && parsed >= 1
+            ? Math.min(parsed, 100)
+            : 30;
+        return listRecentCallsForTenant(
+          executor,
+          session.tenantId as string,
+          safeLimit,
+        );
       },
     );
   }

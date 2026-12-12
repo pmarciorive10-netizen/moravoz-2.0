@@ -120,6 +120,67 @@ export interface DeclineOutcome {
   readonly targetUserId: string | null;
 }
 
+/**
+ * Resultado de guardar a foto do visitante
+ * (`POST /guest/calls/:callId/photo`). `saved` quando esta foto
+ * ficou gravada; `alreadySaved` quando a chamada já tinha foto
+ * (repetir o envio é idempotente e nunca substitui a primeira).
+ * Os dois a `false` quando a chamada nunca foi atendida — sem
+ * atendimento não há foto, e o visitante nem fica a saber.
+ */
+export interface VisitorPhotoSaved {
+  readonly saved: boolean;
+  readonly alreadySaved: boolean;
+}
+
+/**
+ * Tamanho máximo da foto do visitante (data URL JPEG): a página
+ * guest captura com largura máxima de 480 px e qualidade ~0,72 —
+ * dezenas de KB, um rosto reconhecível, não um cartaz. O CHECK do
+ * banco (migration 0023) aceita até 300 000 caracteres, com folga
+ * para o prefixo; aqui o limite é mais apertado de propósito.
+ */
+export const VISITOR_PHOTO_MAX_LENGTH = 200_000;
+
+const VISITOR_PHOTO_PATTERN =
+  /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/;
+
+/**
+ * Valida a foto do visitante enviada pela página guest: só JPEG
+ * embutido (o formato da captura), base64 bem formado e bytes que
+ * começam mesmo por um cabeçalho JPEG (FF D8). Qualquer outra
+ * coisa — PNG, URL http, texto arbitrário, foto grande demais —
+ * responde 400 e nada é gravado.
+ */
+export function validateVisitorPhotoDataUrl(value: unknown): string {
+  if (typeof value !== 'string') {
+    throw new BadRequestException('A foto do visitante tem de ser texto.');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > VISITOR_PHOTO_MAX_LENGTH) {
+    throw new BadRequestException(
+      `A foto do visitante é demasiado grande (máx. ${VISITOR_PHOTO_MAX_LENGTH}).`,
+    );
+  }
+  const match = VISITOR_PHOTO_PATTERN.exec(trimmed);
+  if (!match) {
+    throw new BadRequestException(
+      'A foto do visitante tem de ser um JPEG embutido (data:image/jpeg;base64,…).',
+    );
+  }
+  const base64 = match[1] as string;
+  if (base64.length < 1000 || base64.length % 4 !== 0) {
+    throw new BadRequestException('A foto do visitante está incompleta.');
+  }
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length < 500 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    throw new BadRequestException(
+      'A foto do visitante não é um JPEG válido.',
+    );
+  }
+  return trimmed;
+}
+
 /** Resultado de uma chamada terminada, no histórico do morador. */
 export type CallHistoryOutcome = 'answered' | 'missed' | 'canceled';
 
@@ -137,6 +198,11 @@ export type CallHistoryOutcome = 'answered' | 'missed' | 'canceled';
  *   inventar.
  * - `visitorName`: nome digitado pelo visitante (`null` quando o
  *   registo antigo não o tem — o app mostra "Visitante").
+ * - `visitorPhotoDataUrl`: foto do visitante capturada na página
+ *   guest quando a chamada foi atendida (migration 0023), embutida
+ *   como data URL JPEG. `null` sem foto (câmara negada, chamada
+ *   nunca atendida ou registo anterior à foto). Só viaja neste
+ *   payload autenticado — nunca num URL público.
  */
 export interface CallHistoryEntry {
   readonly callId: string;
@@ -147,6 +213,8 @@ export interface CallHistoryEntry {
   readonly unitBlock: string | null;
   readonly startedAt: string;
   readonly durationSeconds: number | null;
+  /** Foto do visitante (data URL JPEG) ou `null` sem foto. */
+  readonly visitorPhotoDataUrl: string | null;
   /**
    * A chamada tocou na unidade toda (passo 5), em vez de dirigida a
    * um morador. Quem atendeu fica registado em
@@ -231,6 +299,7 @@ const CALL_BY_GUEST_TOKEN_SQL = `
 const CALL_HISTORY_SQL = `
   SELECT c.id AS id,
          c.visitor_display_name AS visitor_display_name,
+         c.visitor_photo_data_url AS visitor_photo_data_url,
          c.status AS status,
          c.end_reason AS end_reason,
          c.target_user_id AS target_user_id,
@@ -255,6 +324,7 @@ const CALL_HISTORY_SQL = `
 interface CallHistoryRow {
   readonly id: string;
   readonly visitor_display_name: string | null;
+  readonly visitor_photo_data_url: string | null;
   readonly status: string;
   readonly end_reason: string | null;
   readonly target_user_id: string | null;
@@ -264,6 +334,104 @@ interface CallHistoryRow {
   readonly duration_seconds: number | null;
   readonly unit_code: string | null;
   readonly unit_block: string | null;
+}
+
+/**
+ * Chamada recente do imóvel, para o painel de gestão
+ * (`GET /tenant/calls`) e o detalhe do imóvel do dono
+ * (`GET /admin/organizations/:id/calls`): as chamadas terminadas
+ * do imóvel, mais recentes primeiro, com quem atendeu e a foto do
+ * visitante quando existe. É a mesma leitura nos dois painéis —
+ * muda só quem a pede (administrador/síndico/técnico do imóvel, ou
+ * o dono); o isolamento vem da sessão de quem chama e do filtro
+ * por tenant aqui.
+ */
+export interface RecentCallEntry {
+  readonly callId: string;
+  readonly visitorName: string | null;
+  readonly outcome: CallHistoryOutcome;
+  readonly endReason: string | null;
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly startedAt: string;
+  readonly durationSeconds: number | null;
+  /** Nome de quem atendeu; `null` quando ninguém atendeu. */
+  readonly answeredByName: string | null;
+  /** Foto do visitante (data URL JPEG) ou `null` sem foto. */
+  readonly visitorPhotoDataUrl: string | null;
+}
+
+const RECENT_CALLS_SQL = `
+  SELECT c.id AS id,
+         c.visitor_display_name AS visitor_display_name,
+         c.visitor_photo_data_url AS visitor_photo_data_url,
+         c.status AS status,
+         c.end_reason AS end_reason,
+         c.ring_started_at AS ring_started_at,
+         c.answered_at AS answered_at,
+         c.ended_at AS ended_at,
+         CASE WHEN c.answered_at IS NOT NULL AND c.ended_at IS NOT NULL
+              THEN EXTRACT(EPOCH FROM (c.ended_at - c.answered_at))::int
+              ELSE NULL END AS duration_seconds,
+         u.code AS unit_code,
+         u.block_label AS unit_block,
+         au.full_name AS answered_by_name
+    FROM moravoz_core.call_sessions c
+    LEFT JOIN moravoz_core.units u
+      ON u.tenant_id = c.tenant_id AND u.id = c.target_unit_id
+    LEFT JOIN moravoz_core.users au
+      ON au.id = c.answered_by_user_id
+   WHERE c.tenant_id = $1
+     AND c.status IN ('ended', 'canceled', 'missed')
+   ORDER BY c.ring_started_at DESC
+   LIMIT $2
+`;
+
+interface RecentCallRow {
+  readonly id: string;
+  readonly visitor_display_name: string | null;
+  readonly visitor_photo_data_url: string | null;
+  readonly status: string;
+  readonly end_reason: string | null;
+  readonly ring_started_at: Date | string;
+  readonly answered_at: Date | string | null;
+  readonly ended_at: Date | string | null;
+  readonly duration_seconds: number | null;
+  readonly unit_code: string | null;
+  readonly unit_block: string | null;
+  readonly answered_by_name: string | null;
+}
+
+/**
+ * Lê as chamadas recentes de UM imóvel dentro da transação de quem
+ * chama (sessão do painel de gestão ou do dono — o tenant nunca vem
+ * do pedido no caminho do painel; no caminho do dono vem do URL e
+ * é validado lá). Só estados terminais: chamada a tocar ou em
+ * curso não é histórico.
+ */
+export async function listRecentCallsForTenant(
+  executor: QueryExecutor,
+  tenantId: string,
+  limit: number,
+): Promise<RecentCallEntry[]> {
+  const result = await executor.query(RECENT_CALLS_SQL, [tenantId, limit]);
+  return (result.rows as RecentCallRow[]).map((row) => ({
+    callId: row.id,
+    visitorName: row.visitor_display_name,
+    outcome:
+      row.status === 'ended'
+        ? ('answered' as const)
+        : row.status === 'missed'
+          ? ('missed' as const)
+          : ('canceled' as const),
+    endReason: row.end_reason,
+    unitCode: row.unit_code ?? '',
+    unitBlock: row.unit_block,
+    startedAt: toIsoString(row.ring_started_at),
+    durationSeconds: row.duration_seconds,
+    answeredByName: row.answered_by_name,
+    visitorPhotoDataUrl: row.visitor_photo_data_url,
+  }));
 }
 
 /** Ponto QR ativo preferido para a unidade (unit_direct antes de portaria geral). */
@@ -525,6 +693,7 @@ export class CallService {
           unitBlock: row.unit_block,
           startedAt: toIsoString(row.ring_started_at),
           durationSeconds: row.duration_seconds,
+          visitorPhotoDataUrl: row.visitor_photo_data_url,
           rangUnit: row.target_user_id === null,
         }));
       },
@@ -791,6 +960,81 @@ export class CallService {
           return null;
         }
         return this.transitionToEnded(executor, current, 'guest');
+      },
+    );
+  }
+
+  /**
+   * Guarda a foto do visitante na chamada
+   * (`POST /guest/calls/:callId/photo`): a página guest captura um
+   * fotograma da própria câmara quando a chamada é atendida e
+   * envia-o com o token efémero da sessão — o mesmo que autentica
+   * a sinalização. A foto fica ligada ao registo da chamada
+   * (migration 0023) e só aparece no histórico de quem pertence ao
+   * imóvel.
+   *
+   * Guardas, todas no mesmo UPDATE condicional:
+   * - o token tem de ser o da chamada (hash SHA-256 guardado);
+   * - a chamada tem de ter sido atendida (`answered_at` preenchido)
+   *   — sem atendimento não há foto, mesmo que o envio chegue
+   *   depois de desligar;
+   * - só a primeira foto fica (`visitor_photo_data_url IS NULL`):
+   *   repetir o envio é idempotente e nunca substitui a guardada
+   *   (o trigger da tabela também o impõe).
+   * Token/chamada que não batem respondem 404 genérico, sem
+   * revelar se a chamada existe. Foto inválida responde 400 antes
+   * de tocar no banco. Uma falha aqui nunca afeta a chamada — a
+   * página guest ignora o resultado.
+   */
+  async saveVisitorPhoto(
+    guestToken: unknown,
+    callId: string,
+    photoDataUrl: unknown,
+  ): Promise<VisitorPhotoSaved> {
+    const photo = validateVisitorPhotoDataUrl(photoDataUrl);
+    if (
+      typeof guestToken !== 'string' ||
+      !isValidGuestSessionTokenFormat(guestToken)
+    ) {
+      throw new NotFoundException('Chamada não encontrada.');
+    }
+    const tokenHash = hashGuestSessionToken(guestToken);
+    return this.databaseAccessService.withGuestPublicOperation(
+      async (executor: QueryExecutor) => {
+        const updated = await executor.query(
+          `UPDATE moravoz_core.call_sessions
+              SET visitor_photo_data_url = $3,
+                  visitor_photo_captured_at = now()
+            WHERE id = $1
+              AND guest_session_token_hash = $2
+              AND answered_at IS NOT NULL
+              AND visitor_photo_data_url IS NULL
+            RETURNING id`,
+          [callId, tokenHash, photo],
+        );
+        if (updated.rows[0]) {
+          return { saved: true, alreadySaved: false };
+        }
+        const current = await executor.query(
+          `SELECT answered_at, visitor_photo_data_url
+             FROM moravoz_core.call_sessions
+            WHERE id = $1
+              AND guest_session_token_hash = $2`,
+          [callId, tokenHash],
+        );
+        const row = current.rows[0] as
+          | {
+              answered_at: Date | string | null;
+              visitor_photo_data_url: string | null;
+            }
+          | undefined;
+        if (!row) {
+          throw new NotFoundException('Chamada não encontrada.');
+        }
+        return {
+          saved: false,
+          alreadySaved: row.visitor_photo_data_url !== null,
+        };
       },
     );
   }

@@ -1530,6 +1530,53 @@ export async function listTenantAuditLog(
   );
 }
 
+/**
+ * Chamada recente do imóvel (GET /tenant/calls e
+ * GET /admin/organizations/:id/calls): chamadas terminadas, mais
+ * recentes primeiro, com quem atendeu e a foto do visitante
+ * quando existe (capturada na chamada atendida; `null` sem foto).
+ * A foto só viaja nestes payloads autenticados — nunca num URL
+ * público.
+ */
+export interface RecentCall {
+  readonly callId: string;
+  readonly visitorName: string | null;
+  readonly outcome: 'answered' | 'missed' | 'canceled';
+  readonly endReason: string | null;
+  readonly unitCode: string;
+  readonly unitBlock: string | null;
+  readonly startedAt: string;
+  readonly durationSeconds: number | null;
+  readonly answeredByName: string | null;
+  readonly visitorPhotoDataUrl: string | null;
+}
+
+/** GET /tenant/calls (chamadas recentes do imóvel da sessão). */
+export async function listTenantRecentCalls(
+  token: string,
+  limit = 30,
+): Promise<readonly RecentCall[]> {
+  return tenantRequest<readonly RecentCall[]>(
+    token,
+    `/tenant/calls?limit=${limit}`,
+    'GET',
+  );
+}
+
+/** GET /admin/organizations/:id/calls (chamadas recentes, vista do dono). */
+export async function listOrganizationRecentCalls(
+  token: string,
+  organizationId: string,
+  limit = 30,
+): Promise<readonly RecentCall[]> {
+  const body = await adminRequest<{ calls: readonly RecentCall[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/calls?limit=${limit}`,
+    'GET',
+  );
+  return body.calls;
+}
+
 export async function listTenantMembers(
   token: string,
 ): Promise<readonly TenantMember[]> {

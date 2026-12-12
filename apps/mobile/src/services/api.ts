@@ -116,6 +116,12 @@ export interface CallHistoryEntry {
   readonly unitBlock: string | null;
   readonly startedAt: string;
   readonly durationSeconds: number | null;
+  /**
+   * Foto do visitante capturada na chamada (data URL JPEG) ou
+   * `null` sem foto. Ausente em backends antigos — tratar como
+   * `null`.
+   */
+  readonly visitorPhotoDataUrl?: string | null;
 }
 
 export interface GateOpenResult {

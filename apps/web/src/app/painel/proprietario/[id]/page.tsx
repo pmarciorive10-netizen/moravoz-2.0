@@ -26,6 +26,7 @@ import {
   listAdminInvitations,
   listGateDevices,
   listOrganizationMembers,
+  listOrganizationRecentCalls,
   listOrganizationUnits,
   qrInvitationLink,
   removeOrganizationMember,
@@ -47,6 +48,7 @@ import {
   type Organization,
   type Plan,
   type QrInvitationStatus,
+  type RecentCall,
   type TenantMember,
   type UnitView,
 } from '@/lib/api';
@@ -60,6 +62,7 @@ import AddressPicker, {
   type AddressParts,
 } from '@/components/owner/address-picker';
 import ImageUploadField from '@/components/owner/image-upload-field';
+import { RecentCallsList } from '@/components/recent-calls';
 
 /** Valor `YYYY-MM-DDTHH:mm` para um input datetime-local. */
 function toDatetimeLocalValue(date: Date): string {
@@ -448,6 +451,12 @@ export default function ImovelDetailPage() {
   const [members, setMembers] = useState<readonly TenantMember[]>([]);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
+  // Chamadas recentes do imóvel, com a foto do visitante quando
+  // existe (capturada na chamada atendida).
+  const [recentCalls, setRecentCalls] = useState<readonly RecentCall[]>([]);
+  const [recentCallsError, setRecentCallsError] = useState<string | null>(
+    null,
+  );
   const [units, setUnits] = useState<readonly UnitView[]>([]);
   const [unitsError, setUnitsError] = useState<string | null>(null);
   const [invName, setInvName] = useState('');
@@ -511,6 +520,16 @@ export default function ImovelDetailPage() {
       } catch (err: unknown) {
         setMembers([]);
         setMembersError(apiErrorMessage(err, 'Não foi possível carregar os membros.'));
+      }
+      // As chamadas recentes carregam à parte, pelo mesmo motivo.
+      try {
+        setRecentCalls(await listOrganizationRecentCalls(token, id));
+        setRecentCallsError(null);
+      } catch (err: unknown) {
+        setRecentCalls([]);
+        setRecentCallsError(
+          apiErrorMessage(err, 'Não foi possível carregar as chamadas recentes.'),
+        );
       }
       // As unidades carregam à parte, pelo mesmo motivo — alimentam o
       // seletor do formulário de convite (papéis de moradia exigem unidade).
@@ -1754,6 +1773,19 @@ export default function ImovelDetailPage() {
           ))
         )}
       </div>
+
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>Chamadas recentes</h2>
+          <p>
+            As últimas chamadas dos visitantes às unidades, com quem
+            atendeu. Quando a chamada é atendida, uma foto do
+            visitante fica guardada no registo — toque na foto para
+            ampliar.
+          </p>
+        </div>
+      </div>
+      <RecentCallsList calls={recentCalls} error={recentCallsError} />
 
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
