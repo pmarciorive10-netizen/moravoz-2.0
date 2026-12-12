@@ -330,10 +330,22 @@ CHECK das migrations 0010/0014, por isso regista-se
 conhecida das ações de admin de tenant (`actor_role` só aceita
 `global_admin`).
 
-Testes: `backend/test/technicians.test.mjs` (11 testes: registo com
+Testes: `backend/test/technicians.test.mjs` (12 testes: registo com
 um email, aceitação desbloqueia todos, conta existente sem tocar na
 senha, org_admin/técnico não convidam técnicos, desatribuir corta o
 acesso, isolamento no imóvel não atribuído).
+
+**Migration pendente (decisão do Marcio):** o CHECK
+`user_invitations_role_check` da migration 0013 não aceita o papel
+`technician` (foi escrito quando o técnico não era convidável), por
+isso registar um técnico com email NOVO falha com 409 legível até
+ser aplicada uma migration que alargue o CHECK
+(`ALTER TABLE moravoz_core.user_invitations DROP CONSTRAINT
+user_invitations_role_check; ADD CONSTRAINT ... CHECK (role IN
+('org_admin','syndic','technician','resident_owner','resident',
+'dependent'))`). Conta existente, atribuir/desatribuir e o painel
+do técnico já funcionam sem ela (E2E em teste 56/56 pelo caminho de
+conta existente).
 
 ## Por fazer (fora desta tarefa)
 

@@ -373,6 +373,13 @@ function createFakePools(store) {
     }
     if (text.includes('invite:insert-invitation')) {
       const [tenant_id, unit_id, user_id, email, full_name, role, invited_by, token_hash, valid_until] = params;
+      // Migration 0013: o CHECK de papel ainda não aceita technician
+      // (migration 0020 pendente de aprovação).
+      if (store.rejectTechnicianInvitation && role === 'technician') {
+        const error = new Error('new row for relation "user_invitations" violates check constraint "user_invitations_role_check"');
+        error.code = '23514';
+        throw error;
+      }
       const stamp = nowIso();
       const invitation = {
         id: nextId(), tenant_id, unit_id, user_id, email, full_name, role,
@@ -1126,4 +1133,21 @@ test('11. Controlador /admin/technicians lista e regista; handlers têm @Req()',
       `${handler}: sem @Req() no primeiro parâmetro`,
     );
   }
+});
+
+
+test('12. Sem a migration do CHECK, email novo falha com 409 legível (não 500)', async () => {
+  const stack = makeStack();
+  stack.store.rejectTechnicianInvitation = true;
+  await assert.rejects(
+    () => registerNewTechnician(stack, [TENANT_A]),
+    (error) =>
+      httpStatus(error) === 409 && /migration pendente/.test(error.message),
+  );
+  // Conta existente continua a funcionar sem a migration.
+  const result = await stack.technicianService.registerTechnician(
+    ownerToken(stack.tokenService),
+    { email: EXISTING_EMAIL, organizationIds: [TENANT_B] },
+  );
+  assert.equal(result.existingAccount, true);
 });

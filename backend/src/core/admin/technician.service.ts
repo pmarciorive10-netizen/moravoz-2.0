@@ -60,6 +60,13 @@ import {
  * pedido do painel rejeita-o na mesma, porque o vínculo já não
  * está `active`).
  *
+ * Migration pendente: o CHECK `user_invitations_role_check`
+ * (migration 0013) ainda não aceita `technician`, por isso o
+ * convite de email novo falha com 409 até a migration 0020 ser
+ * aprovada e aplicada (ver `createTechnicianInvitation`). Todo o
+ * resto — conta existente, atribuir, desatribuir, painel — já
+ * funciona sem migration.
+ *
  * Auditoria: cada atribuição/desatribuição escreve no
  * `admin_audit_log` na mesma transação, como ação do dono. Não há
  * ação `technician_*` no CHECK da migration 0010/0014, por isso —
@@ -368,17 +375,12 @@ export class TechnicianService {
           );
         }
       }
-      const created =
-        await this.invitationService.createInvitationInTransaction(executor, {
-          tenantId: inviteOrg.id,
-          input: {
-            email: input.email,
-            fullName: input.fullName,
-            role: 'technician',
-            unitId: null,
-          },
-          invitedBy: session.userId,
-        });
+      const created = await this.createTechnicianInvitation(executor, {
+        tenantId: inviteOrg.id,
+        email: input.email,
+        fullName: input.fullName,
+        invitedBy: session.userId,
+      });
       invitationUrl = buildInvitationUrl(created.token);
       const extraCount = organizations.length - 1;
       pendingEmail = {
@@ -438,6 +440,58 @@ export class TechnicianService {
       pendingEmail,
       invitationUrl,
     };
+  }
+
+  /**
+   * Convite de primeiro acesso do técnico, pelo fluxo existente.
+   *
+   * NOTA (2026-12-11): o CHECK `user_invitations_role_check` da
+   * migration 0013 ainda não aceita o papel `technician` — foi
+   * escrito quando o técnico não era convidável. Alargar o CHECK
+   * exige uma migration nova (0020), que aguarda aprovação do
+   * Marcio; até lá, registar um técnico com email NOVO falha aqui
+   * com 409 legível (a transação faz rollback — nada fica criado),
+   * em vez de um 500 opaco. Conta existente não passa por aqui e
+   * funciona já. Depois da migration, este catch fica inofensivo.
+   */
+  private async createTechnicianInvitation(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      email: string;
+      fullName: string;
+      invitedBy: string;
+    },
+  ) {
+    try {
+      return await this.invitationService.createInvitationInTransaction(
+        executor,
+        {
+          tenantId: input.tenantId,
+          input: {
+            email: input.email,
+            fullName: input.fullName,
+            role: 'technician',
+            unitId: null,
+          },
+          invitedBy: input.invitedBy,
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code?: unknown }).code === '23514'
+      ) {
+        throw new ConflictException(
+          'A base de dados ainda não aceita convites de técnico ' +
+            '(migration pendente de aprovação). Registe o técnico ' +
+            'com um email que já tenha conta MoraVoz, ou aguarde a ' +
+            'migration.',
+        );
+      }
+      throw error;
+    }
   }
 
   /**
