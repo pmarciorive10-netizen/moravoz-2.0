@@ -328,7 +328,7 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
         m.user_id === userId &&
         m.role === role &&
         m.unit_id === unitId &&
-        m.status === 'invited',
+        ['invited', 'revoked', 'suspended'].includes(m.status),
     );
     if (found) found.status = 'active';
     return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
@@ -1399,4 +1399,67 @@ test('validação: email inválido, senha curta e token vazio são 400', async (
     () => stack.invitationService.forgotPassword({ email: 'nao-email' }, '127.0.0.1'),
     BadRequestException,
   );
+});
+
+test('morador removido e convidado outra vez: aceitar reativa o mesmo vínculo sem trocar a senha', async () => {
+  const stack = await makeStack();
+  const maria = stack.store.users.find((u) => u.email === 'maria@moravoz.local');
+  const passwordBefore = maria.password_hash;
+  const membership = stack.store.memberships.find((m) => m.id === 'mem-res-a');
+  assert.equal(membership.status, 'active');
+
+  // Remoção (vínculo `revoked`, como faz o painel de gestão):
+  // o login para esse imóvel deixa de funcionar.
+  membership.status = 'revoked';
+  await assert.rejects(
+    () =>
+      stack.authLoginService.login(
+        { email: 'maria@moravoz.local', password: SYNDIC_PASSWORD, tenantId: TENANT_A },
+        '127.0.0.1',
+      ),
+    UnauthorizedException,
+  );
+
+  // Convidar o mesmo email para a mesma unidade outra vez.
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    { email: 'maria@moravoz.local', fullName: 'Maria Moradora', role: 'resident', unitId: UNIT_A },
+  );
+  const token = tokenFromUrl(created.invitationUrl);
+  const accepted = await stack.invitationService.acceptInvite({ token }, '127.0.0.1');
+  assert.equal(accepted.existingAccount, true);
+  assert.equal(maria.password_hash, passwordBefore, 'a senha não muda ao voltar');
+  assert.equal(membership.status, 'active', 'o mesmo vínculo reativa');
+  assert.equal(
+    stack.store.memberships.filter(
+      (m) => m.tenant_id === TENANT_A && m.user_id === USER_RESIDENT && m.role === 'resident',
+    ).length,
+    1,
+    'sem linha duplicada',
+  );
+  const login = await stack.authLoginService.login(
+    { email: 'maria@moravoz.local', password: SYNDIC_PASSWORD, tenantId: TENANT_A },
+    '127.0.0.1',
+  );
+  assert.equal(login.role, 'resident');
+});
+
+test('aceitar convite pendente com vínculo revoked reativa (não marca aceite sem acesso)', async () => {
+  const stack = await makeStack();
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    { email: 'maria@moravoz.local', fullName: 'Maria Moradora', role: 'resident', unitId: UNIT_B },
+  );
+  const token = tokenFromUrl(created.invitationUrl);
+  // Simula um caminho que deixou o vínculo revogado com convite
+  // pendente válido: aceitar tem de reativar, não colidir.
+  const membership = stack.store.memberships.find(
+    (m) => m.tenant_id === TENANT_B && m.user_id === USER_RESIDENT && m.role === 'resident',
+  );
+  membership.status = 'revoked';
+  const accepted = await stack.invitationService.acceptInvite({ token }, '127.0.0.1');
+  assert.equal(accepted.accepted, true);
+  assert.equal(membership.status, 'active');
 });

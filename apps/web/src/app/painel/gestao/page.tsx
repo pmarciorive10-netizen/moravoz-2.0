@@ -22,6 +22,7 @@ import {
   listTenantQrPoints,
   listTenantUnits,
   qrInvitationLink,
+  removeTenantMember,
   revokeMobileAccessCode,
   revokeMobileInvitation,
   saveTenantQrInvitationImage,
@@ -59,10 +60,16 @@ import {
  * a mensagem de sem-permissão — o backend impõe o mesmo limite
  * (403). O técnico só tem sessão nos imóveis que o dono lhe atribuiu.
  *
+ * Remover morador: o botão em cada morador revoga o vínculo
+ * (acesso cortado de imediato, histórico preservado; convidar o
+ * mesmo email outra vez reativa). Só papéis de morador saem por
+ * aqui — administrador, síndico, porteiro e técnico só o dono
+ * remove, e ninguém remove o próprio acesso.
+ *
  * O que o painel NÃO faz (decisões do passo 3, documentadas no
- * backend): remover membros (não existe mecanismo seguro), registar
- * módulos (fica com o dono — exige identificadores de hardware) e
- * editar os dados do imóvel (só visual; a edição fica com o dono).
+ * backend): registar módulos (fica com o dono — exige
+ * identificadores de hardware) e editar os dados do imóvel (só
+ * visual; a edição fica com o dono).
  * Os códigos de acesso só aparecem na casa de temporada, que é onde
  * a API os suporta.
  */
@@ -346,6 +353,7 @@ export default function TenantPanelPage() {
   // Moradores e convites.
   const [members, setMembers] = useState<readonly TenantMember[]>([]);
   const [membersError, setMembersError] = useState<string | null>(null);
+  const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
   const [invitationsError, setInvitationsError] = useState<string | null>(null);
   const [invitationNotice, setInvitationNotice] = useState<string | null>(null);
@@ -549,6 +557,40 @@ export default function TenantPanelPage() {
       setError(apiErrorMessage(err, 'Não foi possível revogar o convite.'));
     } finally {
       setInvitationBusyId(null);
+    }
+  }
+
+  async function onRemoveMember(member: TenantMember) {
+    const token = readToken();
+    if (!token) return;
+    if (
+      !window.confirm(
+        `Remover ${member.fullName} deste imóvel? O acesso é cortado de imediato (app, chamadas e portão). O histórico de visitas e chamadas fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setMemberBusyId(member.membershipId);
+    try {
+      await removeTenantMember(token, member.membershipId);
+      setMembers((current) =>
+        current.filter((item) => item.membershipId !== member.membershipId),
+      );
+      setNotice(
+        `${member.fullName} foi removido(a) do imóvel e já não tem acesso.`,
+      );
+      // A contagem de moradores do resumo muda — reler o imóvel.
+      try {
+        setOrg(await getTenantOrganization(token));
+      } catch {
+        // O resumo fica como estava; a remoção já aconteceu.
+      }
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível remover o morador.'));
+    } finally {
+      setMemberBusyId(null);
     }
   }
 
@@ -818,8 +860,9 @@ export default function TenantPanelPage() {
             <h2>Moradores · {members.length}</h2>
             <p>
               Quem vive no imóvel e quem já foi convidado. Remover um
-              morador não é possível neste painel — fale com o dono do
-              MoraVoz se for preciso.
+              morador corta o acesso de imediato e mantém o
+              histórico; administrador, síndico, porteiro e técnico
+              só o dono do MoraVoz remove.
             </p>
             {membersError ? (
               <div className="alert alert-error" role="alert">
@@ -830,17 +873,39 @@ export default function TenantPanelPage() {
               <p>Ainda não há moradores neste imóvel.</p>
             ) : (
               <ul className="session-list">
-                {members.map((member) => (
-                  <li key={member.userId}>
-                    <span className="label">
-                      {member.fullName} · {roleLabel(member.role)}
-                    </span>
-                    <span className="value">
-                      {member.email} · {memberStatusLabel(member.status)}
-                      {member.unitCode ? ` · Unidade ${member.unitCode}` : ''}
-                    </span>
-                  </li>
-                ))}
+                {members.map((member) => {
+                  const removable =
+                    (member.role === 'resident_owner' ||
+                      member.role === 'resident' ||
+                      member.role === 'dependent') &&
+                    member.userId !== session?.userId;
+                  return (
+                    <li key={member.membershipId}>
+                      <span className="label">
+                        {member.fullName} · {roleLabel(member.role)}
+                      </span>
+                      <span className="value">
+                        {member.email} · {memberStatusLabel(member.status)}
+                        {member.unitCode ? ` · Unidade ${member.unitCode}` : ''}
+                        {removable ? (
+                          <>
+                            {' '}
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              disabled={memberBusyId === member.membershipId}
+                              onClick={() => void onRemoveMember(member)}
+                            >
+                              {memberBusyId === member.membershipId
+                                ? 'Removendo…'
+                                : 'Remover'}
+                            </button>
+                          </>
+                        ) : null}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 

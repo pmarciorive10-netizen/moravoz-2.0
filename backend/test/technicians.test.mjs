@@ -457,7 +457,7 @@ function createFakePools(store) {
           m.user_id === userId &&
           m.role === role &&
           m.unit_id === unitId &&
-          m.status === 'invited',
+          ['invited', 'revoked', 'suspended'].includes(m.status),
       );
       if (!membership) return { rows: [], rowCount: 0 };
       membership.status = 'active';

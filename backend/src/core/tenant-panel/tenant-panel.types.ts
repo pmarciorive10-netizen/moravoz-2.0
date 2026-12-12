@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { MembershipRole } from '../auth/auth.types';
 import type { OrganizationView } from '../admin/admin.types';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
@@ -17,6 +17,12 @@ import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 
 /** Um vínculo do imóvel, com o nome/email da conta e a unidade. */
 export interface TenantMemberView {
+  /**
+   * Id do VÍNCULO (não da conta): a mesma conta pode ter vários
+   * vínculos no imóvel (ex.: morador no app e administrador na
+   * web), e remover atua sobre um vínculo concreto.
+   */
+  readonly membershipId: string;
   readonly userId: string;
   readonly fullName: string;
   readonly email: string;
@@ -25,6 +31,51 @@ export interface TenantMemberView {
   readonly unitCode: string | null;
   /** `active` (membro) ou `invited` (convite pendente). */
   readonly status: string;
+}
+
+// ---------------------------------------------------------------------------
+// Remover morador (vínculo -> `revoked`, nunca apagado)
+// ---------------------------------------------------------------------------
+
+/**
+ * Papéis que o administrador/síndico/técnico do imóvel pode
+ * remover pelo painel de gestão: só moradores. Remover
+ * administrador, síndico, porteiro ou técnico é do dono do
+ * MoraVoz (painel do proprietário) — por este caminho o imóvel
+ * nunca fica sem `org_admin`.
+ */
+export const REMOVABLE_MEMBER_ROLES = [
+  'resident_owner',
+  'resident',
+  'dependent',
+] as const;
+
+export function isRemovableMemberRole(role: string): boolean {
+  return (REMOVABLE_MEMBER_ROLES as readonly string[]).includes(role);
+}
+
+/** Resultado de remover um morador (idempotente). */
+export interface RemoveMemberResult {
+  readonly removed: true;
+  /** `true` quando o vínculo já estava revogado (pedido repetido). */
+  readonly alreadyRemoved: boolean;
+  readonly membershipId: string;
+  readonly userId: string;
+  readonly fullName: string;
+  readonly role: MembershipRole;
+}
+
+/**
+ * Id de vínculo vindo do caminho: malformado responde 404 (como
+ * inexistente ou de outro imóvel), nunca 500 — um id não-UUID
+ * nunca chega à coluna UUID.
+ */
+export function requireMemberPathId(value: string): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!STANDARD_UUID_REGEX.test(trimmed)) {
+    throw new NotFoundException('Morador não encontrado.');
+  }
+  return trimmed.toLowerCase();
 }
 
 /** Resumo do imóvel do painel (a mesma forma do painel do dono). */

@@ -25,8 +25,10 @@ import {
   listAccessCodes,
   listAdminInvitations,
   listGateDevices,
+  listOrganizationMembers,
   listOrganizationUnits,
   qrInvitationLink,
+  removeOrganizationMember,
   revokeAccessCode,
   revokeAdminInvitation,
   saveQrInvitationImage,
@@ -45,6 +47,7 @@ import {
   type Organization,
   type Plan,
   type QrInvitationStatus,
+  type TenantMember,
   type UnitView,
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
@@ -439,6 +442,12 @@ export default function ImovelDetailPage() {
   // mostram-se uma vez quando o email não foi enviado.
   const [invitations, setInvitations] = useState<readonly InvitationView[]>([]);
   const [invitationsError, setInvitationsError] = useState<string | null>(null);
+  // Membros do imóvel (vínculos): o dono remove qualquer papel —
+  // é aqui que saem administrador/síndico/porteiro/técnico, que o
+  // painel de gestão do imóvel não pode remover.
+  const [members, setMembers] = useState<readonly TenantMember[]>([]);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [memberBusyId, setMemberBusyId] = useState<string | null>(null);
   const [units, setUnits] = useState<readonly UnitView[]>([]);
   const [unitsError, setUnitsError] = useState<string | null>(null);
   const [invName, setInvName] = useState('');
@@ -494,6 +503,14 @@ export default function ImovelDetailPage() {
       } catch (err: unknown) {
         setInvitations([]);
         setInvitationsError(apiErrorMessage(err, 'Não foi possível carregar os convites.'));
+      }
+      // Os membros carregam à parte, pelo mesmo motivo.
+      try {
+        setMembers(await listOrganizationMembers(token, id));
+        setMembersError(null);
+      } catch (err: unknown) {
+        setMembers([]);
+        setMembersError(apiErrorMessage(err, 'Não foi possível carregar os membros.'));
       }
       // As unidades carregam à parte, pelo mesmo motivo — alimentam o
       // seletor do formulário de convite (papéis de moradia exigem unidade).
@@ -957,6 +974,40 @@ export default function ImovelDetailPage() {
       setError(apiErrorMessage(err, 'Não foi possível criar o convite.'));
     } finally {
       setSavingInvitation(false);
+    }
+  }
+
+  async function onRemoveMember(member: TenantMember) {
+    const token = readToken();
+    if (!token || !org) return;
+    if (
+      !window.confirm(
+        `Remover ${member.fullName} (${roleLabel(member.role)}) deste imóvel? O acesso é cortado de imediato. O histórico fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setMemberBusyId(member.membershipId);
+    try {
+      await removeOrganizationMember(token, org.id, member.membershipId);
+      setMembers((current) =>
+        current.filter((item) => item.membershipId !== member.membershipId),
+      );
+      setNotice(
+        `${member.fullName} foi removido(a) do imóvel e já não tem acesso.`,
+      );
+      // Contagens do resumo podem mudar — reler o imóvel.
+      try {
+        setOrg(await getOrganization(token, org.id));
+      } catch {
+        // O resumo fica como estava; a remoção já aconteceu.
+      }
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível remover o membro.'));
+    } finally {
+      setMemberBusyId(null);
     }
   }
 
@@ -1641,6 +1692,65 @@ export default function ImovelDetailPage() {
           </button>
         </div>
       </form>
+
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>Membros · {members.length}</h2>
+          <p>
+            Quem tem acesso a este imóvel. Remover corta o acesso de
+            imediato e mantém o histórico — convidar o mesmo email
+            outra vez volta a dar acesso. O último administrador
+            ativo não pode ser removido.
+          </p>
+        </div>
+      </div>
+      {membersError ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {membersError}
+        </div>
+      ) : null}
+      <div className="owner-rows">
+        {members.length === 0 ? (
+          <p className="owner-empty">Ainda não há membros neste imóvel.</p>
+        ) : (
+          members.map((member) => (
+            <div key={member.membershipId} className="owner-device-row">
+              <div className="owner-device-ic" aria-hidden="true">
+                {initials(member.fullName)}
+              </div>
+              <div>
+                <div className="owner-d-name">{member.fullName}</div>
+                <div className="owner-d-meta">
+                  {member.email}
+                  {` · ${roleLabel(member.role)}`}
+                  {member.unitCode ? ` · Unidade ${member.unitCode}` : ''}
+                </div>
+              </div>
+              <div className="owner-d-right">
+                <span
+                  className={`owner-pill ${member.status === 'active' ? 'on' : 'plain'}`}
+                >
+                  {member.status === 'active'
+                    ? 'Ativo'
+                    : member.status === 'invited'
+                      ? 'Convite pendente'
+                      : member.status}
+                </span>
+                <button
+                  type="button"
+                  className="owner-btn owner-btn-danger"
+                  onClick={() => void onRemoveMember(member)}
+                  disabled={memberBusyId === member.membershipId}
+                >
+                  {memberBusyId === member.membershipId
+                    ? 'Removendo…'
+                    : 'Remover'}
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
 
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>

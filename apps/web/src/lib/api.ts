@@ -1387,6 +1387,8 @@ export async function revokeMobileInvitation(
 
 /** Um vínculo do imóvel (morador, síndico, porteiro, convidado). */
 export interface TenantMember {
+  /** Id do vínculo — remover atua sobre ele, não sobre a conta. */
+  readonly membershipId: string;
   readonly userId: string;
   readonly fullName: string;
   readonly email: string;
@@ -1434,6 +1436,62 @@ export async function listTenantMembers(
   token: string,
 ): Promise<readonly TenantMember[]> {
   return tenantRequest<readonly TenantMember[]>(token, '/tenant/members', 'GET');
+}
+
+/** Resultado de remover um membro (idempotente). */
+export interface RemoveMemberResult {
+  readonly removed: true;
+  readonly alreadyRemoved: boolean;
+  readonly membershipId: string;
+  readonly userId: string;
+  readonly fullName: string;
+  readonly role: MembershipRole;
+}
+
+/**
+ * DELETE /tenant/members/:membershipId — remove um morador do
+ * imóvel da sessão (acesso cortado de imediato, histórico
+ * preservado). Só papéis de morador; gestão/técnico só o dono.
+ */
+export async function removeTenantMember(
+  token: string,
+  membershipId: string,
+): Promise<RemoveMemberResult> {
+  return tenantRequest<RemoveMemberResult>(
+    token,
+    `/tenant/members/${encodeURIComponent(membershipId)}`,
+    'DELETE',
+  );
+}
+
+/** GET /admin/organizations/:id/members (vínculos do imóvel, vista do dono). */
+export async function listOrganizationMembers(
+  token: string,
+  organizationId: string,
+): Promise<readonly TenantMember[]> {
+  const body = await adminRequest<{ members: readonly TenantMember[] }>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/members`,
+    'GET',
+  );
+  return body.members;
+}
+
+/**
+ * DELETE /admin/organizations/:id/members/:membershipId — o dono
+ * remove um membro de qualquer papel (nunca o último administrador
+ * ativo: 409).
+ */
+export async function removeOrganizationMember(
+  token: string,
+  organizationId: string,
+  membershipId: string,
+): Promise<RemoveMemberResult> {
+  return adminRequest<RemoveMemberResult>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/members/${encodeURIComponent(membershipId)}`,
+    'DELETE',
+  );
 }
 
 /** GET /tenant/qr-points (pontos de chamada QR do imóvel). */

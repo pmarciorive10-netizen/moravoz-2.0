@@ -295,6 +295,71 @@ function createFakeGlobalAdminPool(users, store) {
           });
           return { rows: [], rowCount: 1 };
         }
+        if (
+          text.includes('admin:list-organization-members') ||
+          text.includes('admin:read-organization-member')
+        ) {
+          const [tenantId, membershipId] = params;
+          const rows = store.memberships
+            .filter(
+              (m) =>
+                m.tenant_id === tenantId &&
+                (membershipId === undefined
+                  ? m.status !== 'revoked'
+                  : m.id === membershipId),
+            )
+            .map((m) => {
+              const user = users.find((u) => u.id === m.user_id);
+              const unit = m.unit_id
+                ? store.units.find((u) => u.id === m.unit_id)
+                : null;
+              return {
+                membership_id: m.id,
+                user_id: m.user_id,
+                full_name: user ? user.full_name : '',
+                email: user ? user.email : '',
+                role: m.role,
+                unit_id: m.unit_id ?? null,
+                unit_code: unit ? unit.code : null,
+                status: m.status,
+              };
+            });
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('admin:count-active-org-admins')) {
+          const total = store.memberships.filter(
+            (m) =>
+              m.tenant_id === params[0] &&
+              m.role === 'org_admin' &&
+              m.status === 'active',
+          ).length;
+          return { rows: [{ total }], rowCount: 1 };
+        }
+        if (text.includes('admin:revoke-member-membership')) {
+          const membership = store.memberships.find(
+            (m) => m.tenant_id === params[0] && m.id === params[1],
+          );
+          if (!membership) {
+            return { rows: [], rowCount: 0 };
+          }
+          membership.status = 'revoked';
+          return { rows: [], rowCount: 1 };
+        }
+        if (text.includes('admin:revoke-member-invitations')) {
+          const rows = [];
+          for (const invitation of store.invitations) {
+            if (
+              invitation.tenant_id === params[0] &&
+              invitation.user_id === params[1] &&
+              invitation.role === params[2] &&
+              invitation.status === 'pending'
+            ) {
+              invitation.status = 'revoked';
+              rows.push({ id: invitation.id });
+            }
+          }
+          return { rows, rowCount: rows.length };
+        }
         if (text.includes('admin:archive-organization')) {
           const [id] = params;
           const org = store.organizations.find((o) => o.id === id);
@@ -1421,4 +1486,118 @@ test('15. Imagens do imóvel: data URL aceite; prefixo inválido e tamanho dão 
       return true;
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Remover membro pelo dono (qualquer papel, com auditoria)
+// ---------------------------------------------------------------------------
+
+const MEMBER_ADMIN_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa11';
+const MEMBER_ADMIN_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa12';
+const MEMBER_RESIDENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa13';
+const MEMBERSHIP_ADMIN_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab11';
+const MEMBERSHIP_ADMIN_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab12';
+const MEMBERSHIP_RESIDENT_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab13';
+const MEMBERSHIP_OWNER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab14';
+
+async function stackWithMembers() {
+  const users = makeUsers();
+  users.push(
+    { id: MEMBER_ADMIN_1, full_name: 'Ana Admin', email: 'ana@moravoz.local', status: 'active', is_global_admin: false },
+    { id: MEMBER_ADMIN_2, full_name: 'Beto Admin', email: 'beto@moravoz.local', status: 'active', is_global_admin: false },
+    { id: MEMBER_RESIDENT, full_name: 'Maria Moradora', email: 'maria@moravoz.local', status: 'active', is_global_admin: false },
+  );
+  const store = emptyStore();
+  const stack = await makeAdminStack(users, store);
+  const token = ownerToken(stack.tokenService);
+  const org = await stack.adminService.createOrganization(token, CONDO_BODY);
+  store.memberships.push(
+    { id: MEMBERSHIP_ADMIN_1, tenant_id: org.id, user_id: MEMBER_ADMIN_1, role: 'org_admin', unit_id: null, status: 'active' },
+    { id: MEMBERSHIP_ADMIN_2, tenant_id: org.id, user_id: MEMBER_ADMIN_2, role: 'org_admin', unit_id: null, status: 'active' },
+    { id: MEMBERSHIP_RESIDENT_1, tenant_id: org.id, user_id: MEMBER_RESIDENT, role: 'resident', unit_id: null, status: 'active' },
+  );
+  return { ...stack, users, token, org };
+}
+
+test('16. Dono lista membros e remove administrador: vínculo revoked, convite pendente revogado, auditoria registada', async () => {
+  const { adminService, token, org, store } = await stackWithMembers();
+  store.invitations.push({
+    id: 'inv-admin-pendente',
+    tenant_id: org.id,
+    user_id: MEMBER_ADMIN_1,
+    role: 'org_admin',
+    status: 'pending',
+  });
+  const members = await adminService.listOrganizationMembers(token, org.id);
+  assert.ok(members.some((m) => m.membershipId === MEMBERSHIP_ADMIN_1));
+
+  const auditBefore = store.audit.length;
+  const result = await adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_ADMIN_1);
+  assert.equal(result.removed, true);
+  assert.equal(result.alreadyRemoved, false);
+  assert.equal(result.role, 'org_admin');
+  assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_ADMIN_1).status, 'revoked');
+  assert.equal(store.invitations[0].status, 'revoked');
+  assert.equal(store.audit.length, auditBefore + 1);
+  const entry = store.audit[store.audit.length - 1];
+  assert.equal(entry.category, 'remove');
+  assert.equal(entry.entity_id, org.id);
+  assert.match(entry.details, /Ana Admin/);
+
+  const after = await adminService.listOrganizationMembers(token, org.id);
+  assert.ok(after.every((m) => m.membershipId !== MEMBERSHIP_ADMIN_1));
+
+  const again = await adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_ADMIN_1);
+  assert.equal(again.alreadyRemoved, true);
+  assert.equal(store.audit.length, auditBefore + 1, 'repetir não duplica auditoria');
+});
+
+test('17. Dono não remove o último org_admin ativo (409) nem o próprio vínculo (403)', async () => {
+  const { adminService, token, org, store } = await stackWithMembers();
+  await adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_ADMIN_2);
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_ADMIN_1),
+    (error) => error.status === 409,
+  );
+  assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_ADMIN_1).status, 'active');
+
+  store.memberships.push({
+    id: MEMBERSHIP_OWNER_1,
+    tenant_id: org.id,
+    user_id: OWNER_ID,
+    role: 'org_admin',
+    unit_id: null,
+    status: 'active',
+  });
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_OWNER_1),
+    (error) => error.status === 403,
+  );
+});
+
+test('18. Dono remove morador; vínculo de outro imóvel/inexistente/malformado responde 404; token de tenant 401', async () => {
+  const { adminService, tokenService, token, org, store } = await stackWithMembers();
+  const other = await adminService.createOrganization(token, {
+    ...CONDO_BODY,
+    name: 'Residencial Outro',
+  });
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(token, other.id, MEMBERSHIP_RESIDENT_1),
+    (error) => error.status === 404,
+  );
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(token, org.id, 'nao-e-um-uuid'),
+    (error) => error.status === 404,
+  );
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(token, 'nao-e-um-uuid', MEMBERSHIP_RESIDENT_1),
+    (error) => error.status === 404,
+  );
+  await assert.rejects(
+    () => adminService.removeOrganizationMember(tenantToken(tokenService), org.id, MEMBERSHIP_RESIDENT_1),
+    InvalidAuthTokenError,
+  );
+  const result = await adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_RESIDENT_1);
+  assert.equal(result.role, 'resident');
+  assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_RESIDENT_1).status, 'revoked');
 });

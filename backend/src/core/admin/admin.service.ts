@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -46,12 +47,14 @@ import {
   type CreateUnitInput,
   type GateDeviceProvider,
   type GateDeviceView,
+  type OrganizationMemberView,
   type OrganizationType,
   type OrganizationView,
   type Plan,
   type QrInvitation,
   type QrInvitationStatus,
   type RegistrationContactInput,
+  type RemoveOrganizationMemberResult,
   type ResidentRegistrationContactInput,
   type SeasonalInvitation,
   type SkippedRegistrationInvitation,
@@ -126,6 +129,17 @@ interface AuditLogRow {
   readonly actor_name: string;
   readonly actor_role: string;
   readonly created_at: string | Date;
+}
+
+interface OrganizationMemberRow {
+  readonly membership_id: string;
+  readonly user_id: string;
+  readonly full_name: string;
+  readonly email: string;
+  readonly role: string;
+  readonly unit_id: string | null;
+  readonly unit_code: string | null;
+  readonly status: string;
 }
 
 interface AuditInsert {
@@ -248,6 +262,34 @@ function mapAuditLogRow(row: AuditLogRow): AdminAuditLogEntry {
     actorRole: row.actor_role,
     createdAt: toIso(row.created_at),
   };
+}
+
+function mapOrganizationMemberRow(
+  row: OrganizationMemberRow,
+): OrganizationMemberView {
+  return {
+    membershipId: row.membership_id,
+    userId: row.user_id,
+    fullName: row.full_name,
+    email: row.email,
+    role: row.role as OrganizationMemberView['role'],
+    unitId: row.unit_id,
+    unitCode: row.unit_code,
+    status: row.status,
+  };
+}
+
+/**
+ * Id vindo do caminho (imóvel/vínculo): malformado responde 404,
+ * como inexistente — um id não-UUID nunca chega à coluna UUID
+ * (que responderia 500).
+ */
+function requireAdminPathId(value: string): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!STANDARD_UUID_REGEX.test(trimmed)) {
+    throw new NotFoundException('Imóvel não encontrado.');
+  }
+  return trimmed.toLowerCase();
 }
 
 const ORGANIZATION_SELECT = `
@@ -921,6 +963,139 @@ export class AdminService {
             : ''),
       });
       return this.readOrganizationById(executor, organizationId);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Membros do imóvel (remover membro — vínculo `revoked`)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Vínculos não revogados do imóvel, para o detalhe no painel do
+   * dono. É daqui que o dono remove quem o painel de gestão não
+   * pode remover (administrador, síndico, porteiro, técnico).
+   */
+  async listOrganizationMembers(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<readonly OrganizationMemberView[]> {
+    return this.withOwner(rawToken, async (executor) => {
+      const orgId = requireAdminPathId(organizationId);
+      await this.requireActiveOrganization(executor, orgId);
+      const result = await executor.query<OrganizationMemberRow>(
+        `-- admin:list-organization-members
+         SELECT m.id AS membership_id, m.user_id, m.role, m.status,
+                m.unit_id, u.code AS unit_code, us.full_name, us.email
+           FROM moravoz_core.organization_memberships m
+           JOIN moravoz_core.users us ON us.id = m.user_id
+           LEFT JOIN moravoz_core.units u ON u.id = m.unit_id
+          WHERE m.tenant_id = $1 AND m.status <> 'revoked'
+          ORDER BY m.status ASC, us.full_name ASC, us.email ASC`,
+        [orgId],
+      );
+      return result.rows.map(mapOrganizationMemberRow);
+    });
+  }
+
+  /**
+   * Remove um membro do imóvel pelo dono: o vínculo passa a
+   * `revoked` (nunca apagado), os convites pendentes desse papel
+   * são revogados e a remoção vai para a auditoria, tudo na mesma
+   * transação. O acesso cai de imediato (login/sessão/toque só
+   * aceitam vínculo `active`); o histórico fica intacto e
+   * convidar o mesmo email outra vez reativa o vínculo.
+   *
+   * O dono pode remover qualquer papel, com duas guardas: nunca o
+   * próprio vínculo de dono, e nunca o ÚLTIMO `org_admin` ativo do
+   * imóvel (409 — o imóvel não fica sem administrador; convide
+   * outro administrador primeiro). Repetir o pedido é idempotente.
+   * Imóvel/vínculo inexistente, de outro imóvel ou com id
+   * malformado responde 404.
+   */
+  async removeOrganizationMember(
+    rawToken: string,
+    organizationId: string,
+    membershipId: string,
+  ): Promise<RemoveOrganizationMemberResult> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const orgId = requireAdminPathId(organizationId);
+      const targetMembershipId = requireAdminPathId(membershipId);
+      const org = await this.requireActiveOrganization(executor, orgId);
+      const result = await executor.query<OrganizationMemberRow>(
+        `-- admin:read-organization-member
+         SELECT m.id AS membership_id, m.user_id, m.role, m.status,
+                m.unit_id, u.code AS unit_code, us.full_name, us.email
+           FROM moravoz_core.organization_memberships m
+           JOIN moravoz_core.users us ON us.id = m.user_id
+           LEFT JOIN moravoz_core.units u ON u.id = m.unit_id
+          WHERE m.tenant_id = $1 AND m.id = $2`,
+        [orgId, targetMembershipId],
+      );
+      const member = result.rows[0];
+      if (!member) {
+        throw new NotFoundException('Membro não encontrado.');
+      }
+      if (member.user_id === session.userId) {
+        throw new ForbiddenException(
+          'Não pode remover o seu próprio vínculo de dono.',
+        );
+      }
+      const view: RemoveOrganizationMemberResult = {
+        removed: true as const,
+        alreadyRemoved: member.status === 'revoked',
+        membershipId: member.membership_id,
+        userId: member.user_id,
+        fullName: member.full_name,
+        role: member.role as RemoveOrganizationMemberResult['role'],
+      };
+      if (member.status === 'revoked') {
+        return view;
+      }
+      if (member.role === 'org_admin' && member.status === 'active') {
+        const admins = await executor.query<{ total: number | string }>(
+          `-- admin:count-active-org-admins
+           SELECT count(*) AS total
+             FROM moravoz_core.organization_memberships
+            WHERE tenant_id = $1
+              AND role = 'org_admin'
+              AND status = 'active'`,
+          [orgId],
+        );
+        if (Number(admins.rows[0]?.total ?? 0) <= 1) {
+          throw new ConflictException(
+            'Este é o único administrador ativo do imóvel. Convide outro administrador antes de o remover.',
+          );
+        }
+      }
+      await executor.query(
+        `-- admin:revoke-member-membership
+         UPDATE moravoz_core.organization_memberships
+            SET status = 'revoked', updated_at = now()
+          WHERE tenant_id = $1 AND id = $2`,
+        [orgId, member.membership_id],
+      );
+      await executor.query(
+        `-- admin:revoke-member-invitations
+         UPDATE moravoz_core.user_invitations
+            SET status = 'revoked'
+          WHERE tenant_id = $1
+            AND user_id = $2
+            AND role = $3
+            AND status = 'pending'
+          RETURNING id`,
+        [orgId, member.user_id, member.role],
+      );
+      await this.insertAudit(executor, session, {
+        category: 'remove',
+        action: 'organization_updated',
+        entityType: 'organization',
+        entityId: orgId,
+        entityName: org.name,
+        details:
+          `Membro ${member.full_name} (${member.email}) removido do imóvel` +
+          ` — papel ${member.role}, acesso revogado.`,
+      });
+      return view;
     });
   }
 

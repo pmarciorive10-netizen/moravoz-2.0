@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -15,6 +16,7 @@ import { JwtAuthGuard } from '../auth/auth.guard';
 import { TenantPanelService } from './tenant-panel.service';
 import type {
   QrCallPointView,
+  RemoveMemberResult,
   TenantMemberView,
   TenantOrganizationView,
 } from './tenant-panel.types';
@@ -59,6 +61,22 @@ export class TenantPanelController {
     @Req() request: AuthenticatedRequest,
   ): Promise<readonly TenantMemberView[]> {
     return this.tenantPanelService.listMembers(request.authToken as string);
+  }
+
+  /**
+   * Remove um morador (vínculo -> `revoked`, acesso cortado de
+   * imediato, histórico preservado). Só papéis de morador; gestão
+   * e técnico só o dono remove. Idempotente.
+   */
+  @Delete('members/:membershipId')
+  removeMember(
+    @Req() request: AuthenticatedRequest,
+    @Param('membershipId') membershipId: string,
+  ): Promise<RemoveMemberResult> {
+    return this.tenantPanelService.removeMember(
+      request.authToken as string,
+      membershipId,
+    );
   }
 
   @Get('qr-points')

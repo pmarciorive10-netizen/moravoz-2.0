@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import type { MembershipRole } from '../auth/auth.types';
 import type { GateOnlineState } from '../gate/tuya-presence.service';
 
 /**
@@ -168,6 +169,35 @@ export interface OrganizationView {
   readonly onlineDeviceCount: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+/**
+ * Um vínculo de um imóvel, na vista do dono (detalhe do imóvel).
+ * `membershipId` identifica o VÍNCULO — a mesma conta pode ter
+ * vários no imóvel (morador + administrador, técnico + morador) e
+ * remover atua sobre um vínculo concreto, nunca sobre a conta.
+ */
+export interface OrganizationMemberView {
+  readonly membershipId: string;
+  readonly userId: string;
+  readonly fullName: string;
+  readonly email: string;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+  readonly unitCode: string | null;
+  /** `active` (membro) ou `invited` (convite pendente). */
+  readonly status: string;
+}
+
+/** Resultado de remover um membro pelo dono (idempotente). */
+export interface RemoveOrganizationMemberResult {
+  readonly removed: true;
+  /** `true` quando o vínculo já estava revogado (pedido repetido). */
+  readonly alreadyRemoved: boolean;
+  readonly membershipId: string;
+  readonly userId: string;
+  readonly fullName: string;
+  readonly role: MembershipRole;
 }
 
 export interface GateDeviceView {

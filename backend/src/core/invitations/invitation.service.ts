@@ -543,18 +543,21 @@ export class InvitationService {
           }
 
           // Ativa o vínculo do convite (de `invited` para `active`).
-          // Se o vínculo já não existir como `invited` (ex.: foi
-          // revogado entre o convite e a aceitação), recria-o ativo —
-          // o convite válido é a autorização para o acesso.
+          // Um vínculo `revoked`/`suspended` do mesmo papel/unidade
+          // (morador removido e convidado outra vez) também reativa
+          // aqui: o convite válido e pendente é a autorização para
+          // o acesso, e sem isto o INSERT abaixo colidia com a
+          // linha revogada (`ON CONFLICT DO NOTHING`) e a aceitação
+          // marcava o convite aceite sem dar acesso nenhum.
           const activated = await executor.query(
             `-- invite:activate-membership
              UPDATE moravoz_core.organization_memberships
-                SET status = 'active'
+                SET status = 'active', updated_at = now()
               WHERE tenant_id = $1
                 AND user_id = $2
                 AND role = $3
                 AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))
-                AND status = 'invited'
+                AND status IN ('invited', 'revoked', 'suspended')
               RETURNING id`,
             [
               invitation.tenant_id,

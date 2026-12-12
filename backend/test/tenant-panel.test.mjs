@@ -227,13 +227,14 @@ function createFakeAppPool(store) {
     // -- tenant-panel:list-members
     if (text.includes('tenant-panel:list-members')) {
       const rows = store.memberships
-        .filter((m) => m.tenant_id === params[0])
+        .filter((m) => m.tenant_id === params[0] && m.status !== 'revoked')
         .map((m) => {
           const user = store.users.find((u) => u.id === m.user_id);
           const unit = m.unit_id
             ? store.units.find((u) => u.id === m.unit_id)
             : null;
           return {
+            membership_id: m.id,
             user_id: m.user_id,
             full_name: user ? user.full_name : '',
             email: user ? user.email : '',
@@ -248,6 +249,61 @@ function createFakeAppPool(store) {
           a.full_name.localeCompare(b.full_name) ||
           a.email.localeCompare(b.email),
         );
+      return { rows, rowCount: rows.length };
+    }
+    // -- tenant-panel:read-member
+    if (text.includes('tenant-panel:read-member')) {
+      const membership = store.memberships.find(
+        (m) => m.tenant_id === params[0] && m.id === params[1],
+      );
+      if (!membership) {
+        return { rows: [], rowCount: 0 };
+      }
+      const user = store.users.find((u) => u.id === membership.user_id);
+      const unit = membership.unit_id
+        ? store.units.find((u) => u.id === membership.unit_id)
+        : null;
+      return {
+        rows: [
+          {
+            membership_id: membership.id,
+            user_id: membership.user_id,
+            full_name: user ? user.full_name : '',
+            email: user ? user.email : '',
+            role: membership.role,
+            unit_id: membership.unit_id,
+            unit_code: unit ? unit.code : null,
+            status: membership.status,
+          },
+        ],
+        rowCount: 1,
+      };
+    }
+    // -- tenant-panel:revoke-member-membership
+    if (text.includes('tenant-panel:revoke-member-membership')) {
+      const membership = store.memberships.find(
+        (m) => m.tenant_id === params[0] && m.id === params[1],
+      );
+      if (!membership) {
+        return { rows: [], rowCount: 0 };
+      }
+      membership.status = 'revoked';
+      return { rows: [], rowCount: 1 };
+    }
+    // -- tenant-panel:revoke-member-invitations
+    if (text.includes('tenant-panel:revoke-member-invitations')) {
+      const rows = [];
+      for (const invitation of store.userInvitations ?? []) {
+        if (
+          invitation.tenant_id === params[0] &&
+          invitation.user_id === params[1] &&
+          invitation.role === params[2] &&
+          invitation.status === 'pending'
+        ) {
+          invitation.status = 'revoked';
+          rows.push({ id: invitation.id });
+        }
+      }
       return { rows, rowCount: rows.length };
     }
     // -- tenant-panel:list-qr-points
@@ -1047,6 +1103,7 @@ test('26. Todos os handlers declaram @Req() no primeiro parâmetro (regressão: 
   const handlers = [
     'getOrganization',
     'listMembers',
+    'removeMember',
     'listQrCallPoints',
     'setQrCallPointDefaultDevice',
     'getQrInvitation',
@@ -1062,4 +1119,176 @@ test('26. Todos os handlers declaram @Req() no primeiro parâmetro (regressão: 
       `${handler}: sem @Req() no primeiro parâmetro`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// Remover morador (vínculo -> `revoked`, acesso cortado, histórico intacto)
+// ---------------------------------------------------------------------------
+
+const DEPENDENT_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06';
+const RESIDENT_OWNER_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07';
+const TECHNICIAN_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa08';
+const MEMBERSHIP_A_DEPENDENT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab06';
+const MEMBERSHIP_A_RESIDENT_OWNER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab07';
+const MEMBERSHIP_A_TECHNICIAN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab08';
+
+function addMember(store, { userId, name, email, role, unitId, membershipId, status = 'active' }) {
+  store.users.push({ id: userId, full_name: name, email, status: 'active' });
+  store.memberships.push({
+    id: membershipId,
+    tenant_id: TENANT_A,
+    user_id: userId,
+    role,
+    unit_id: unitId,
+    status,
+  });
+}
+
+test('27. org_admin remove morador: vínculo revoked (não apagado), convites pendentes do papel revogados, sai da lista e o token antigo é rejeitado', async () => {
+  const { tokenService, tenantPanelService, authSessionService, store } = makeStack();
+  store.userInvitations = [
+    { id: 'inv-pendente-resident', tenant_id: TENANT_A, user_id: RESIDENT_A, role: 'resident', status: 'pending' },
+    { id: 'inv-pendente-admin', tenant_id: TENANT_A, user_id: RESIDENT_A, role: 'org_admin', status: 'pending' },
+    { id: 'inv-outro-imovel', tenant_id: TENANT_B, user_id: RESIDENT_A, role: 'resident', status: 'pending' },
+  ];
+  // Histórico que referencia a conta: nada disto pode ser tocado.
+  store.history = [
+    { kind: 'call', user_id: RESIDENT_A },
+    { kind: 'gate-log', user_id: RESIDENT_A },
+    { kind: 'visit', user_id: RESIDENT_A },
+  ];
+  const adminToken = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const residentToken = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'resident', UNIT_A1);
+
+  const result = await tenantPanelService.removeMember(adminToken, MEMBERSHIP_A_RESIDENT);
+  assert.equal(result.removed, true);
+  assert.equal(result.alreadyRemoved, false);
+  assert.equal(result.userId, RESIDENT_A);
+  assert.equal(result.role, 'resident');
+
+  const membership = store.memberships.find((m) => m.id === MEMBERSHIP_A_RESIDENT);
+  assert.ok(membership, 'a linha do vínculo continua a existir');
+  assert.equal(membership.status, 'revoked');
+  assert.equal(store.userInvitations[0].status, 'revoked');
+  assert.equal(store.userInvitations[1].status, 'pending', 'convite de outro papel não é tocado');
+  assert.equal(store.userInvitations[2].status, 'pending', 'convite de outro imóvel não é tocado');
+  assert.equal(store.history.length, 3);
+  assert.ok(store.users.some((u) => u.id === RESIDENT_A), 'a conta não é apagada');
+
+  const members = await tenantPanelService.listMembers(adminToken);
+  assert.ok(members.every((m) => m.userId !== RESIDENT_A));
+
+  // Token já emitido do morador removido: a validação no banco rejeita.
+  await assert.rejects(
+    () => authSessionService.withNeonValidatedSession(residentToken, async () => 'ok'),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+
+  // Repetir é idempotente.
+  const again = await tenantPanelService.removeMember(adminToken, MEMBERSHIP_A_RESIDENT);
+  assert.equal(again.alreadyRemoved, true);
+});
+
+test('28. Síndico e técnico removem dependent e resident_owner', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addMember(store, { userId: DEPENDENT_A, name: 'Davi Dependente', email: 'davi@moravoz.local', role: 'dependent', unitId: UNIT_A1, membershipId: MEMBERSHIP_A_DEPENDENT });
+  addMember(store, { userId: RESIDENT_OWNER_A, name: 'Olga Proprietária', email: 'olga@moravoz.local', role: 'resident_owner', unitId: UNIT_A2, membershipId: MEMBERSHIP_A_RESIDENT_OWNER });
+  addMember(store, { userId: TECHNICIAN_A, name: 'Tiago Técnico', email: 'tiago@moravoz.local', role: 'technician', unitId: null, membershipId: MEMBERSHIP_A_TECHNICIAN });
+
+  const syndicToken = tenantToken(tokenService, SYNDIC_A, TENANT_A, 'syndic', null);
+  const removedDependent = await tenantPanelService.removeMember(syndicToken, MEMBERSHIP_A_DEPENDENT);
+  assert.equal(removedDependent.role, 'dependent');
+
+  const technicianToken = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const removedOwner = await tenantPanelService.removeMember(technicianToken, MEMBERSHIP_A_RESIDENT_OWNER);
+  assert.equal(removedOwner.role, 'resident_owner');
+  assert.equal(
+    store.memberships.find((m) => m.id === MEMBERSHIP_A_RESIDENT_OWNER).status,
+    'revoked',
+  );
+});
+
+test('29. Ninguém remove o próprio acesso (nem outro vínculo da mesma conta)', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const adminToken = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await assert.rejects(
+    () => tenantPanelService.removeMember(adminToken, MEMBERSHIP_A_ADMIN),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+  // A mesma conta também é moradora: remover esse vínculo continua a ser auto-remoção.
+  const ownResidentMembership = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaab09';
+  store.memberships.push({
+    id: ownResidentMembership,
+    tenant_id: TENANT_A,
+    user_id: ADMIN_A,
+    role: 'resident',
+    unit_id: UNIT_A1,
+    status: 'active',
+  });
+  await assert.rejects(
+    () => tenantPanelService.removeMember(adminToken, ownResidentMembership),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+});
+
+test('30. Gestão e técnico não saem pelo painel do imóvel (403) — só o dono remove', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addMember(store, { userId: TECHNICIAN_A, name: 'Tiago Técnico', email: 'tiago@moravoz.local', role: 'technician', unitId: null, membershipId: MEMBERSHIP_A_TECHNICIAN });
+  const adminToken = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  for (const membershipId of [MEMBERSHIP_A_SYNDIC, MEMBERSHIP_A_DOORMAN, MEMBERSHIP_A_TECHNICIAN]) {
+    await assert.rejects(
+      () => tenantPanelService.removeMember(adminToken, membershipId),
+      (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+    );
+  }
+  // O imóvel continua com o seu org_admin ativo.
+  assert.equal(
+    store.memberships.find((m) => m.id === MEMBERSHIP_A_ADMIN).status,
+    'active',
+  );
+});
+
+test('31. Vínculo de outro imóvel, inexistente ou id malformado responde 404 sem revelar', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const adminToken = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  for (const membershipId of [
+    MEMBERSHIP_B_ADMIN,
+    '99999999-9999-4999-8999-999999999999',
+    'nao-e-um-uuid',
+    '',
+  ]) {
+    await assert.rejects(
+      () => tenantPanelService.removeMember(adminToken, membershipId),
+      (error) => error instanceof HttpException && httpStatus(error) === 404,
+    );
+  }
+  assert.equal(
+    store.memberships.find((m) => m.id === MEMBERSHIP_B_ADMIN).status,
+    'active',
+  );
+});
+
+test('32. Morador a tentar remover recebe 403; dono recebe 401 neste painel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const residentToken = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'resident', UNIT_A1);
+  await assert.rejects(
+    () => tenantPanelService.removeMember(residentToken, MEMBERSHIP_A_INVITED),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+  await assert.rejects(
+    () => tenantPanelService.removeMember(ownerToken(tokenService), MEMBERSHIP_A_RESIDENT),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+});
+
+test('33. Remover convidado pendente revoga o vínculo e o convite', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  store.userInvitations = [
+    { id: 'inv-igor', tenant_id: TENANT_A, user_id: INVITED_A, role: 'resident', status: 'pending' },
+  ];
+  const adminToken = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const result = await tenantPanelService.removeMember(adminToken, MEMBERSHIP_A_INVITED);
+  assert.equal(result.alreadyRemoved, false);
+  assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_A_INVITED).status, 'revoked');
+  assert.equal(store.userInvitations[0].status, 'revoked');
 });

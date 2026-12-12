@@ -30,8 +30,10 @@ import type {
   AdminAuditLogEntry,
   AdminSummary,
   GateDeviceView,
+  OrganizationMemberView,
   OrganizationView,
   QrInvitation,
+  RemoveOrganizationMemberResult,
   QrInvitationStatus,
   SeasonalInvitation,
   SkippedRegistrationInvitation,
@@ -97,6 +99,12 @@ import type {
  *   imóveis a um técnico (`{organizationIds}`)
  * - `DELETE /admin/technicians/:userId/assignments/:organizationId`
  *   — desatribui um imóvel (vínculo `revoked`, nunca apagado)
+ * - `GET /admin/organizations/:id/members` — vínculos não revogados
+ *   do imóvel (detalhe do dono)
+ * - `DELETE /admin/organizations/:id/members/:membershipId` —
+ *   remove um membro de qualquer papel (vínculo `revoked`, acesso
+ *   cortado de imediato, histórico preservado, com auditoria;
+ *   nunca o último `org_admin` ativo — 409)
  */
 @Controller('admin')
 @UseGuards(JwtAuthGuard)
@@ -278,6 +286,31 @@ export class AdminController {
     @Param('id') id: string,
   ): Promise<OrganizationView> {
     return this.adminService.removeOrganization(requireToken(request), id);
+  }
+
+  @Get('organizations/:id/members')
+  async listOrganizationMembers(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<{ members: readonly OrganizationMemberView[] }> {
+    const members = await this.adminService.listOrganizationMembers(
+      requireToken(request),
+      id,
+    );
+    return { members };
+  }
+
+  @Delete('organizations/:id/members/:membershipId')
+  async removeOrganizationMember(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('membershipId') membershipId: string,
+  ): Promise<RemoveOrganizationMemberResult> {
+    return this.adminService.removeOrganizationMember(
+      requireToken(request),
+      id,
+      membershipId,
+    );
   }
 
   @Get('organizations/:id/devices')

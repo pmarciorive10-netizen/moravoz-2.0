@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -19,9 +20,12 @@ import type {
 } from '../admin/admin.types';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
+  isRemovableMemberRole,
+  requireMemberPathId,
   validateSaveQrImageInput,
   validateSetQrPointDefaultDeviceInput,
   type QrCallPointView,
+  type RemoveMemberResult,
   type TenantMemberView,
   type TenantOrganizationView,
 } from './tenant-panel.types';
@@ -43,12 +47,22 @@ import {
  * sem vínculo ativo naquele tenant, nem login consegue fazer
  * para ele.
  *
+ * Remover morador (mecanismo provado na desatribuição de técnico
+ * do passo 4): o vínculo passa a `revoked` (CHECK da migration
+ * 0001 já o aceita — sem migration nova), nunca é apagado, e os
+ * convites pendentes desse papel são revogados na mesma
+ * transação. O acesso cai de imediato: login e validação de
+ * sessão exigem vínculo `active`, e o toque/push da chamada para
+ * a unidade só vai para vínculos ativos — o histórico (chamadas,
+ * portão, visitas) fica intacto a referenciar a conta. Convidar
+ * o mesmo email outra vez reativa o vínculo na aceitação, sem
+ * tocar na senha. Regras: só papéis de morador
+ * (`resident_owner`/`resident`/`dependent`) saem por aqui —
+ * administrador/síndico/porteiro/técnico só o dono remove, por
+ * isso o imóvel nunca fica sem `org_admin` por este caminho — e
+ * ninguém remove o próprio acesso.
+ *
  * O que o painel NÃO faz (decisões documentadas):
- * - Remover membros: não existe mecanismo seguro de remoção de
- *   moradores — nenhuma suspensão/desativação no código, e as FKs
- *   `ON DELETE RESTRICT` impedem apagar a linha. Fica fora. (A
- *   desatribuição de TÉCNICO pelo dono, passo 4, é outra coisa:
- *   o vínculo passa a `revoked`, sem apagar.)
  * - Criar módulos: a criação exige identificadores de hardware
  *   (hardware_uid, Tuya device id) que o administrador do imóvel
  *   não tem no painel; o formulário web de módulos não tem campos
@@ -58,7 +72,8 @@ import {
  *   única escrita de imóvel é do dono; abrir uma escrita de tenant
  *   precisaria de uma história de auditoria nova (ver abaixo).
  * - Auditoria: as escritas deste painel (gerar QR, mudar o módulo
- *   padrão) NÃO vão para `moravoz_core.admin_audit_log`, porque o
+ *   padrão, remover morador) NÃO vão para
+ *   `moravoz_core.admin_audit_log`, porque o
  *   `CHECK` de `actor_role` da migration 0010 só aceita
  *   `'global_admin'`. Registar ações de tenant exige uma migration
  *   nova, que o passo 3 não pode criar sem autorização — fica como
@@ -106,6 +121,7 @@ interface OrganizationRow {
 }
 
 interface MemberRow {
+  readonly membership_id: string;
   readonly user_id: string;
   readonly full_name: string;
   readonly email: string;
@@ -234,16 +250,17 @@ export class TenantPanelService {
         const tenantId = session.tenantId as string;
         const result = await executor.query<MemberRow>(
           `-- tenant-panel:list-members
-           SELECT m.user_id, m.role, m.status, m.unit_id,
-                  u.code AS unit_code, us.full_name, us.email
+           SELECT m.id AS membership_id, m.user_id, m.role, m.status,
+                  m.unit_id, u.code AS unit_code, us.full_name, us.email
              FROM moravoz_core.organization_memberships m
              JOIN moravoz_core.users us ON us.id = m.user_id
              LEFT JOIN moravoz_core.units u ON u.id = m.unit_id
-            WHERE m.tenant_id = $1
+            WHERE m.tenant_id = $1 AND m.status <> 'revoked'
             ORDER BY m.status ASC, us.full_name ASC, us.email ASC`,
           [tenantId],
         );
         return result.rows.map((row) => ({
+          membershipId: row.membership_id,
           userId: row.user_id,
           fullName: row.full_name,
           email: row.email,
@@ -252,6 +269,90 @@ export class TenantPanelService {
           unitCode: row.unit_code,
           status: row.status,
         }));
+      },
+    );
+  }
+
+  /**
+   * Remove um morador do imóvel: o vínculo passa a `revoked`
+   * (nunca apagado) e os convites pendentes desse papel para a
+   * mesma conta são revogados, na mesma transação — aceitar um
+   * convite antigo não recria o acesso retirado. Repetir o pedido
+   * é idempotente. Vínculo de outro imóvel, inexistente ou com id
+   * malformado responde 404 sem revelar qual dos três.
+   *
+   * Quem remove: `org_admin`/`syndic` do imóvel e o técnico
+   * atribuído (a mesma superfície de gestão do passo 4 — o Marcio
+   * pode restringir depois). Quem sai: só
+   * `resident_owner`/`resident`/`dependent`; gestão e técnico só
+   * o dono remove. Ninguém remove o próprio acesso. O histórico
+   * (chamadas, aberturas, visitas) não é tocado, e os outros
+   * vínculos da mesma conta (outro papel ou outro imóvel) ficam
+   * como estão.
+   */
+  async removeMember(
+    rawToken: string,
+    membershipId: string,
+  ): Promise<RemoveMemberResult> {
+    const targetMembershipId = requireMemberPathId(membershipId);
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const result = await executor.query<MemberRow>(
+          `-- tenant-panel:read-member
+           SELECT m.id AS membership_id, m.user_id, m.role, m.status,
+                  m.unit_id, u.code AS unit_code, us.full_name, us.email
+             FROM moravoz_core.organization_memberships m
+             JOIN moravoz_core.users us ON us.id = m.user_id
+             LEFT JOIN moravoz_core.units u ON u.id = m.unit_id
+            WHERE m.tenant_id = $1 AND m.id = $2`,
+          [tenantId, targetMembershipId],
+        );
+        const member = result.rows[0];
+        if (!member) {
+          throw new NotFoundException('Morador não encontrado.');
+        }
+        if (member.user_id === session.userId) {
+          throw new ForbiddenException(
+            'Não pode remover o seu próprio acesso a este imóvel.',
+          );
+        }
+        if (!isRemovableMemberRole(member.role)) {
+          throw new ForbiddenException(
+            'Administrador, síndico, porteiro e técnico só podem ser removidos pelo dono do MoraVoz.',
+          );
+        }
+        const view: RemoveMemberResult = {
+          removed: true as const,
+          alreadyRemoved: member.status === 'revoked',
+          membershipId: member.membership_id,
+          userId: member.user_id,
+          fullName: member.full_name,
+          role: member.role as RemoveMemberResult['role'],
+        };
+        if (member.status === 'revoked') {
+          return view;
+        }
+        await executor.query(
+          `-- tenant-panel:revoke-member-membership
+           UPDATE moravoz_core.organization_memberships
+              SET status = 'revoked', updated_at = now()
+            WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, member.membership_id],
+        );
+        await executor.query(
+          `-- tenant-panel:revoke-member-invitations
+           UPDATE moravoz_core.user_invitations
+              SET status = 'revoked'
+            WHERE tenant_id = $1
+              AND user_id = $2
+              AND role = $3
+              AND status = 'pending'
+            RETURNING id`,
+          [tenantId, member.user_id, member.role],
+        );
+        return view;
       },
     );
   }
