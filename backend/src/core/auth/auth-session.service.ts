@@ -43,12 +43,15 @@ export class AuthSessionService {
   async validateSessionInDb(rawToken: string): Promise<AuthSessionView> {
     return this.withAuthenticatedOperation(
       rawToken,
-      async (executor, _context, session) =>
-        toAuthSessionView(
+      async (executor, _context, session) => {
+        const profile = await this.loadProfile(executor, session.userId);
+        return toAuthSessionView(
           session,
-          await this.loadFullName(executor, session.userId),
+          profile.fullName,
           await this.loadOrganizationPresentation(executor, session.tenantId),
-        ),
+          profile.email,
+        );
+      },
     );
   }
 
@@ -109,18 +112,29 @@ export class AuthSessionService {
    * — nunca decide acesso: uma linha em falta ou um nome vazio não
    * invalida a sessão.
    */
-  private async loadFullName(
+  private async loadProfile(
     executor: QueryExecutor,
     userId: string,
-  ): Promise<string | null> {
-    const result = await executor.query<{ full_name?: unknown }>(
-      `SELECT full_name FROM moravoz_core.users WHERE id = $1`,
-      [userId],
-    );
-    const fullName = result.rows[0]?.full_name;
-    return typeof fullName === 'string' && fullName.trim().length > 0
-      ? fullName.trim()
-      : null;
+  ): Promise<{ fullName: string | null; email: string | null }> {
+    const result = await executor.query<{
+      full_name?: unknown;
+      email?: unknown;
+    }>(`SELECT full_name, email FROM moravoz_core.users WHERE id = $1`, [
+      userId,
+    ]);
+    const row = result.rows[0];
+    const fullName = row?.full_name;
+    const email = row?.email;
+    return {
+      fullName:
+        typeof fullName === 'string' && fullName.trim().length > 0
+          ? fullName.trim()
+          : null,
+      email:
+        typeof email === 'string' && email.trim().length > 0
+          ? email.trim()
+          : null,
+    };
   }
 
   /**
@@ -166,8 +180,9 @@ export class AuthSessionService {
                 is_global_admin?: unknown;
                 status?: unknown;
                 full_name?: unknown;
+                email?: unknown;
               }>(
-                `SELECT is_global_admin, status, full_name
+                `SELECT is_global_admin, status, full_name, email
                    FROM moravoz_core.users
                   WHERE id = $1`,
                 [session.userId],
@@ -181,6 +196,10 @@ export class AuthSessionService {
                 typeof row.full_name === 'string' && row.full_name.trim().length > 0
                   ? row.full_name.trim()
                   : null,
+                null,
+                typeof row.email === 'string' && row.email.trim().length > 0
+                  ? row.email.trim()
+                  : null,
               );
             }),
           ),
@@ -188,12 +207,18 @@ export class AuthSessionService {
     }
     return this.withNeonValidatedSession(
       rawToken,
-      async (executor, tenantSession) =>
-        toAuthSessionView(
+      async (executor, tenantSession) => {
+        const profile = await this.loadProfile(executor, tenantSession.userId);
+        return toAuthSessionView(
           tenantSession,
-          await this.loadFullName(executor, tenantSession.userId),
-          await this.loadOrganizationPresentation(executor, tenantSession.tenantId),
-        ),
+          profile.fullName,
+          await this.loadOrganizationPresentation(
+            executor,
+            tenantSession.tenantId,
+          ),
+          profile.email,
+        );
+      },
     );
   }
 

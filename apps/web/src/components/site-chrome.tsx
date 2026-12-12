@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { ReactNode } from 'react';
+import SupportLink from './support-link';
+import { WEB_VERSION } from '@/lib/version';
 
 /**
  * Cromagem do site (cabeçalho + rodapé). Nas rotas do painel do
@@ -35,7 +37,13 @@ export default function SiteChrome({ children }: { children: ReactNode }) {
       <main>{children}</main>
       <footer className="site-footer">
         <div className="container">
-          MoraVoz — Sua casa sempre ao seu alcance.
+          <div>MoraVoz — Sua casa sempre ao seu alcance.</div>
+          <nav className="footer-links" aria-label="Links do rodapé">
+            <Link href="/privacidade">Privacidade</Link>
+            <Link href="/termos">Termos de Uso</Link>
+            <SupportLink />
+            <span className="footer-version">Versão {WEB_VERSION}</span>
+          </nav>
         </div>
       </footer>
     </>

@@ -16,6 +16,8 @@ import {
   ServerWakingNotice,
   useServerWaking,
 } from '@/components/server-waking';
+import SupportLink from '@/components/support-link';
+import { WEB_VERSION } from '@/lib/version';
 
 const NAV_ITEMS = [
   { href: '/painel/proprietario', label: 'Painel', exact: true },
@@ -154,13 +156,24 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
         <div className="owner-sidebar-foot">
           <div className="owner-user-card">
             <div className="owner-avatar" aria-hidden="true">
-              M
+              {(session?.name?.trim() || 'P').charAt(0).toUpperCase()}
             </div>
             <div>
-              <div className="owner-user-name">Marcio</div>
-              <div className="owner-user-role">Administrador global</div>
+              <div className="owner-user-name">
+                {session?.name?.trim() || 'Proprietário'}
+              </div>
+              <div className="owner-user-role">
+                {session?.email?.trim() || 'Administrador global'}
+              </div>
             </div>
           </div>
+          <nav className="owner-foot-links" aria-label="Conta e documentos">
+            <Link href="/painel/conta">Minha conta</Link>
+            <SupportLink />
+            <Link href="/privacidade">Privacidade</Link>
+            <Link href="/termos">Termos de Uso</Link>
+            <span className="owner-foot-version">Versão {WEB_VERSION}</span>
+          </nav>
           <button type="button" className="owner-logout" onClick={() => void onLogout()}>
             Sair
           </button>
@@ -177,7 +190,10 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
             <Link className="owner-btn owner-btn-primary" href="/painel/proprietario/novo">
               + Cadastrar imóvel
             </Link>
-            {/* Sair também no topo: no telemóvel a barra lateral (com o
+            <Link className="owner-btn owner-btn-ghost" href="/painel/conta">
+              Minha conta
+            </Link>
+            {/* Sair também no topo: no celular a barra lateral (com o
                 outro Sair) fica escondida e não havia como sair. */}
             <button
               type="button"

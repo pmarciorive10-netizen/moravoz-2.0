@@ -12,6 +12,9 @@ import { extractBearerToken } from './auth.utils';
 /** Requisição HTTP após passagem pelo `JwtAuthGuard`. */
 export interface AuthenticatedRequest {
   readonly headers: Record<string, string | string[] | undefined>;
+  /** IP do cliente (rate-limit); ausente em pedidos sintéticos. */
+  readonly ip?: string;
+  readonly socket?: { remoteAddress?: string };
   authSession?: AnyVerifiedAuthSession;
   authToken?: string;
 }

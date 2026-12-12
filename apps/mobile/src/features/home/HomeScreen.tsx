@@ -70,6 +70,11 @@ import { Icon, type IconName } from '../../app/icons';
 import { MORAVOZ_LOGO_ICON_URI } from '../../assets/brand-images';
 import { GuestLinksSection } from './GuestLinksSection';
 import {
+  AccountForm,
+  AccountMenu,
+  type AccountFormView,
+} from './AccountSection';
+import {
   activeGateDevices,
   GateDevicePicker,
   readLastGateDeviceId,
@@ -435,6 +440,11 @@ export function HomeScreen({
   // Tela de convidados aberta a partir do cartão Visitante (não é
   // uma aba: sobrepõe o conteúdo da aba e volta com "Voltar").
   const [guestLinksOpen, setGuestLinksOpen] = useState(false);
+  // Formulário de conta aberto a partir da aba Mais (editar nome /
+  // trocar senha): sobrepõe o conteúdo da aba como a tela de
+  // convidados e volta com "Voltar" ou o botão voltar do Android.
+  const [accountFormView, setAccountFormView] =
+    useState<AccountFormView | null>(null);
   const [session, setSession] = useState<SessionView | null>(null);
   const [visits, setVisits] = useState<readonly PendingVisit[]>([]);
   const [visitsError, setVisitsError] = useState<string | null>(null);
@@ -994,7 +1004,10 @@ export function HomeScreen({
         </View>
         <Pressable
           style={styles.homeAvatar}
-          onPress={() => setActiveTab('mais')}
+          onPress={() => {
+            setAccountFormView(null);
+            setActiveTab('mais');
+          }}
           accessibilityLabel="Abrir perfil"
         >
           <Text style={styles.homeAvatarText}>
@@ -1027,6 +1040,38 @@ export function HomeScreen({
             </Pressable>
             <GuestLinksSection token={token} />
           </>
+        ) : accountFormView && session ? (
+          <AccountForm
+            token={token}
+            session={session}
+            view={accountFormView}
+            onBack={() => setAccountFormView(null)}
+            onSessionUpdated={(profile) =>
+              // Mescla defensiva: o perfil do PATCH tem o mesmo
+              // formato do GET /auth/me, mas nenhum campo local
+              // (foto/logo do imóvel, e-mail) se perde se vier
+              // ausente ou nulo na resposta.
+              setSession((current) =>
+                current
+                  ? {
+                      ...current,
+                      ...profile,
+                      organizationLogoUrl:
+                        profile.organizationLogoUrl ??
+                        current.organizationLogoUrl,
+                      organizationEntrancePhotoUrl:
+                        profile.organizationEntrancePhotoUrl ??
+                        current.organizationEntrancePhotoUrl,
+                      organizationName:
+                        profile.organizationName ??
+                        current.organizationName,
+                      email: profile.email ?? current.email,
+                    }
+                  : profile,
+              )
+            }
+            onSessionExpired={() => void logout()}
+          />
         ) : (
           <>
         {activeTab === 'inicio' ? (
@@ -1409,6 +1454,11 @@ export function HomeScreen({
                         {session.organizationName.trim()}
                       </Text>
                     ) : null}
+                    {session.email?.trim() ? (
+                      <Text style={styles.homeProfileDetail}>
+                        {session.email.trim()}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
                 {fullScreenIntentBlocked ? (
@@ -1442,8 +1492,20 @@ export function HomeScreen({
                 </Pressable>
               </>
             )}
+            {session ? (
+              <AccountMenu
+                token={token}
+                onEditName={() => setAccountFormView('edit-name')}
+                onChangePassword={() =>
+                  setAccountFormView('change-password')
+                }
+                onLoggedOutAll={() => void logout()}
+              />
+            ) : null}
             {/* Sair sempre visível, mesmo sem sessão carregada: uma
-                falha de rede nunca pode prender o morador na conta. */}
+                falha de rede nunca pode prender o morador na conta.
+                Encerra só este aparelho; "Sair de todos os aparelhos"
+                (no menu da conta, acima) encerra todas as sessões. */}
             <Pressable
               style={styles.buttonDanger}
               onPress={() => void logout()}
@@ -1465,6 +1527,7 @@ export function HomeScreen({
               style={styles.homeTabButton}
               onPress={() => {
                 setGuestLinksOpen(false);
+                setAccountFormView(null);
                 if (tab.id === 'notificacoes') {
                   void refreshNotifications();
                 }

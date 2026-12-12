@@ -1428,3 +1428,45 @@ button.owner-stat:hover {
   opacity: 0.5;
   cursor: default;
 }
+
+/* Rodapé da barra lateral: conta, suporte, documentos e versão
+   (Pacote 2). Discreto, no mesmo tom do cartão do usuário. */
+.owner-foot-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 12.5px;
+}
+
+.owner-foot-links a {
+  color: var(--owner-ink-2);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.owner-foot-links a:hover {
+  color: var(--owner-ink);
+  text-decoration: underline;
+}
+
+.owner-foot-version {
+  color: var(--owner-ink-2);
+  opacity: 0.7;
+}
+
+.owner-user-role {
+  overflow-wrap: anywhere;
+}
+
+/* Topo com Conta + Sair: no celular os botões quebram de linha em
+   vez de espremer o título. */
+.owner-topbar {
+  flex-wrap: wrap;
+}
+
+.owner-topbar-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

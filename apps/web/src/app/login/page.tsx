@@ -228,6 +228,11 @@ export default function LoginPage() {
             </p>
           </form>
         )}
+        <p className="subtitle login-legal-links">
+          <Link href="/privacidade">Privacidade</Link>
+          {' · '}
+          <Link href="/termos">Termos de Uso</Link>
+        </p>
       </div>
     </div>
   );

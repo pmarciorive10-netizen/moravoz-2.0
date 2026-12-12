@@ -58,14 +58,18 @@ export class LoginRateLimiter {
     return limiter;
   }
 
-  /** Lança 429 se a chave já esgotou as tentativas na janela atual. */
-  checkAllowed(key: string): void {
+  /**
+   * Lança 429 se a chave já esgotou as tentativas na janela atual.
+   * A mensagem pode ser própria da operação (ex.: troca de senha);
+   * sem ela, vale a do login.
+   */
+  checkAllowed(
+    key: string,
+    message = 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
+  ): void {
     if (this.failureTimestamps(key).length >= this.maxAttempts) {
       // O NestJS não tem uma exceção 429 própria: usa-se HttpException.
-      throw new HttpException(
-        'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      throw new HttpException(message, HttpStatus.TOO_MANY_REQUESTS);
     }
   }
 

@@ -94,6 +94,16 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
         message = Array.isArray(extracted)
           ? extracted.map(String).join('; ')
           : String(extracted);
+        // Código de erro próprio da exceção (ex.:
+        // `invalid_current_password` da troca de senha), quando
+        // presente e bem-formado; sem ele, vale `HTTP_<status>`.
+        const explicitCode = (rawResponse as { code?: unknown }).code;
+        if (
+          typeof explicitCode === 'string' &&
+          /^[a-z][a-z0-9_]{2,63}$/.test(explicitCode)
+        ) {
+          code = explicitCode;
+        }
         // Preserva carga estruturada da exceção (ex.: `memberships` do
         // 409 de seleção de empresa no login); nada mais é copiado.
         const extra = rawResponse as { memberships?: unknown };

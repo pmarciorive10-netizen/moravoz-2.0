@@ -43,6 +43,15 @@ export function readRefreshToken(): string | null {
   return window.localStorage.getItem(REFRESH_TOKEN_KEY);
 }
 
+/**
+ * Substitui só o refresh token guardado (troca de senha devolve um
+ * novo quando não reconhece a família atual — ver `changePassword`
+ * em `lib/api.ts`).
+ */
+export function saveRefreshToken(refreshToken: string): void {
+  window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+}
+
 export function readTokenExpiresAt(): number | null {
   const raw = window.localStorage.getItem(EXPIRES_AT_KEY);
   if (!raw) return null;

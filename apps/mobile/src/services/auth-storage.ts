@@ -48,6 +48,15 @@ export async function readRefreshToken(): Promise<string | null> {
   return AsyncStorage.getItem(REFRESH_TOKEN_KEY);
 }
 
+/**
+ * Substitui só o refresh token guardado (troca de senha devolve um
+ * novo quando não reconhece a família atual — ver
+ * `changeMyPassword` em `services/api.ts`).
+ */
+export async function saveRefreshToken(refreshToken: string): Promise<void> {
+  await AsyncStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+}
+
 export async function readTokenExpiresAt(): Promise<number | null> {
   const raw = await AsyncStorage.getItem(EXPIRES_AT_KEY);
   if (!raw) {

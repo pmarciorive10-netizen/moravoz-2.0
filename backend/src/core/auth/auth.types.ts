@@ -115,6 +115,8 @@ export interface AuthSessionView {
   readonly unitId: string | null;
   /** Nome completo (`moravoz_core.users.full_name`); `null` sem nome. */
   readonly fullName: string | null;
+  /** Email da conta (`moravoz_core.users.email`); `null` se indisponível. Só apresentação — o email é a identidade e não muda por aqui. */
+  readonly email: string | null;
   /**
    * Nome do imóvel do tenant (`organizations.name`); `null` sem
    * tenant (proprietário) ou sem nome registado.
@@ -146,6 +148,7 @@ export function toAuthSessionView(
   session: AnyVerifiedAuthSession,
   fullName: string | null,
   organizationPresentation: OrganizationPresentation | null = null,
+  email: string | null = null,
 ): AuthSessionView {
   return {
     userId: session.userId,
@@ -153,6 +156,7 @@ export function toAuthSessionView(
     role: session.role,
     unitId: session.unitId,
     fullName,
+    email,
     organizationName: organizationPresentation?.name ?? null,
     organizationLogoUrl: organizationPresentation?.logoUrl ?? null,
     organizationEntrancePhotoUrl:

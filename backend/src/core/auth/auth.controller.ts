@@ -4,12 +4,19 @@ import {
   Controller,
   Get,
   HttpCode,
+  Patch,
   Post,
   Req,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard, type AuthenticatedRequest } from './auth.guard';
+import {
+  AuthAccountService,
+  validateChangePasswordInput,
+  validateUpdateProfileInput,
+  type ChangePasswordResult,
+} from './auth-account.service';
 import { AuthLoginService, validateLoginInput } from './auth-login.service';
 import { AuthSessionService } from './auth-session.service';
 import {
@@ -76,6 +83,12 @@ interface RefreshResponseBody {
  * utilizador/condomínio quando o corpo não traz token. O access token
  * continua válido até expirar (15 min) — não é revogável.
  *
+ * `POST /auth/change-password`, `PATCH /auth/me` e
+ * `POST /auth/logout-all` (guard): conta do próprio utilizador —
+ * ver `AuthAccountService` (sessão validada no banco antes de
+ * qualquer escrita; senha atual errada é 401 com
+ * `code: 'invalid_current_password'`).
+ *
  * `GET /auth/me` é a prova end-to-end da integração: o guard verifica
  * o token localmente e o serviço volta a validá-lo no banco (vínculo
  * ativo + RLS) antes de responder. No Neon usa o caminho compatível
@@ -92,6 +105,7 @@ export class AuthController {
     private readonly authSessionService: AuthSessionService,
     private readonly authLoginService: AuthLoginService,
     private readonly refreshTokenService: RefreshTokenService,
+    private readonly authAccountService: AuthAccountService,
   ) {}
 
   @Post('login')
@@ -172,6 +186,52 @@ export class AuthController {
       );
     }
     return { loggedOut: true };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('change-password')
+  @HttpCode(200)
+  async changePassword(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<ChangePasswordResult> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const input = validateChangePasswordInput(body);
+    return this.authAccountService.changePassword(
+      rawToken,
+      input,
+      clientIp(request),
+    );
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('me')
+  async updateMe(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<AuthSessionView> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const input = validateUpdateProfileInput(body);
+    return this.authAccountService.updateProfileName(rawToken, input);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('logout-all')
+  @HttpCode(200)
+  async logoutAll(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ revoked: true }> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    return this.authAccountService.logoutAll(rawToken);
   }
 
   @UseGuards(JwtAuthGuard)

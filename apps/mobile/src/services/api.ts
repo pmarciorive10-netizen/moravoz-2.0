@@ -14,8 +14,11 @@
 // `markNotificationRead`, `markAllNotificationsRead`,
 // `registerPushToken`, `declineCall`, `openGate`)
 // repetem o pedido original uma vez depois de um 401, com o token
-// renovado. O refresh corre em single-flight (uma só tentativa de
-// cada vez): dois refreshes concorrentes com o mesmo token fariam o
+// renovado — tal como as chamadas de conta (`updateMyName`,
+// `changeMyPassword`, `logoutAllFromServer`), com a exceção do 401
+// de senha atual errada, que nunca se repete. O refresh corre em
+// single-flight (uma só tentativa de cada vez): dois refreshes
+// concorrentes com o mesmo token fariam o
 // segundo cair na deteção de reutilização do backend e revogar a
 // família. Quando o refresh falha com 401, a sessão guardada é
 // apagada e o app volta ao login.
@@ -24,6 +27,7 @@
 import {
   clearSession as clearStoredSession,
   readRefreshToken,
+  saveRefreshToken as saveStoredRefreshToken,
   saveSession as saveStoredSession,
 } from './auth-storage';
 
@@ -100,6 +104,12 @@ export interface SessionView {
   readonly organizationEntrancePhotoUrl: string | null;
   /** Nome do imóvel da sessão (aditivo; ausente em backends antigos). */
   readonly organizationName?: string | null;
+  /**
+   * E-mail da conta (aditivo; ausente/`null` em backends antigos).
+   * A tela de conta mostra-o só quando vem na resposta — nunca é
+   * inventado no cliente.
+   */
+  readonly email?: string | null;
 }
 
 export interface PendingVisit {
@@ -391,20 +401,64 @@ export async function refreshStoredSession(): Promise<string> {
  * Executa um pedido autenticado; perante 401, renova a sessão uma
  * vez e repete o pedido com o token novo. Se a renovação falhar, o
  * 401 da renovação é o erro que sai (sessão morta -> login).
+ *
+ * `shouldRetryOn401` permite excluir 401 que NÃO são sessão expirada
+ * (ex.: senha atual errada na troca de senha, código
+ * `invalid_current_password`): repetir esses pedidos só gastaria
+ * outra tentativa contra o rate-limit, sem mudar o resultado.
  */
 async function withAuthRetry<T>(
   token: string,
   fn: (activeToken: string) => Promise<T>,
+  shouldRetryOn401: (err: ApiError) => boolean = () => true,
 ): Promise<T> {
   try {
     return await fn(token);
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) {
+    if (
+      err instanceof ApiError &&
+      err.status === 401 &&
+      shouldRetryOn401(err)
+    ) {
       const fresh = await refreshStoredSession();
       return fn(fresh);
     }
     throw err;
   }
+}
+
+/**
+ * Código de erro distinto do corpo de um `ApiError`, quando o
+ * backend o envia (`code`, `errorCode` ou `error`). Devolve `null`
+ * sem código reconhecível — quem chama cai para o estado HTTP.
+ */
+export function apiErrorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) {
+    return null;
+  }
+  if (typeof err.body !== 'object' || err.body === null) {
+    return null;
+  }
+  const body = err.body as {
+    code?: unknown;
+    errorCode?: unknown;
+    error?: unknown;
+    message?: unknown;
+  };
+  for (const value of [body.code, body.errorCode, body.error]) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  // Alguns erros trazem o código na própria `message` (snake_case,
+  // sem espaços). Uma mensagem humana nunca casa com este formato.
+  if (
+    typeof body.message === 'string' &&
+    /^[a-z][a-z0-9_]*$/.test(body.message.trim())
+  ) {
+    return body.message.trim();
+  }
+  return null;
 }
 
 /**
@@ -517,6 +571,139 @@ export async function getSession(token: string): Promise<SessionView> {
       throw new ApiError(res.status, body, `Sessão inválida (HTTP ${res.status}).`);
     }
     return body as SessionView;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Conta do morador (aba "Mais"): editar nome, trocar senha e sair de
+// todos os aparelhos. As três usam o timeout generoso do login (90 s)
+// para cobrir o servidor a acordar do plano gratuito; a tela avisa
+// "servidor acordando" depois de SERVER_WAKING_AFTER_MS, como no
+// login — uma espera longa nunca parece erro de senha.
+// ---------------------------------------------------------------------------
+
+/**
+ * PATCH /auth/me. Atualiza o nome do utilizador e devolve o perfil
+ * no mesmo formato do GET /auth/me (incl. `organizationName`), para
+ * a saudação e o perfil refletirem o nome novo sem novo login.
+ * Nome inválido -> 400.
+ */
+export async function updateMyName(
+  token: string,
+  name: string,
+): Promise<SessionView> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ name }),
+      },
+      LOGIN_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Atualização do nome falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as SessionView;
+  });
+}
+
+/**
+ * POST /auth/change-password. Troca a senha da conta: as outras
+ * sessões são revogadas no servidor e a sessão atual continua
+ * válida (nenhum token novo é devolvido nem necessário).
+ *
+ * Senha atual errada -> 401 com o código distinto
+ * `invalid_current_password` (ver `apiErrorCode`); esse 401 NÃO
+ * passa pelo refresh/retry — repetir o pedido só gastaria outra
+ * tentativa. Validação da nova senha -> 400; pedidos demais -> 429.
+ */
+export async function changeMyPassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  return withAuthRetry(
+    token,
+    async (activeToken) => {
+      const res = await fetchWithTimeout(
+        `${API_BASE_URL}/auth/change-password`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          // O refresh token identifica a família desta sessão para
+          // o servidor a manter viva e revogar as outras. Se ele
+          // não a reconhecer, revoga todas e devolve um refresh
+          // token novo no corpo — guardá-lo é obrigatório para esta
+          // sessão não morrer na próxima renovação.
+          body: JSON.stringify({
+            currentPassword,
+            newPassword,
+            refreshToken: (await readRefreshToken()) ?? undefined,
+          }),
+        },
+        LOGIN_TIMEOUT_MS,
+      );
+      const body = await readJsonSafe(res);
+      if (!res.ok) {
+        throw new ApiError(
+          res.status,
+          body,
+          `Troca de senha falhou (HTTP ${res.status}).`,
+        );
+      }
+      const replacement = (body as { refreshToken?: unknown } | null)
+        ?.refreshToken;
+      if (typeof replacement === 'string' && replacement !== '') {
+        await saveStoredRefreshToken(replacement);
+      }
+    },
+    (err) => apiErrorCode(err) !== 'invalid_current_password',
+  );
+}
+
+/**
+ * POST /auth/logout-all. Encerra TODAS as sessões da conta no
+ * servidor, incluindo a deste aparelho. Quem chama limpa a sessão
+ * local e volta ao login só depois do 200 — se o pedido falhar, as
+ * sessões continuam vivas e a tela diz isso, sem fingir que saiu.
+ * (Um 401 aqui, depois da tentativa de refresh, significa que a
+ * sessão já estava morta: o chamador trata-o como saída feita.)
+ */
+export async function logoutAllFromServer(token: string): Promise<void> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/logout-all`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({}),
+      },
+      LOGIN_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Sair de todos os aparelhos falhou (HTTP ${res.status}).`,
+      );
+    }
   });
 }
 

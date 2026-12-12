@@ -980,6 +980,9 @@ export default function TenantPanelPage() {
           style={{ justifyContent: 'space-between' }}
         >
           <Link href="/painel">← Voltar ao painel</Link>
+          <Link href="/painel/conta" className="btn btn-secondary">
+            Minha conta
+          </Link>
           <button
             type="button"
             className="btn btn-secondary"

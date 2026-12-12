@@ -20,6 +20,7 @@
 import {
   clearSession as clearStoredSession,
   readRefreshToken,
+  saveRefreshToken,
   saveSession as saveStoredSession,
 } from './auth';
 
@@ -102,6 +103,68 @@ export interface SessionView {
   readonly tenantId: string | null;
   readonly role: AnyRole;
   readonly unitId: string | null;
+  /**
+   * Perfil para exibição (campos aditivos de GET/PATCH /auth/me,
+   * Pacote 2). Opcionais: um backend antigo não os manda e a UI
+   * mostra genéricos ("Sua conta", "Imóvel") — nunca UUIDs.
+   */
+  readonly name?: string | null;
+  readonly email?: string | null;
+  readonly organizationName?: string | null;
+  readonly unitCode?: string | null;
+  readonly unitBlockLabel?: string | null;
+}
+
+/**
+ * Normaliza o corpo de GET/PATCH /auth/me para `SessionView`,
+ * aceitando os nomes alternativos que o backend possa usar para o
+ * perfil (`fullName`, `organization.name`/`tenantName`). Os campos
+ * de sessão originais passam intactos.
+ */
+function normalizeSessionView(body: unknown): SessionView {
+  const raw = (typeof body === 'object' && body !== null ? body : {}) as Record<
+    string,
+    unknown
+  >;
+  const str = (value: unknown): string | null =>
+    typeof value === 'string' && value.trim() !== '' ? value : null;
+  const organization =
+    typeof raw.organization === 'object' && raw.organization !== null
+      ? (raw.organization as Record<string, unknown>)
+      : null;
+  return {
+    ...(raw as unknown as SessionView),
+    name: str(raw.name) ?? str(raw.fullName),
+    email: str(raw.email),
+    organizationName:
+      str(raw.organizationName) ??
+      str(raw.tenantName) ??
+      (organization ? str(organization.name) : null),
+    unitCode: str(raw.unitCode),
+    unitBlockLabel: str(raw.unitBlockLabel) ?? str(raw.unitBlock),
+  };
+}
+
+/**
+ * Código de erro estável do corpo de um `ApiError` (ex.:
+ * `invalid_current_password`), venha ele em `error`, `code` ou
+ * `message`. `null` quando o corpo não traz código reconhecível.
+ */
+export function apiErrorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  const body = err.body;
+  if (typeof body === 'string') return body;
+  if (typeof body !== 'object' || body === null) return null;
+  const raw = body as Record<string, unknown>;
+  for (const key of ['error', 'code', 'message']) {
+    const value = raw[key];
+    if (typeof value === 'string' && value.trim() !== '') return value;
+    if (typeof value === 'object' && value !== null) {
+      const nested = (value as Record<string, unknown>).code;
+      if (typeof nested === 'string' && nested.trim() !== '') return nested;
+    }
+  }
+  return null;
 }
 
 export class ApiError extends Error {
@@ -393,7 +456,123 @@ export async function getSession(token: string): Promise<SessionView> {
     if (!res.ok) {
       throw new ApiError(res.status, body, `Sessão inválida (HTTP ${res.status}).`);
     }
-    return body as SessionView;
+    return normalizeSessionView(body);
+  });
+}
+
+/**
+ * PATCH /auth/me {name}. Atualiza o nome de exibição da conta e
+ * devolve o perfil (mesmo formato de GET /auth/me). 400 = nome
+ * inválido.
+ */
+export async function updateProfileName(
+  token: string,
+  name: string,
+): Promise<SessionView> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ name }),
+      },
+      PANEL_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Atualização do nome falhou (HTTP ${res.status}).`);
+    }
+    return normalizeSessionView(body);
+  });
+}
+
+/**
+ * POST /auth/change-password. Em sucesso, as outras sessões são
+ * revogadas e esta continua ativa. Senha atual errada = 401 com
+ * código `invalid_current_password` — esse 401 NÃO é sessão
+ * expirada, por isso não passa pelo `withAuthRetry` genérico (que
+ * tentaria refresh e repetiria o pedido, queimando o limite de
+ * tentativas): só um 401 sem esse código (access token expirado)
+ * renova a sessão e repete uma vez.
+ */
+export async function changePassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  const attempt = async (activeToken: string): Promise<void> => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/change-password`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        // O refresh token identifica a família desta sessão para o
+        // servidor a manter viva e revogar as outras. Se ele não a
+        // reconhecer, revoga todas e devolve um refresh token novo
+        // no corpo — guardá-lo é obrigatório para esta sessão não
+        // morrer na próxima renovação.
+        body: JSON.stringify({
+          currentPassword,
+          newPassword,
+          refreshToken: readRefreshToken() ?? undefined,
+        }),
+      },
+      PANEL_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Troca de senha falhou (HTTP ${res.status}).`);
+    }
+    const replacement = (body as { refreshToken?: unknown } | null)
+      ?.refreshToken;
+    if (typeof replacement === 'string' && replacement !== '') {
+      saveRefreshToken(replacement);
+    }
+  };
+  try {
+    await attempt(token);
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      err.status === 401 &&
+      apiErrorCode(err) !== 'invalid_current_password'
+    ) {
+      const fresh = await refreshStoredSession();
+      await attempt(fresh);
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * POST /auth/logout-all. Encerra TODAS as sessões da conta,
+ * incluindo esta: quem chama limpa a sessão local e volta ao login
+ * em sucesso. Ao contrário do logout simples, aqui uma falha é
+ * mostrada (a pessoa pediu para encerrar tudo e precisa saber se
+ * não aconteceu).
+ */
+export async function logoutAllSessions(token: string): Promise<void> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/logout-all`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+      PANEL_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Sair de todos os aparelhos falhou (HTTP ${res.status}).`);
+    }
   });
 }
 

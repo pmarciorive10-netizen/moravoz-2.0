@@ -1,6 +1,6 @@
 {
   "name": "@moravoz/mobile",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Aplicativo dos moradores da plataforma MoraVoz 2.0 (React Native)",
   "scripts": {

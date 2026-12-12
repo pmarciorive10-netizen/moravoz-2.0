@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantGateDevices, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type TenantGateDevice, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
-import { roleLabel } from '@/lib/roles';
+import { roleLabel, sessionPropertyLabel } from '@/lib/roles';
 import {
   ServerWakingNotice,
   useServerWaking,
@@ -420,22 +420,31 @@ export default function PainelPage() {
 
         {session ? (
           <>
+            {/* Nome, email e imóvel — nunca códigos internos (UUIDs).
+                Backend antigo sem os campos de perfil cai nos
+                genéricos. */}
             <ul className="session-list">
               <li>
-                <span className="label">Utilizador</span>
-                <span className="value">{session.userId}</span>
+                <span className="label">Usuário</span>
+                <span className="value">
+                  {session.name?.trim() || 'Sua conta'}
+                </span>
               </li>
+              {session.email?.trim() ? (
+                <li>
+                  <span className="label">Email</span>
+                  <span className="value">{session.email.trim()}</span>
+                </li>
+              ) : null}
               <li>
-                <span className="label">Condomínio</span>
-                <span className="value">{session.tenantId}</span>
+                <span className="label">Imóvel</span>
+                <span className="value">
+                  {sessionPropertyLabel(session) ?? 'Imóvel'}
+                </span>
               </li>
               <li>
                 <span className="label">Papel</span>
                 <span className="value">{roleLabel(session.role)}</span>
-              </li>
-              <li>
-                <span className="label">Unidade</span>
-                <span className="value">{session.unitId ?? '—'}</span>
               </li>
               {expiresText ? (
                 <li>
@@ -450,6 +459,9 @@ export default function PainelPage() {
                   Gerir o imóvel (moradores, módulos, QR e códigos)
                 </Link>
               ) : null}
+              <Link href="/painel/conta" className="btn btn-secondary">
+                Minha conta
+              </Link>
               <button
                 type="button"
                 className="btn btn-secondary"

@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AuthAccountService } from './auth-account.service';
 import { AuthContextService } from './auth-context.service';
 import { AuthLoginService } from './auth-login.service';
 import { AuthController } from './auth.controller';
@@ -24,6 +25,7 @@ import { RefreshTokenService } from './refresh-token.service';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    AuthAccountService,
     RefreshTokenService,
     LoginRateLimiter,
     JwtAuthGuard,
@@ -33,6 +35,7 @@ import { RefreshTokenService } from './refresh-token.service';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    AuthAccountService,
     RefreshTokenService,
     JwtAuthGuard,
   ],
