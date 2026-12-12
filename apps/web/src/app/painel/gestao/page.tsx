@@ -632,12 +632,21 @@ export default function TenantPanelPage() {
     event.preventDefault();
     const token = readToken();
     if (!token) return;
+    // O endpoint /mobile/access-codes resolve a unidade da sessão;
+    // a sessão do administrador não tem unidade, por isso a casa de
+    // temporada (unidade única) passa a sua no corpo.
+    const seasonalUnitId =
+      units.length === 1 ? (units[0]?.id ?? null) : null;
+    if (!seasonalUnitId) {
+      setError('Não foi possível determinar a unidade da casa de temporada.');
+      return;
+    }
     setError(null);
     setNotice(null);
     setSavingCode(true);
     try {
       const created = await createMobileAccessCode(token, {
-        unitId: null,
+        unitId: seasonalUnitId,
         label: codeLabel.trim(),
         kind: codeKind,
         validFrom: new Date(codeValidFrom).toISOString(),
@@ -1242,10 +1251,16 @@ export default function TenantPanelPage() {
                   <button
                     type="submit"
                     className="btn btn-primary"
-                    disabled={savingCode}
+                    disabled={savingCode || units.length !== 1}
                   >
                     {savingCode ? 'Criando…' : 'Criar código'}
                   </button>
+                  {units.length !== 1 ? (
+                    <p className="subtitle">
+                      A casa de temporada tem de ter uma única unidade para
+                      criar códigos.
+                    </p>
+                  ) : null}
                 </form>
               </>
             ) : null}
