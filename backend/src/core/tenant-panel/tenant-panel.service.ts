@@ -89,8 +89,9 @@ import {
  * diretamente no imóvel que atende, com a mesma validação do
  * caminho do dono (partilhada) — o passo 3 deixou isto de fora
  * porque o formulário não tinha os campos de hardware/Tuya. O
- * módulo nasce em `provisioning`, como no registo pelo dono; a
- * ativação, a desativação e a remoção continuam a ser só do dono
+ * módulo nasce `active` — já nasce funcionando (decisão do
+ * Marcio, 12/12/2026; difere do registo pelo dono, que continua
+ * em `provisioning`); a desativação e a remoção continuam a ser só do dono
  * (a especificação: o instalador adiciona dispositivos, não apaga
  * organizações/moradores/histórico). Credenciais nunca vão no
  * formulário: as da Tuya são da plataforma (ambiente do backend).
@@ -522,7 +523,7 @@ export class TenantPanelService {
             // existe: responde 404 sem revelar qual dos três.
             throw new NotFoundException('Módulo não encontrado.');
           }
-          if (row.status !== 'active' && row.status !== 'provisioning') {
+          if (row.status !== 'active' && row.status !== 'active') {
             throw new BadRequestException(
               'O módulo tem de estar ativo para ser o padrão do ponto.',
             );
@@ -583,9 +584,11 @@ export class TenantPanelService {
    * A validação e o ciclo de vida são os do caminho do dono: mesma
    * validação partilhada, código do módulo gerado quando não vem,
    * `mqtt_client_id`/`mqtt_topic_prefix` derivados do imóvel, e o
-   * módulo nasce em `provisioning` — aparece na lista do imóvel com
-   * o estado online, pode ser o módulo padrão de um ponto QR, e a
-   * ativação continua a ser do dono. Remover/desativar não existe
+   * módulo nasce `active` (já nasce funcionando — decisão do
+   * Marcio; o registo pelo dono continua em `provisioning`) —
+   * aparece na lista do imóvel com o estado online, pode ser o
+   * módulo padrão de um ponto QR e abrir de imediato.
+   * Remover/desativar não existe
    * aqui: continua a ser só do dono.
    *
    * Identificador duplicado: a procura dentro do imóvel apanha o
@@ -654,7 +657,7 @@ export class TenantPanelService {
                 activation_type, relay_channel, pulse_duration_ms,
                 mqtt_client_id, mqtt_topic_prefix, firmware_version,
                 wifi_ssid, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'provisioning')
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'active')
              RETURNING id, name, device_code, provider, status, last_seen_at`,
             [
               tenantId,

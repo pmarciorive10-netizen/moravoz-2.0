@@ -90,7 +90,7 @@ import {
  * imóvel, com os identificadores de hardware — Tuya (device id +
  * canal) ou ESP32/MQTT (identificador do hardware). Credenciais
  * nunca vão no formulário (as da Tuya são da plataforma). O
- * módulo nasce em provisionamento, como no registo pelo dono; a
+ * módulo nasce ativo, já funcionando (decisão do Marcio); a
  * ativação, a desativação e a remoção continuam a ser só do dono.
  * Os códigos de acesso só aparecem na casa de temporada, que é onde
  * a API os suporta.
@@ -767,7 +767,7 @@ export default function TenantPanelPage() {
       setDevTuyaDeviceId('');
       setDevWifi('');
       setDeviceNotice(
-        `Módulo “${created.name}” (${created.deviceCode}) registado em provisionamento. ` +
+        `Módulo “${created.name}” (${created.deviceCode}) registado e já ativo. ` +
           'Já pode ser o módulo padrão de um ponto QR abaixo; a ativação é feita pelo dono do MoraVoz.',
       );
       // A contagem de módulos do resumo muda — reler o imóvel.
@@ -1288,8 +1288,8 @@ export default function TenantPanelPage() {
             <h2>Módulos · {devices.length}</h2>
             <p>
               Módulos do portão do imóvel. O técnico/instalador regista
-              um módulo novo aqui, no local; ele nasce em
-              provisionamento e a ativação é feita pelo dono do MoraVoz.
+              um módulo novo aqui, no local; ele já nasce ativo,
+              funcionando de imediato.
             </p>
             {devicesError ? (
               <div className="alert alert-error" role="alert">

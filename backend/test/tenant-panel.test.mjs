@@ -401,7 +401,9 @@ function createFakeAppPool(store) {
         mqtt_topic_prefix: mqttTopicPrefix,
         firmware_version: firmwareVersion,
         wifi_ssid: wifiSsid,
-        status: 'provisioning',
+        // O estado inicial vem do literal no INSERT do serviço:
+        // módulo do painel do imóvel nasce 'active' (decisão do Marcio).
+        status: text.includes("'active')") ? 'active' : 'provisioning',
         last_seen_at: null,
         created_at: nowIso(),
         updated_at: nowIso(),
@@ -1716,7 +1718,7 @@ function addTechnician(store) {
   addMember(store, { userId: TECHNICIAN_A, name: 'Tiago Técnico', email: 'tiago@moravoz.local', role: 'technician', unitId: null, membershipId: MEMBERSHIP_A_TECHNICIAN });
 }
 
-test('46. Técnico regista módulo Tuya: nasce provisioning, hardware_uid = device id, canal deriva do switch, auditoria gate_device_created', async () => {
+test('46. Técnico regista módulo Tuya: nasce active, hardware_uid = device id, canal deriva do switch, auditoria gate_device_created', async () => {
   const { tokenService, tenantPanelService, store } = makeStack();
   addTechnician(store);
   const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
@@ -1729,9 +1731,11 @@ test('46. Técnico regista módulo Tuya: nasce provisioning, hardware_uid = devi
     pulseDurationMs: 1000,
   });
   assert.equal(created.provider, 'tuya');
-  assert.equal(created.status, 'provisioning');
+  assert.equal(created.status, 'active');
   assert.equal(created.online, false);
-  assert.equal(created.onlineState, 'offline');
+  // Ativo mas ainda sem sinal da nuvem: 'unknown' (Sem sinal),
+  // nunca um Offline falso.
+  assert.equal(created.onlineState, 'unknown');
   assert.match(created.deviceCode, /^MV-TUYA-\d{4}$/);
 
   const row = store.gateDevices.find((d) => d.id === created.id);
@@ -1753,7 +1757,7 @@ test('46. Técnico regista módulo Tuya: nasce provisioning, hardware_uid = devi
   assert.equal(audit[0].entity_id, created.id);
   assert.match(audit[0].details, /Tuya switch_2/);
 
-  // Em provisionamento já pode ser o módulo padrão de um ponto QR.
+  // Nasce ativo: já pode ser o módulo padrão de um ponto QR.
   const point = await tenantPanelService.setQrCallPointDefaultDevice(
     token,
     POINT_A_ENTRANCE,
@@ -1774,7 +1778,7 @@ test('47. Técnico e síndico registam módulo ESP32/MQTT com a validação do d
     wifiSsid: 'Portaria-A',
   });
   assert.equal(created.provider, 'mqtt');
-  assert.equal(created.status, 'provisioning');
+  assert.equal(created.status, 'active');
   assert.match(created.deviceCode, /^MV-ESP32-\d{4}$/);
   const row = store.gateDevices.find((d) => d.id === created.id);
   assert.equal(row.device_type, 'esp32_relay');
@@ -1957,4 +1961,30 @@ test('52. O módulo criado fica no imóvel da sessão — o administrador de out
       }),
     (error) => httpStatus(error) === 404,
   );
+});
+
+test('53. Técnico gera e regenera o QR fixo; auditoria regista o técnico como ator', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  // Regressão (12/12/2026): o trigger validate_unit_invitation_write
+  // recusava o papel technician no INSERT (e na revogação) do convite
+  // fixo — HTTP 500 ao gerar o QR como técnico. A migration 0022
+  // alarga os papéis do trigger; aqui prova-se o caminho do serviço.
+  const first = await tenantPanelService.createQrInvitation(token, {});
+  assert.ok(first.token.length >= 32);
+  const old = store.fixedInvitations.find((i) => i.id === INV_A);
+  assert.equal(old.status, 'revoked');
+  assert.equal(old.revoked_by_user_id, TECHNICIAN_A);
+  assert.equal(old.revoked_by_membership_id, MEMBERSHIP_A_TECHNICIAN);
+  const second = await tenantPanelService.createQrInvitation(token, {});
+  assert.ok(second.token.length >= 32);
+  assert.notEqual(second.token, first.token);
+  const approved = store.fixedInvitations.filter(
+    (i) => i.tenant_id === TENANT_A && i.status === 'approved',
+  );
+  assert.equal(approved.length, 1);
+  const audit = store.auditLog.filter((a) => a.action === 'qr_invitation_created');
+  assert.equal(audit.length, 2);
+  assert.ok(audit.every((a) => a.actor_user_id === TECHNICIAN_A && a.actor_role === 'technician' && a.tenant_id === TENANT_A));
 });

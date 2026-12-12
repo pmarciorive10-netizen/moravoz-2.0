@@ -401,7 +401,7 @@ unicidade e o RLS esconde módulos de outros imóveis).
 Identificador já registado, neste ou noutro imóvel, responde o
 mesmo 409 genérico, sem revelar onde está registado.
 
-O módulo nasce em `provisioning`, como no registo pelo dono:
+O módulo registado pelo painel do imóvel nasce `active` — já nasce funcionando (decisão do Marcio, 12/12/2026); o registo pelo dono continua em `provisioning`:
 aparece na lista do imóvel com o estado online, pode ser o
 módulo padrão de um ponto QR, e a ativação continua a ser do
 dono (botão «Ativar» no detalhe do imóvel). Desativar e remover
