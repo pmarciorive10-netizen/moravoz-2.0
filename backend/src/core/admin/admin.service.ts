@@ -24,6 +24,7 @@ import type {
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
   resolveGateOnlineState,
+  TUYA_PRESENCE_CACHE_TTL_MS,
   TuyaPresenceService,
 } from '../gate/tuya-presence.service';
 import {
@@ -1151,7 +1152,7 @@ export class AdminService {
           ORDER BY created_at DESC, id DESC`,
         [organizationId],
       );
-      // Presença Tuya real (com cache de 60 s): sem isto um módulo
+      // Presença Tuya real (com cache de 20 s): sem isto um módulo
       // Tuya aparecia sempre offline no painel, porque nunca recebe
       // ack MQTT nem atualiza last_seen_at. Confirmado online na
       // nuvem, regista last_seen_at para as contagens SQL
@@ -1173,7 +1174,8 @@ export class AdminService {
             row.last_seen_at === null ? null : toIso(row.last_seen_at);
           const stale =
             lastSeenAt === null ||
-            Date.now() - new Date(lastSeenAt).getTime() >= 60 * 1000;
+            Date.now() - new Date(lastSeenAt).getTime() >=
+              TUYA_PRESENCE_CACHE_TTL_MS;
           if (tuyaOnline === true && stale) {
             await executor.query(
               `-- admin:mark-tuya-device-seen

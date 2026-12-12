@@ -19,7 +19,10 @@ import { TuyaClientService } from './tuya-client.service';
  * martelar a API Tuya a cada refresh do app (a conta é trial e tem
  * limite de chamadas):
  *
- * - Resposta conhecida (online/offline): cache de 60 s por módulo.
+ * - Resposta conhecida (online/offline): cache de 20 s por módulo.
+ *   O app consulta de 30 em 30 s com a tela inicial aberta, por isso
+ *   este TTL mantém a leitura da nuvem em no máximo ~3 chamadas/min
+ *   por módulo enquanto alguém está a olhar para o cartão.
  * - Falha da API ou resposta sem o campo `online`: estado
  *   DESCONHECIDO (`null`), cache curto de 30 s para não repetir a
  *   chamada a cada refresh durante uma falha — nunca se inventa
@@ -35,7 +38,7 @@ import { TuyaClientService } from './tuya-client.service';
  */
 
 /** Validade do cache quando a nuvem respondeu online/offline. */
-export const TUYA_PRESENCE_CACHE_TTL_MS = 60 * 1000;
+export const TUYA_PRESENCE_CACHE_TTL_MS = 20 * 1000;
 
 /** Validade do cache quando a nuvem falhou (estado desconhecido). */
 export const TUYA_PRESENCE_FAILURE_CACHE_TTL_MS = 30 * 1000;

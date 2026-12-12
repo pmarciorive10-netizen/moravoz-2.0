@@ -61,7 +61,7 @@ O canal Tuya corresponde sempre ao canal do relé
   existe no caminho MQTT. O estado online de exibição
   (`GET /gate/devices`, painel do dono) vem da nuvem:
   `TuyaPresenceService` lê `result.online` de
-  `GET /v1.0/iot-03/devices/{id}` com cache de 60 s (falha da API =
+  `GET /v1.0/iot-03/devices/{id}` com cache de 20 s (falha da API =
   estado `unknown`/"Sem sinal" com cache de 30 s, nunca um falso
   offline; um `last_seen_at` recente ainda prova vida). Quando a
   nuvem confirma o módulo vivo — na listagem ou num comando aceite —
@@ -241,8 +241,12 @@ módulo está provada. Falta:
 ## Limitações conhecidas
 
 - Sem `device_ack`: não há confirmação de execução. O estado
-  online de exibição vem da nuvem Tuya com cache de 60 s (ver
-  "Semântica honesta") — pode estar até ~1 minuto atrasado, e sem
+  online de exibição vem da nuvem Tuya com cache de 20 s (ver
+  "Semântica honesta"). O app recarrega os módulos de 30 em 30 s
+  com a tela inicial aberta e em primeiro plano (e ao voltar ao app
+  ou puxar para atualizar), por isso, depois de a nuvem perceber a
+  queda, o cartão muda em até ~50 s. A deteção da própria nuvem
+  pode demorar ~1–3 minutos depois de desligar o módulo; sem
   resposta da nuvem mostra "Sem sinal" (`unknown`), não offline.
 - Um módulo revogado nunca é usado como predefinido do ponto QR:
   se o `default_gate_device_id` apontar para um módulo revogado, o

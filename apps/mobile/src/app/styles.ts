@@ -592,6 +592,13 @@ export const styles = StyleSheet.create({
     color: theme.secondaryText,
     marginTop: 2,
   },
+  // Idade do estado do cartão Portão ("Visto há 2 min"), discreta
+  // por baixo do subtítulo — a deteção da nuvem pode demorar.
+  homeGateLastSeen: {
+    fontSize: 12,
+    color: theme.muted,
+    marginTop: 2,
+  },
   homeBadge: {
     borderRadius: 999,
     paddingHorizontal: 10,

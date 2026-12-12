@@ -34,6 +34,11 @@ function presenceWithClient(client) {
   };
 }
 
+test('TuyaPresenceService: TTLs de presença são 20 s / 30 s', () => {
+  assert.equal(TUYA_PRESENCE_CACHE_TTL_MS, 20_000);
+  assert.equal(TUYA_PRESENCE_FAILURE_CACHE_TTL_MS, 30_000);
+});
+
 test('resolveGateOnlineState: matriz completa da regra', () => {
   const now = Date.now();
   const recent = new Date(now - 60_000).toISOString();

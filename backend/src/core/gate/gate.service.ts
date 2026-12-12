@@ -21,6 +21,7 @@ import { TuyaGateCommandService } from './tuya-gate-command.service';
 import type { TuyaPulseReason } from './tuya-gate-command.service';
 import {
   resolveGateOnlineState,
+  TUYA_PRESENCE_CACHE_TTL_MS,
   TuyaPresenceService,
   type GateOnlineState,
 } from './tuya-presence.service';
@@ -287,7 +288,7 @@ export class GateService {
           [session.tenantId],
         );
         const rows = result.rows as GateDeviceListRow[];
-        // Presença Tuya em paralelo (com cache de 60 s no serviço —
+        // Presença Tuya em paralelo (com cache de 20 s no serviço —
         // refreshes do app não martelam a API Tuya). Só módulos Tuya
         // ativos precisam da nuvem; MQTT resolve pelo last_seen_at.
         const tuyaOnlineByDeviceId = new Map<string, boolean | null>();
@@ -321,7 +322,8 @@ export class GateService {
             // não escrever a cada refresh.
             const stale =
               lastSeenAt === null ||
-              Date.now() - new Date(lastSeenAt).getTime() >= 60 * 1000;
+              Date.now() - new Date(lastSeenAt).getTime() >=
+                TUYA_PRESENCE_CACHE_TTL_MS;
             if (stale) {
               await executor.query(
                 `-- gate:mark-tuya-device-seen

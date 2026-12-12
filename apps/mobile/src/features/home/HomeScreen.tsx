@@ -10,20 +10,25 @@
 // ficam só na navegação inferior), foto de destaque do imóvel,
 // cartão Portão com o estado real dos módulos (GET /gate/devices),
 // Visitas Recentes e abas internas Início / Histórico / Notificações /
-// Mais. Os dados — sessão, visitas pendentes, histórico de chamadas,
-// módulos — carregam-se uma vez no HomeScreen. A chamada em si abre
+// Mais. Sessão, visitas, histórico e notificações carregam no
+// arranque; os módulos do portão recarregam de 30 em 30 s com a aba
+// Início aberta e o app em primeiro plano (e ao voltar ao app ou
+// puxar para atualizar), para o selo Online/Offline acompanhar a
+// queda/volta do módulo sem reiniciar o app. A chamada em si abre
 // nas telas de toque e de chamada; este ecrã não atende chamadas.
 //
 // A foto de destaque vem de GET /auth/me (organizationEntrancePhotoUrl
 // e, se só ele existir, organizationLogoUrl): é a imagem cadastrada
 // do imóvel, nunca uma imagem genérica fixa no código; sem imagem,
 // um painel da identidade MoraVoz.
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Image,
   ImageBackground,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   Text,
   View,
@@ -99,6 +104,14 @@ const TABS: readonly {
 
 const RECENT_VISITS_LIMIT = 5;
 
+/**
+ * De quanto em quanto tempo o cartão Portão recarrega os módulos
+ * com a aba Início aberta e o app em primeiro plano. O backend
+ * guarda a presença Tuya em cache de 20 s, por isso este ritmo não
+ * martela a API Tuya (no máximo ~3 leituras/min por módulo).
+ */
+const GATE_DEVICES_REFRESH_INTERVAL_MS = 30_000;
+
 /** Inicial de um nome (avatar); '?' quando não há nome. */
 function initialOf(name: string | null): string {
   if (!name) {
@@ -168,6 +181,56 @@ function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return `${minutes}:${rest.toString().padStart(2, '0')}`;
+}
+
+/**
+ * "Visto há X" a partir do `lastSeenAt` mais recente dos módulos:
+ * torna visível a idade do estado mostrado no cartão Portão (a
+ * nuvem Tuya pode demorar minutos a perceber a queda). Null sem
+ * nenhum registo válido — nunca se inventa uma hora.
+ */
+function formatGateLastSeen(
+  devices: readonly GateDeviceView[] | null,
+): string | null {
+  if (devices === null) {
+    return null;
+  }
+  let latestMs: number | null = null;
+  for (const device of devices) {
+    if (device.lastSeenAt === null) {
+      continue;
+    }
+    const seenMs = new Date(device.lastSeenAt).getTime();
+    if (!Number.isNaN(seenMs) && (latestMs === null || seenMs > latestMs)) {
+      latestMs = seenMs;
+    }
+  }
+  if (latestMs === null) {
+    return null;
+  }
+  const elapsedSeconds = Math.max(
+    0,
+    Math.floor((Date.now() - latestMs) / 1000),
+  );
+  if (elapsedSeconds < 60) {
+    return 'Visto agora mesmo';
+  }
+  const elapsedMinutes = Math.floor(elapsedSeconds / 60);
+  if (elapsedMinutes < 60) {
+    return elapsedMinutes === 1
+      ? 'Visto há 1 min'
+      : `Visto há ${elapsedMinutes} min`;
+  }
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) {
+    return elapsedHours === 1
+      ? 'Visto há 1 hora'
+      : `Visto há ${elapsedHours} horas`;
+  }
+  const elapsedDays = Math.floor(elapsedHours / 24);
+  return elapsedDays === 1
+    ? 'Visto há 1 dia'
+    : `Visto há ${elapsedDays} dias`;
 }
 
 const CALL_OUTCOME_LABELS: Record<CallHistoryEntry['outcome'], string> = {
@@ -393,6 +456,15 @@ export function HomeScreen({
     null,
   );
   const [devicesError, setDevicesError] = useState<string | null>(null);
+  // Atualização do cartão Portão: app em primeiro plano, indicador
+  // do puxar-para-atualizar e guarda contra pedidos sobrepostos.
+  const [appForeground, setAppForeground] = useState(
+    AppState.currentState === 'active',
+  );
+  const [devicesRefreshing, setDevicesRefreshing] = useState(false);
+  const devicesRefreshingRef = useRef(false);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   // Seletor multi-portão: visível só com 2+ módulos ativos; o último
   // escolhido neste imóvel aparece marcado no seletor.
   const [gatePickerVisible, setGatePickerVisible] = useState(false);
@@ -533,6 +605,92 @@ export function HomeScreen({
       cancelled = true;
     };
   }, [token, onLogout]);
+
+  /**
+   * Recarrega só os módulos do portão (selo Online/Offline/Sem
+   * sinal e "visto há X"). Usado pelo polling da aba Início, pela
+   * volta ao primeiro plano, ao reabrir a aba e pelo
+   * puxar-para-atualizar. Uma falha mantém a última lista conhecida
+   * e mostra o erro — nunca inventa estado; 401 é sessão morta.
+   */
+  const refreshGateDevices = useCallback(
+    async (showIndicator = false) => {
+      if (devicesRefreshingRef.current) {
+        return;
+      }
+      devicesRefreshingRef.current = true;
+      if (showIndicator) {
+        setDevicesRefreshing(true);
+      }
+      const requestToken = token;
+      try {
+        const result = await listGateDevices(requestToken);
+        if (tokenRef.current !== requestToken) {
+          return;
+        }
+        setDevices(result);
+        setDevicesError(null);
+      } catch (err) {
+        if (tokenRef.current !== requestToken) {
+          return;
+        }
+        if (err instanceof ApiError && err.status === 401) {
+          await clearSession();
+          onLogout();
+          return;
+        }
+        setDevices((current) => current ?? []);
+        setDevicesError(
+          'Não foi possível carregar os dispositivos do portão.',
+        );
+      } finally {
+        devicesRefreshingRef.current = false;
+        if (showIndicator) {
+          setDevicesRefreshing(false);
+        }
+      }
+    },
+    [token, onLogout],
+  );
+
+  // Polling do cartão Portão: só com a aba Início visível (sem a
+  // tela de convidados por cima), app em primeiro plano e a lista
+  // inicial já carregada. Fora disso o intervalo nem existe — sem
+  // gasto de bateria nem chamadas à API em segundo plano.
+  const devicesLoaded = devices !== null;
+  useEffect(() => {
+    if (
+      activeTab !== 'inicio' ||
+      guestLinksOpen ||
+      !appForeground ||
+      !devicesLoaded
+    ) {
+      return;
+    }
+    const interval = setInterval(() => {
+      void refreshGateDevices();
+    }, GATE_DEVICES_REFRESH_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [
+    activeTab,
+    guestLinksOpen,
+    appForeground,
+    devicesLoaded,
+    refreshGateDevices,
+  ]);
+
+  // Voltar ao primeiro plano recarrega já (sem esperar pelo próximo
+  // ciclo do polling) quando a aba Início está visível.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      const foreground = state === 'active';
+      setAppForeground(foreground);
+      if (foreground && activeTab === 'inicio' && !guestLinksOpen) {
+        void refreshGateDevices();
+      }
+    });
+    return () => subscription.remove();
+  }, [activeTab, guestLinksOpen, refreshGateDevices]);
 
   async function openGateNow(device?: GateDeviceView) {
     setGateError(null);
@@ -695,6 +853,8 @@ export function HomeScreen({
             ? 'unknown'
             : 'offline';
 
+  const gateLastSeenLabel = formatGateLastSeen(devices);
+
   const firstName = firstNameOf(session?.fullName ?? null);
 
   // Foto de destaque da tela inicial: a fotografia da entrada
@@ -759,6 +919,16 @@ export function HomeScreen({
       <ScrollView
         style={styles.homeBody}
         contentContainerStyle={styles.homeBodyContent}
+        refreshControl={
+          activeTab === 'inicio' && !guestLinksOpen ? (
+            <RefreshControl
+              refreshing={devicesRefreshing}
+              onRefresh={() => void refreshGateDevices(true)}
+              tintColor={theme.secondary}
+              colors={[theme.secondary]}
+            />
+          ) : undefined
+        }
       >
         {guestLinksOpen ? (
           <>
@@ -827,6 +997,11 @@ export function HomeScreen({
                       <Text style={styles.homeGateSubtitle}>
                         Controle de acesso
                       </Text>
+                      {gateLastSeenLabel ? (
+                        <Text style={styles.homeGateLastSeen}>
+                          {gateLastSeenLabel}
+                        </Text>
+                      ) : null}
                     </View>
                     {gateStatus === 'online' ? (
                       <View
@@ -1101,6 +1276,9 @@ export function HomeScreen({
                 setGuestLinksOpen(false);
                 if (tab.id === 'notificacoes') {
                   void refreshNotifications();
+                }
+                if (tab.id === 'inicio') {
+                  void refreshGateDevices();
                 }
                 setActiveTab(tab.id);
               }}
