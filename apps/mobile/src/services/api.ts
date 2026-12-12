@@ -27,7 +27,7 @@ import {
   saveSession as saveStoredSession,
 } from './auth-storage';
 
-export const API_BASE_URL = 'https://moravoz-backend.onrender.com';
+export const API_BASE_URL = 'https://moravoz-backend-prod.onrender.com';
 
 export type MembershipRole =
   | 'org_admin'
