@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ApiError,
   ORGANIZATION_TYPE_LABELS,
@@ -14,6 +14,10 @@ import {
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { apiErrorMessage, formatDateTime, initials } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Painel do proprietário: só resumo + atalhos (os 4 blocos aprovados).
@@ -27,9 +31,11 @@ export default function ProprietarioPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     const token = readToken();
     if (!token) return;
+    setLoading(true);
+    setError(null);
     Promise.all([
       getAdminSummary(token),
       listOrganizations(token),
@@ -47,15 +53,37 @@ export default function ProprietarioPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const waking = useServerWaking(loading);
+
   if (loading) {
-    return <p>Carregando resumo…</p>;
+    return (
+      <>
+        <p>Carregando resumo…</p>
+        {waking ? <ServerWakingNotice variant="owner" /> : null}
+      </>
+    );
   }
 
   if (error) {
     return (
-      <div className="owner-alert owner-alert-error" role="alert">
-        {error}
-      </div>
+      <>
+        <div className="owner-alert owner-alert-error" role="alert">
+          {error}
+        </div>
+        <div style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="owner-btn owner-btn-primary"
+            onClick={() => void load()}
+          >
+            Tentar novamente
+          </button>
+        </div>
+      </>
     );
   }
 

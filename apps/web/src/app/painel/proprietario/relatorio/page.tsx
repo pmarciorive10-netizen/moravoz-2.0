@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AUDIT_ACTION_LABELS,
   auditActorRoleLabel,
@@ -10,6 +10,10 @@ import {
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { apiErrorMessage, formatDateTime } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 const FILTERS: readonly { value: AuditCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'Todos' },
@@ -29,10 +33,11 @@ export default function RelatorioPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     const token = readToken();
     if (!token) return;
     setLoading(true);
+    setError(null);
     listAuditLog(token, filter === 'all' ? undefined : filter, 100)
       .then((result) => {
         setEvents(result);
@@ -43,6 +48,12 @@ export default function RelatorioPage() {
       })
       .finally(() => setLoading(false));
   }, [filter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const waking = useServerWaking(loading);
 
   return (
     <>
@@ -72,11 +83,24 @@ export default function RelatorioPage() {
       </div>
 
       {loading ? <p>Carregando eventos…</p> : null}
+      {loading && waking ? <ServerWakingNotice variant="owner" /> : null}
 
       {error ? (
-        <div className="owner-alert owner-alert-error" role="alert">
-          {error}
-        </div>
+        <>
+          <div className="owner-alert owner-alert-error" role="alert">
+            {error}
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="owner-btn owner-btn-primary"
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              Tentar novamente
+            </button>
+          </div>
+        </>
       ) : null}
 
       {!loading && !error && events.length === 0 ? (

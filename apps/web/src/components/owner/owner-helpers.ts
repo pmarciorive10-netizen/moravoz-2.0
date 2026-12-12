@@ -1,4 +1,4 @@
-import { ApiError } from '@/lib/api';
+import { ApiError, ApiTimeoutError } from '@/lib/api';
 
 /** Iniciais para o avatar (ex.: "Residencial Vista Alegre" → "RV"). */
 export function initials(name: string): string {
@@ -29,6 +29,9 @@ export function formatDateTime(iso: string): string {
 
 /** Mensagem legível para um erro da API (401/403/404/409/400). */
 export function apiErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiTimeoutError) {
+    return 'O servidor demorou demais para responder. Tente novamente.';
+  }
   if (err instanceof ApiError) {
     const body = err.body as { message?: unknown } | null;
     if (typeof body?.message === 'string' && body.message.trim() !== '') {

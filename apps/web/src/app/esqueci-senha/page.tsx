@@ -1,20 +1,38 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
-import { forgotPassword } from '@/lib/api';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  ApiError,
+  ApiTimeoutError,
+  forgotPassword,
+  warmUpBackend,
+} from '@/lib/api';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Esqueci a senha (página pública): pede o email e dispara
  * POST /auth/forgot-password.
  *
- * A resposta é sempre a mesma mensagem genérica — exista o email ou
- * não — para não revelar que contas existem.
+ * Em sucesso, a mensagem é sempre a mesma genérica — exista o email
+ * ou não — para não revelar que contas existem. Mas um erro real
+ * (429, servidor em baixo, timeout) mostra-se como erro: dizer
+ * "vais receber as instruções" quando nenhum email saiu deixava a
+ * pessoa à espera de um email que nunca chega.
  */
 export default function EsqueciSenhaPage() {
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const waking = useServerWaking(loading);
+
+  useEffect(() => {
+    // Acorda o backend enquanto a pessoa escreve o email.
+    warmUpBackend();
+  }, []);
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -23,8 +41,22 @@ export default function EsqueciSenhaPage() {
     try {
       await forgotPassword(email.trim());
       setSent(true);
-    } catch {
-      setError('Não foi possível falar com o servidor. Tente novamente.');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError(
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
+        );
+      } else if (err instanceof ApiTimeoutError) {
+        setError(
+          'O servidor demorou demais para responder. Tente novamente.',
+        );
+      } else {
+        // Falha genérica (servidor/rede): nunca revela se o email
+        // existe; o formulário fica para tentar outra vez.
+        setError(
+          'Não foi possível enviar o pedido agora. Tente novamente.',
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -50,6 +82,7 @@ export default function EsqueciSenhaPage() {
                 {error}
               </div>
             ) : null}
+            {loading && waking ? <ServerWakingNotice /> : null}
             <form onSubmit={onSubmit}>
               <div className="field">
                 <label htmlFor="email">Email</label>

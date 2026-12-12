@@ -1,11 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantGateDevices, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type TenantGateDevice, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Painel do síndico/porteiro (web).
@@ -73,17 +77,16 @@ export default function PainelPage() {
   const [invitationNotice, setInvitationNotice] = useState<string | null>(null);
   const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
 
-  useEffect(() => {
+  // Carga principal do painel, repetível pelo "Tentar novamente"
+  // quando o servidor estava a dormir/em baixo na primeira tentativa.
+  const loadPanel = useCallback(() => {
     const token = readToken();
     if (!token) {
       router.replace('/login');
       return;
     }
-    // Quando o access token é renovado (401 + refresh), a hora de
-    // validade mostrada atualiza-se.
-    const unsubscribe = onAccessTokenRefreshed(() => {
-      setExpiresAt(readTokenExpiresAt());
-    });
+    setLoading(true);
+    setError(null);
     setExpiresAt(readTokenExpiresAt());
     getSession(token)
       .then(async (view) => {
@@ -170,8 +173,19 @@ export default function PainelPage() {
         setError('Não foi possível carregar os dados da sessão.');
       })
       .finally(() => setLoading(false));
-    return unsubscribe;
   }, [router]);
+
+  useEffect(() => {
+    // Quando o access token é renovado (401 + refresh), a hora de
+    // validade mostrada atualiza-se.
+    const unsubscribe = onAccessTokenRefreshed(() => {
+      setExpiresAt(readTokenExpiresAt());
+    });
+    void loadPanel();
+    return unsubscribe;
+  }, [loadPanel]);
+
+  const waking = useServerWaking(loading);
 
   async function onLogout() {
     // O logout no servidor revoga a sessão de refresh (só este
@@ -375,11 +389,33 @@ export default function PainelPage() {
         </p>
 
         {loading ? <p>Carregando dados da sessão…</p> : null}
+        {loading && waking ? <ServerWakingNotice /> : null}
 
         {error ? (
-          <div className="alert alert-error" role="alert">
-            {error}
-          </div>
+          <>
+            <div className="alert alert-error" role="alert">
+              {error}
+            </div>
+            {!session ? (
+              <div className="actions-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void loadPanel()}
+                  disabled={loading}
+                >
+                  Tentar novamente
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void onLogout()}
+                >
+                  Sair
+                </button>
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         {session ? (
@@ -512,9 +548,21 @@ export default function PainelPage() {
 
             <h2>Visitas pendentes</h2>
             {visitsError ? (
-              <div className="alert alert-error" role="alert">
-                {visitsError}
-              </div>
+              <>
+                <div className="alert alert-error" role="alert">
+                  {visitsError}
+                </div>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => void loadPanel()}
+                    disabled={loading}
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              </>
             ) : visits.length === 0 ? (
               <p>Nenhum pedido de visita pendente.</p>
             ) : (

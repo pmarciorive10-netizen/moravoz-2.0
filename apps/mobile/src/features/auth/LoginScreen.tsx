@@ -12,6 +12,7 @@
 // guardado no aparelho (AsyncStorage) até expirar.
 import { useEffect, useState } from 'react';
 import {
+  BackHandler,
   Image,
   Pressable,
   ScrollView,
@@ -23,6 +24,7 @@ import {
   ApiError,
   ApiTimeoutError,
   SERVER_WAKING_AFTER_MS,
+  forgotPassword,
   login,
   warmUpBackend,
   type LoginMembershipChoice,
@@ -43,6 +45,28 @@ const ROLE_LABELS: Record<string, string> = {
   resident: 'Morador',
   dependent: 'Dependente',
 };
+
+/**
+ * Rótulos da escolha do imóvel: nome do imóvel (nunca o UUID),
+ * unidade quando faz sentido (escondida sem código ou na unidade
+ * única "UNICA" das residências/casas de temporada) e papel.
+ * Backends antigos não enviam os nomes — nesse caso "Imóvel".
+ */
+function choiceTitle(choice: LoginMembershipChoice): string {
+  const name = choice.organizationName?.trim();
+  return name ? name : 'Imóvel';
+}
+
+function choiceDetail(choice: LoginMembershipChoice): string {
+  const parts: string[] = [];
+  const unitCode = choice.unitCode?.trim();
+  if (unitCode && unitCode !== 'UNICA') {
+    const block = choice.unitBlockLabel?.trim();
+    parts.push(block ? `${block} · ${unitCode}` : unitCode);
+  }
+  parts.push(ROLE_LABELS[choice.role] ?? choice.role);
+  return parts.join(' · ');
+}
 
 function isTenantSelectionBody(
   body: unknown,
@@ -98,6 +122,15 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   // parecer travada (ou senha errada).
   const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // "Esqueci minha senha": vista própria dentro da tela de login
+  // (sem navegação nova). O link enviado abre a página web de
+  // redefinição, como hoje — não há redefinição dentro do app.
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotWaking, setForgotWaking] = useState(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+  const [forgotSent, setForgotSent] = useState(false);
 
   useEffect(() => {
     // Acorda o backend já, enquanto a pessoa escreve email/senha:
@@ -165,6 +198,177 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
     }
   }
 
+  function openForgotPassword() {
+    // Pré-preenche com o email já escrito no login e acorda o
+    // servidor enquanto a pessoa confirma.
+    setForgotEmail(email.trim());
+    setForgotError(null);
+    setForgotSent(false);
+    setForgotOpen(true);
+    warmUpBackend();
+  }
+
+  function closeForgotPassword() {
+    // O email confirmado aqui volta para o campo do login.
+    if (forgotEmail.trim()) {
+      setEmail(forgotEmail.trim());
+    }
+    setForgotOpen(false);
+    setForgotError(null);
+    setForgotSent(false);
+  }
+
+  async function doForgotPassword() {
+    const target = forgotEmail.trim();
+    if (!target || !target.includes('@')) {
+      setForgotError('Informe um e-mail válido.');
+      return;
+    }
+    setForgotError(null);
+    setForgotLoading(true);
+    setForgotWaking(false);
+    const wakingTimer = setTimeout(
+      () => setForgotWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
+    try {
+      await forgotPassword(target);
+      // Resposta genérica do backend: nunca se afirma que o email
+      // está cadastrado (nem que o link foi mesmo enviado).
+      setForgotSent(true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setForgotError(
+          'Muitos pedidos. Aguarde alguns minutos e tente de novo.',
+        );
+      } else if (err instanceof ApiError && err.status === 400) {
+        setForgotError('Informe um e-mail válido.');
+      } else if (err instanceof ApiTimeoutError) {
+        setForgotError(
+          'O servidor demorou demais para responder. Verifique a ligação e tente de novo.',
+        );
+      } else {
+        setForgotError(
+          'Não foi possível enviar o pedido. Verifique a ligação e tente de novo.',
+        );
+      }
+    } finally {
+      clearTimeout(wakingTimer);
+      setForgotWaking(false);
+      setForgotLoading(false);
+    }
+  }
+
+  // Botão voltar do Android na vista de redefinição: volta ao
+  // login em vez de fechar o aplicativo.
+  useEffect(() => {
+    if (!forgotOpen) {
+      return undefined;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        closeForgotPassword();
+        return true;
+      },
+    );
+    return () => subscription.remove();
+    // closeForgotPassword lê o email atual da vista.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [forgotOpen, forgotEmail]);
+
+  if (forgotOpen) {
+    return (
+      <View style={styles.loginRoot}>
+        <ScrollView
+          contentContainerStyle={styles.loginContent}
+          keyboardShouldPersistTaps="handled"
+        >
+          <Image
+            source={{ uri: MORAVOZ_LOGO_FULL_URI }}
+            style={styles.loginLogo}
+            resizeMode="contain"
+          />
+          <Text style={styles.loginSubtitle}>
+            Informe o e-mail da sua conta para receber o link de
+            redefinição de senha.
+          </Text>
+          {forgotError ? (
+            <View style={styles.errorBox}>
+              <Text style={styles.errorText}>{forgotError}</Text>
+            </View>
+          ) : null}
+          {forgotLoading && forgotWaking ? (
+            <View style={styles.infoBox}>
+              <Text style={styles.infoText}>
+                O servidor está acordando… Isso pode levar até um minuto.
+                Não feche o aplicativo.
+              </Text>
+            </View>
+          ) : null}
+          {forgotSent ? (
+            <>
+              <View style={styles.infoBox}>
+                <Text style={styles.infoText}>
+                  Se o e-mail {forgotEmail.trim()} estiver cadastrado,
+                  você receberá um link para redefinir a senha. Verifique
+                  também o spam. O link vale por 1 hora.
+                </Text>
+              </View>
+              <GradientButton
+                label="Voltar para o login"
+                onPress={closeForgotPassword}
+              />
+              <Pressable
+                style={styles.loginForgotLink}
+                onPress={() => setForgotSent(false)}
+                accessibilityLabel="Usar outro e-mail"
+              >
+                <Text style={styles.loginForgotLinkText}>
+                  Usar outro e-mail
+                </Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={styles.loginLabel}>Email</Text>
+              <TextInput
+                style={styles.loginInput}
+                value={forgotEmail}
+                onChangeText={setForgotEmail}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="email-address"
+                placeholder="seu@email.com"
+                placeholderTextColor="#94A3B8"
+                editable={!forgotLoading}
+              />
+              <GradientButton
+                label={
+                  forgotLoading
+                    ? 'Enviando…'
+                    : 'Enviar link de redefinição'
+                }
+                onPress={() => void doForgotPassword()}
+                disabled={forgotLoading}
+              />
+              <Pressable
+                style={styles.loginForgotLink}
+                onPress={closeForgotPassword}
+                disabled={forgotLoading}
+                accessibilityLabel="Voltar para o login"
+              >
+                <Text style={styles.loginForgotLinkText}>
+                  ← Voltar para o login
+                </Text>
+              </Pressable>
+            </>
+          )}
+        </ScrollView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.loginRoot}>
       <ScrollView
@@ -219,18 +423,32 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
           onPress={() => void doLogin()}
           disabled={loading}
         />
+        <Pressable
+          style={styles.loginForgotLink}
+          onPress={openForgotPassword}
+          disabled={loading}
+          accessibilityLabel="Esqueci minha senha"
+        >
+          <Text style={styles.loginForgotLinkText}>
+            Esqueci minha senha
+          </Text>
+        </Pressable>
         {choices ? (
           <>
-            <Text style={styles.loginSectionTitle}>Escolha o condomínio</Text>
+            <Text style={styles.loginSectionTitle}>Escolha o imóvel</Text>
             {choices.map((choice) => (
               <Pressable
-                key={choice.tenantId}
+                key={`${choice.tenantId}-${choice.role}-${choice.unitId ?? ''}`}
                 style={styles.buttonSecondary}
                 onPress={() => void doLogin(choice.tenantId)}
                 disabled={loading}
+                accessibilityLabel={`${choiceTitle(choice)}, ${choiceDetail(choice)}`}
               >
-                <Text style={styles.buttonSecondaryText}>
-                  {ROLE_LABELS[choice.role] ?? choice.role}
+                <Text style={styles.loginChoiceTitle}>
+                  {choiceTitle(choice)}
+                </Text>
+                <Text style={styles.loginChoiceDetail}>
+                  {choiceDetail(choice)}
                 </Text>
               </Pressable>
             ))}

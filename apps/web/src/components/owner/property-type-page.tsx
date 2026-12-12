@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
@@ -11,6 +11,10 @@ import {
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { apiErrorMessage, initials } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Página dedicada de um tipo de imóvel: só gere imóveis desse tipo
@@ -32,9 +36,11 @@ export default function PropertyTypePage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     const token = readToken();
     if (!token) return;
+    setLoading(true);
+    setError(null);
     listOrganizations(token, type)
       .then((result) => {
         setOrgs(result);
@@ -45,6 +51,12 @@ export default function PropertyTypePage({
       })
       .finally(() => setLoading(false));
   }, [type]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const waking = useServerWaking(loading);
 
   return (
     <>
@@ -65,11 +77,24 @@ export default function PropertyTypePage({
       </div>
 
       {loading ? <p>Carregando…</p> : null}
+      {loading && waking ? <ServerWakingNotice variant="owner" /> : null}
 
       {error ? (
-        <div className="owner-alert owner-alert-error" role="alert">
-          {error}
-        </div>
+        <>
+          <div className="owner-alert owner-alert-error" role="alert">
+            {error}
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className="owner-btn owner-btn-primary"
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              Tentar novamente
+            </button>
+          </div>
+        </>
       ) : null}
 
       {!loading && !error && orgs.length === 0 ? (

@@ -142,29 +142,45 @@ export default function LoginPage() {
         {choices.length > 0 ? (
           <>
             <div className="alert alert-info" role="status">
-              Sua conta pertence a mais de um condomínio. Escolha em qual
+              Sua conta pertence a mais de um imóvel. Escolha em qual
               deles você quer entrar.
             </div>
             <ul className="tenant-list">
-              {choices.map((choice) => (
-                <li key={choice.tenantId}>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => onChooseTenant(choice)}
+              {choices.map((choice) => {
+                // Nome do imóvel + unidade (quando faz sentido) +
+                // papel — nunca UUIDs. Backend antigo sem os campos
+                // novos cai no genérico "Imóvel". A unidade única
+                // (UNICA) não se mostra: não distingue nada.
+                const unitCode = choice.unitCode?.trim();
+                const unitPart =
+                  unitCode && unitCode.toUpperCase() !== 'UNICA'
+                    ? `Unidade ${unitCode}${
+                        choice.unitBlockLabel?.trim()
+                          ? ` — Bloco ${choice.unitBlockLabel.trim()}`
+                          : ''
+                      }`
+                    : null;
+                return (
+                  <li
+                    key={`${choice.tenantId}-${choice.role}-${choice.unitId ?? ''}`}
                   >
-                    <span className="tenant-role">
-                      {roleLabel(choice.role)}
-                    </span>
-                    <span className="tenant-id">
-                      Condomínio: {choice.tenantId}
-                      {choice.unitId
-                        ? ` · Unidade: ${choice.unitId}`
-                        : ''}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => onChooseTenant(choice)}
+                    >
+                      <span className="tenant-role">
+                        {choice.organizationName?.trim() || 'Imóvel'}
+                      </span>
+                      <span className="tenant-id">
+                        {[unitPart, roleLabel(choice.role)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
             <button
               type="button"

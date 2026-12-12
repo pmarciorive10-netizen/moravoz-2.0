@@ -66,6 +66,16 @@ export interface LoginMembershipChoice {
   readonly tenantId: string;
   readonly role: MembershipRole;
   readonly unitId: string | null;
+  /**
+   * Nome do imóvel para a escolha no login (campos aditivos do
+   * contrato; ausentes/`null` em backends antigos — a tela mostra
+   * "Imóvel" e nunca o UUID).
+   */
+  readonly organizationName?: string | null;
+  /** Código da unidade (ex.: "101"); `null` sem unidade. */
+  readonly unitCode?: string | null;
+  /** Rótulo do bloco (ex.: "Bloco A"); `null` sem bloco. */
+  readonly unitBlockLabel?: string | null;
 }
 
 export interface TenantSelectionBody {
@@ -88,6 +98,8 @@ export interface SessionView {
   readonly organizationLogoUrl: string | null;
   /** Fotografia da entrada do imóvel (`organizations.entrance_photo_url`); `null` sem imagem. */
   readonly organizationEntrancePhotoUrl: string | null;
+  /** Nome do imóvel da sessão (aditivo; ausente em backends antigos). */
+  readonly organizationName?: string | null;
 }
 
 export interface PendingVisit {
@@ -194,6 +206,18 @@ export const SERVER_WAKING_AFTER_MS = 5_000;
 
 /** Timeout do login: cobre o acordar (~1 min) com margem. */
 export const LOGIN_TIMEOUT_MS = 90_000;
+
+/**
+ * Timeout dos carregamentos principais da tela inicial/sessão
+ * (`getSession`, visitas, módulos do portão, histórico e
+ * notificações). Sem ele, um servidor adormecido ou uma ligação
+ * morta deixava a tela em "Carregando…" sem fim nem saída; com ele,
+ * a falha aparece em 30 s e a tela oferece "Tentar novamente" (na
+ * segunda tentativa o servidor já acordou). Não passa do ciclo de
+ * 30 s do polling do cartão Portão, e a guarda de pedidos
+ * sobrepostos da tela impede acumulação.
+ */
+export const HOME_FETCH_TIMEOUT_MS = 30_000;
 
 /**
  * O servidor não respondeu dentro do timeout. É um erro de ligação,
@@ -394,16 +418,23 @@ export async function logoutFromServer(
   token: string,
   refreshToken?: string,
 ): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/auth/logout`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  // Timeout curto: o logout local (limpar a sessão guardada) espera
+  // por este pedido — sem limite, um servidor adormecido atrasava a
+  // limpeza da sessão no aparelho.
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/auth/logout`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(
+        refreshToken === undefined ? {} : { refreshToken },
+      ),
     },
-    body: JSON.stringify(
-      refreshToken === undefined ? {} : { refreshToken },
-    ),
-  });
+    10_000,
+  );
   const body = await readJsonSafe(res);
   if (!res.ok) {
     throw new ApiError(res.status, body, `Logout falhou (HTTP ${res.status}).`);
@@ -446,12 +477,41 @@ export async function login(
   return body as LoginSuccessBody;
 }
 
+/**
+ * POST /auth/forgot-password. Pede o link de redefinição de senha
+ * por email (o link abre a página web de redefinição, como hoje).
+ * O backend responde sempre de forma genérica (200 exista ou não o
+ * email, para não revelar cadastros); 429 quando há pedidos demais.
+ * Mesmo timeout do login: cobre o servidor a acordar.
+ */
+export async function forgotPassword(email: string): Promise<void> {
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/auth/forgot-password`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    },
+    LOGIN_TIMEOUT_MS,
+  );
+  const body = await readJsonSafe(res);
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      body,
+      `Pedido de redefinição de senha falhou (HTTP ${res.status}).`,
+    );
+  }
+}
+
 /** GET /auth/me. Devolve os dados da sessão validada no banco. */
 export async function getSession(token: string): Promise<SessionView> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/auth/me`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(res.status, body, `Sessão inválida (HTTP ${res.status}).`);
@@ -465,9 +525,11 @@ export async function listPendingVisits(
   token: string,
 ): Promise<readonly PendingVisit[]> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/guest/visits`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/guest/visits`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -490,9 +552,11 @@ export async function listCallHistory(
   token: string,
 ): Promise<readonly CallHistoryEntry[]> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/mobile/calls/history`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/calls/history`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -549,11 +613,10 @@ export async function listNotifications(
   limit = 50,
 ): Promise<NotificationsListResult> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${API_BASE_URL}/mobile/notifications?limit=${limit}`,
-      {
-        headers: { Authorization: `Bearer ${activeToken}` },
-      },
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
     );
     const body = await readJsonSafe(res);
     if (!res.ok) {
@@ -739,9 +802,11 @@ export async function listGateDevices(
   token: string,
 ): Promise<readonly GateDeviceView[]> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/gate/devices`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/gate/devices`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
     if (res.status === 404) {
       return [];
     }

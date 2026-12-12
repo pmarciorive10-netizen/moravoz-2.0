@@ -81,6 +81,14 @@ export interface LoginMembershipChoice {
   readonly tenantId: string;
   readonly role: MembershipRole;
   readonly unitId: string | null;
+  /**
+   * Nome do imóvel para a escolha no login (campos aditivos do
+   * backend). Opcionais: um backend antigo não os manda e a página
+   * mostra "Imóvel" — nunca o UUID do tenant/unidade.
+   */
+  readonly organizationName?: string | null;
+  readonly unitCode?: string | null;
+  readonly unitBlockLabel?: string | null;
 }
 
 export interface TenantSelectionBody {
@@ -122,6 +130,15 @@ export const SERVER_WAKING_AFTER_MS = 5_000;
 
 /** Timeout do login: cobre o acordar (~1 min) com margem. */
 export const LOGIN_TIMEOUT_MS = 90_000;
+
+/**
+ * Timeout das cargas principais dos painéis (sessão, listas do dono
+ * e da gestão): o mesmo cobre-acordar do login. Sem ele, um backend
+ * a dormir deixava o painel a "Carregando…" para sempre, sem erro
+ * nem forma de tentar de novo. Só leituras (GET) e o refresh da
+ * sessão levam timeout — mutações não são abortadas a meio.
+ */
+export const PANEL_TIMEOUT_MS = 90_000;
 
 /**
  * O servidor não respondeu dentro do timeout. É um erro de ligação,
@@ -225,11 +242,15 @@ export function onAccessTokenRefreshed(
 export async function refreshSession(
   refreshToken: string,
 ): Promise<RefreshSuccessBody> {
-  const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ refreshToken }),
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/auth/refresh`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    },
+    PANEL_TIMEOUT_MS,
+  );
   const body = await readJsonSafe(res);
   if (!res.ok) {
     throw new ApiError(res.status, body, `Renovação da sessão falhou (HTTP ${res.status}).`);
@@ -363,9 +384,11 @@ export async function login(
 /** GET /auth/me. Devolve os dados da sessão validada no banco. */
 export async function getSession(token: string): Promise<SessionView> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/auth/me`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      PANEL_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(res.status, body, `Sessão inválida (HTTP ${res.status}).`);
@@ -433,9 +456,11 @@ export async function listPendingVisits(
   token: string,
 ): Promise<readonly PendingVisit[]> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/guest/visits`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/guest/visits`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      PANEL_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -743,14 +768,20 @@ async function adminRequest<T>(
   body?: unknown,
 ): Promise<T> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}${path}`, {
+    const init: RequestInit = {
       method,
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         Authorization: `Bearer ${activeToken}`,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    };
+    // Leituras com timeout (backend a dormir não trava a lista para
+    // sempre); mutações sem abort a meio.
+    const res =
+      method === 'GET'
+        ? await fetchWithTimeout(`${API_BASE_URL}${path}`, init, PANEL_TIMEOUT_MS)
+        : await fetch(`${API_BASE_URL}${path}`, init);
     const responseBody = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -1356,14 +1387,20 @@ async function tenantRequest<T>(
   body?: unknown,
 ): Promise<T> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}${path}`, {
+    const init: RequestInit = {
       method,
       headers: {
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         Authorization: `Bearer ${activeToken}`,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    };
+    // Leituras com timeout (backend a dormir não trava a gestão para
+    // sempre); mutações sem abort a meio.
+    const res =
+      method === 'GET'
+        ? await fetchWithTimeout(`${API_BASE_URL}${path}`, init, PANEL_TIMEOUT_MS)
+        : await fetch(`${API_BASE_URL}${path}`, init);
     const responseBody = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -1848,16 +1885,30 @@ export async function acceptInvite(
 }
 
 /**
- * POST /auth/forgot-password. O backend responde sempre 200 genérico
- * (exista o email ou não); qualquer resposta HTTP conta como
- * "pedido registado" e só uma falha de rede é erro.
+ * POST /auth/forgot-password. Em sucesso o backend responde 200
+ * genérico (exista o email ou não — anti-enumeração). Mas um erro
+ * HTTP (429 de tentativas a mais, 5xx) NÃO é sucesso: lança
+ * `ApiError` como as funções irmãs, para a página não dizer "vais
+ * receber as instruções" quando nenhum email saiu.
  */
 export async function forgotPassword(email: string): Promise<void> {
-  await fetch(`${API_BASE_URL}/auth/forgot-password`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email }),
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/auth/forgot-password`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    },
+    LOGIN_TIMEOUT_MS,
+  );
+  if (!res.ok) {
+    const body = await readJsonSafe(res);
+    throw new ApiError(
+      res.status,
+      body,
+      `Pedido de recuperação falhou (HTTP ${res.status}).`,
+    );
+  }
 }
 
 /** POST /auth/reset-password. O erro é sempre genérico. */

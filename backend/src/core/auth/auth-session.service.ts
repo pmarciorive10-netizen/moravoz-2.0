@@ -47,31 +47,37 @@ export class AuthSessionService {
         toAuthSessionView(
           session,
           await this.loadFullName(executor, session.userId),
-          await this.loadOrganizationImages(executor, session.tenantId),
+          await this.loadOrganizationPresentation(executor, session.tenantId),
         ),
     );
   }
 
   /**
-   * Imagens do imóvel do tenant (`organizations.logo_url` /
-   * `entrance_photo_url`) para `GET /auth/me` — o app móvel lê-as da
-   * sessão para o futuro redesenho do visual. Só apresentação: uma
-   * linha em falta ou valores vazios dão `null` e nunca invalidam a
-   * sessão. O proprietário não tem tenant: `null` nos dois campos.
+   * Nome e imagens do imóvel do tenant (`organizations.name` /
+   * `logo_url` / `entrance_photo_url`) para `GET /auth/me` — os
+   * clientes mostram o nome do imóvel a partir da sessão e o app
+   * móvel lê as imagens para o visual. Só apresentação: uma linha em
+   * falta ou valores vazios dão `null` e nunca invalidam a sessão. O
+   * proprietário não tem tenant: `null` nos três campos.
    */
-  private async loadOrganizationImages(
+  private async loadOrganizationPresentation(
     executor: QueryExecutor,
     tenantId: string | null,
-  ): Promise<{ logoUrl: string | null; entrancePhotoUrl: string | null }> {
-    const empty = { logoUrl: null, entrancePhotoUrl: null };
+  ): Promise<{
+    name: string | null;
+    logoUrl: string | null;
+    entrancePhotoUrl: string | null;
+  }> {
+    const empty = { name: null, logoUrl: null, entrancePhotoUrl: null };
     if (tenantId === null) {
       return empty;
     }
     const result = await executor.query<{
+      name?: unknown;
       logo_url?: unknown;
       entrance_photo_url?: unknown;
     }>(
-      `SELECT logo_url, entrance_photo_url
+      `SELECT name, logo_url, entrance_photo_url
          FROM moravoz_core.organizations
         WHERE id = $1`,
       [tenantId],
@@ -81,6 +87,10 @@ export class AuthSessionService {
       return empty;
     }
     return {
+      name:
+        typeof row.name === 'string' && row.name.trim().length > 0
+          ? row.name
+          : null,
       logoUrl:
         typeof row.logo_url === 'string' && row.logo_url.trim().length > 0
           ? row.logo_url
@@ -182,7 +192,7 @@ export class AuthSessionService {
         toAuthSessionView(
           tenantSession,
           await this.loadFullName(executor, tenantSession.userId),
-          await this.loadOrganizationImages(executor, tenantSession.tenantId),
+          await this.loadOrganizationPresentation(executor, tenantSession.tenantId),
         ),
     );
   }

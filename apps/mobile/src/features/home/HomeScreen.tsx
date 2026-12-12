@@ -26,6 +26,7 @@ import {
   AppState,
   Image,
   ImageBackground,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -35,6 +36,8 @@ import {
 } from 'react-native';
 import {
   ApiError,
+  ApiTimeoutError,
+  SERVER_WAKING_AFTER_MS,
   getSession,
   listCallHistory,
   listGateDevices,
@@ -55,6 +58,11 @@ import {
   isFullScreenIntentAllowed,
   openFullScreenIntentSettings,
 } from '../../services/full-screen-intent';
+import {
+  isNotificationPermissionGranted,
+  registerCurrentPushToken,
+  requestPushPermission,
+} from '../../services/push-notifications';
 import { styles } from '../../app/styles';
 import { theme } from '../../app/theme';
 import { GradientButton } from '../../app/GradientButton';
@@ -482,12 +490,62 @@ export function HomeScreen({
   // contraída, sem os botões Atender/Recusar visíveis.
   const [fullScreenIntentBlocked, setFullScreenIntentBlocked] =
     useState(false);
+  // Permissão de notificações negada: sem ela a chamada não toca
+  // nem aparece com o app fechado. Começa `true` para o aviso não
+  // piscar antes da primeira verificação; o "Agora não" esconde o
+  // aviso só nesta sessão do app (não é guardado — volta no próximo
+  // arranque enquanto a permissão continuar negada).
+  const [notificationPermissionGranted, setNotificationPermissionGranted] =
+    useState(true);
+  const notificationPermissionGrantedRef = useRef(true);
+  const [notificationWarningDismissed, setNotificationWarningDismissed] =
+    useState(false);
+  // Recarregamento manual da sessão ("Tentar novamente") e aviso de
+  // servidor a acordar durante uma espera longa da sessão.
+  const [sessionReloadKey, setSessionReloadKey] = useState(0);
+  const [sessionWaking, setSessionWaking] = useState(false);
   // A foto de destaque falhou a carregar (URL inválida ou sem rede):
   // mostra-se o painel padrão em vez de um espaço vazio.
   const [heroImageFailed, setHeroImageFailed] = useState(false);
 
+  /**
+   * Verifica a permissão de notificações (sem pedir). Quando ela
+   * passa de negada a concedida — pelo botão do aviso ou nas
+   * configurações do aparelho — regista o token push: no arranque
+   * sem permissão o registo foi saltado, e sem token no backend a
+   * chamada continuaria sem chegar com o app fechado até ao
+   * próximo arranque.
+   */
+  const checkNotificationPermission = useCallback(async () => {
+    const granted = await isNotificationPermissionGranted();
+    const wasGranted = notificationPermissionGrantedRef.current;
+    notificationPermissionGrantedRef.current = granted;
+    setNotificationPermissionGranted(granted);
+    if (granted) {
+      setNotificationWarningDismissed(false);
+      if (!wasGranted) {
+        void registerCurrentPushToken(tokenRef.current);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkNotificationPermission();
+  }, [checkNotificationPermission]);
+
+  /** Botão "Permitir notificações" do aviso: pede e reverifica. */
+  async function requestNotificationPermissionFromWarning() {
+    await requestPushPermission();
+    await checkNotificationPermission();
+  }
+
   useEffect(() => {
     let cancelled = false;
+    const wakingTimer = setTimeout(() => {
+      if (!cancelled) {
+        setSessionWaking(true);
+      }
+    }, SERVER_WAKING_AFTER_MS);
     // Verificado a cada carregamento da sessão (login e renovação do
     // token): se o morador ativar a permissão nas Definições e voltar,
     // o aviso desaparece sem reiniciar o app.
@@ -593,18 +651,33 @@ export function HomeScreen({
           return;
         }
         if (!cancelled) {
-          setError('Não foi possível carregar os dados da sessão.');
+          setError(
+            err instanceof ApiTimeoutError
+              ? 'O servidor demorou demais para responder. Verifique a ligação e tente de novo.'
+              : 'Não foi possível carregar os dados da sessão.',
+          );
         }
       })
       .finally(() => {
+        clearTimeout(wakingTimer);
         if (!cancelled) {
+          setSessionWaking(false);
           setLoading(false);
         }
       });
     return () => {
       cancelled = true;
+      clearTimeout(wakingTimer);
     };
-  }, [token, onLogout]);
+  }, [token, onLogout, sessionReloadKey]);
+
+  /** "Tentar novamente" depois de a sessão falhar a carregar. */
+  function retrySessionLoad() {
+    setError(null);
+    setLoading(true);
+    setSessionWaking(false);
+    setSessionReloadKey((current) => current + 1);
+  }
 
   /**
    * Recarrega só os módulos do portão (selo Online/Offline/Sem
@@ -685,12 +758,22 @@ export function HomeScreen({
     const subscription = AppState.addEventListener('change', (state) => {
       const foreground = state === 'active';
       setAppForeground(foreground);
-      if (foreground && activeTab === 'inicio' && !guestLinksOpen) {
-        void refreshGateDevices();
+      if (foreground) {
+        // Voltou das configurações do aparelho: o aviso de
+        // notificações limpa sozinho se a permissão foi concedida.
+        void checkNotificationPermission();
+        if (activeTab === 'inicio' && !guestLinksOpen) {
+          void refreshGateDevices();
+        }
       }
     });
     return () => subscription.remove();
-  }, [activeTab, guestLinksOpen, refreshGateDevices]);
+  }, [
+    activeTab,
+    guestLinksOpen,
+    refreshGateDevices,
+    checkNotificationPermission,
+  ]);
 
   async function openGateNow(device?: GateDeviceView) {
     setGateError(null);
@@ -874,7 +957,11 @@ export function HomeScreen({
       <Text style={styles.heroGreeting}>
         {firstName ? `Olá, ${firstName}!` : 'Olá!'}
       </Text>
-      <Text style={styles.heroSubtitle}>Tudo certo por aqui</Text>
+      <Text style={styles.heroSubtitle}>
+        {session?.organizationName?.trim()
+          ? session.organizationName.trim()
+          : 'Tudo certo por aqui'}
+      </Text>
       <View style={styles.heroStatusPill}>
         <View
           style={
@@ -962,11 +1049,68 @@ export function HomeScreen({
                 </Pressable>
               </View>
             ) : null}
-            {loading ? <Text style={styles.bodyText}>Carregando dados da sessão…</Text> : null}
-            {error ? (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorText}>{error}</Text>
+            {!notificationPermissionGranted &&
+            !notificationWarningDismissed ? (
+              <View style={styles.warningBox}>
+                <Text style={styles.warningText}>
+                  As notificações estão desativadas. Sem essa permissão,
+                  as chamadas do portão não vão tocar nem aparecer com o
+                  aplicativo fechado. Ative as notificações para não
+                  perder chamadas.
+                </Text>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={() =>
+                    void requestNotificationPermissionFromWarning()
+                  }
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Permitir notificações
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={() => {
+                    void Linking.openSettings().catch(() => undefined);
+                  }}
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Abrir configurações
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={styles.warningDismiss}
+                  onPress={() => setNotificationWarningDismissed(true)}
+                  accessibilityLabel="Agora não"
+                >
+                  <Text style={styles.warningDismissText}>Agora não</Text>
+                </Pressable>
               </View>
+            ) : null}
+            {loading ? <Text style={styles.bodyText}>Carregando dados da sessão…</Text> : null}
+            {loading && sessionWaking ? (
+              <View style={styles.infoBox}>
+                <Text style={styles.infoText}>
+                  O servidor está acordando… Isso pode levar até um
+                  minuto. Não feche o aplicativo.
+                </Text>
+              </View>
+            ) : null}
+            {error ? (
+              <>
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={retrySessionLoad}
+                  disabled={loading}
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Tentar novamente
+                  </Text>
+                </Pressable>
+              </>
             ) : null}
             {session ? (
               <>
@@ -1131,6 +1275,21 @@ export function HomeScreen({
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{callsError}</Text>
               </View>
+            ) : calls === null && error ? (
+              <>
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={retrySessionLoad}
+                  disabled={loading}
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Tentar novamente
+                  </Text>
+                </Pressable>
+              </>
             ) : calls === null ? (
               <Text style={styles.bodyText}>
                 Carregando o histórico de chamadas…
@@ -1151,7 +1310,7 @@ export function HomeScreen({
               </View>
             )}
             <Text style={styles.homeSectionTitle}>Pedidos de visita</Text>
-            {visitsError ? (
+            {error && !session ? null : visitsError ? (
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{visitsError}</Text>
               </View>
@@ -1191,6 +1350,21 @@ export function HomeScreen({
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>{notificationsError}</Text>
               </View>
+            ) : notifications === null && error ? (
+              <>
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={retrySessionLoad}
+                  disabled={loading}
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Tentar novamente
+                  </Text>
+                </Pressable>
+              </>
             ) : notifications === null ? (
               <Text style={styles.bodyText}>
                 Carregando as notificações…
@@ -1230,9 +1404,11 @@ export function HomeScreen({
                     <Text style={styles.homeProfileDetail}>
                       {ROLE_LABELS[session.role] ?? session.role}
                     </Text>
-                    <Text style={styles.homeProfileDetail}>
-                      Unidade: {session.unitId ?? '—'}
-                    </Text>
+                    {session.organizationName?.trim() ? (
+                      <Text style={styles.homeProfileDetail}>
+                        {session.organizationName.trim()}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
                 {fullScreenIntentBlocked ? (
@@ -1245,20 +1421,35 @@ export function HomeScreen({
                     </Text>
                   </Pressable>
                 ) : null}
-                <Pressable
-                  style={styles.buttonDanger}
-                  onPress={() => void logout()}
-                >
-                  <Text style={styles.buttonDangerText}>Sair</Text>
-                </Pressable>
               </View>
             ) : loading ? (
               <Text style={styles.bodyText}>Carregando dados da sessão…</Text>
             ) : (
-              <Text style={styles.bodyText}>
-                Não foi possível carregar os dados da sessão.
-              </Text>
+              <>
+                <View style={styles.errorBox}>
+                  <Text style={styles.errorText}>
+                    {error ??
+                      'Não foi possível carregar os dados da sessão.'}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.buttonSecondary}
+                  onPress={retrySessionLoad}
+                >
+                  <Text style={styles.buttonSecondaryText}>
+                    Tentar novamente
+                  </Text>
+                </Pressable>
+              </>
             )}
+            {/* Sair sempre visível, mesmo sem sessão carregada: uma
+                falha de rede nunca pode prender o morador na conta. */}
+            <Pressable
+              style={styles.buttonDanger}
+              onPress={() => void logout()}
+            >
+              <Text style={styles.buttonDangerText}>Sair</Text>
+            </Pressable>
           </>
         ) : null}
           </>
@@ -1279,6 +1470,7 @@ export function HomeScreen({
                 }
                 if (tab.id === 'inicio') {
                   void refreshGateDevices();
+                  void checkNotificationPermission();
                 }
                 setActiveTab(tab.id);
               }}

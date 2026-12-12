@@ -116,6 +116,11 @@ export interface AuthSessionView {
   /** Nome completo (`moravoz_core.users.full_name`); `null` sem nome. */
   readonly fullName: string | null;
   /**
+   * Nome do imóvel do tenant (`organizations.name`); `null` sem
+   * tenant (proprietário) ou sem nome registado.
+   */
+  readonly organizationName: string | null;
+  /**
    * Logótipo do imóvel do tenant (`organizations.logo_url`); `null`
    * sem imagem ou sem tenant (proprietário). O app móvel lê-o da
    * sessão para o futuro redesenho do visual — uma data URL
@@ -130,8 +135,9 @@ export interface AuthSessionView {
   readonly organizationEntrancePhotoUrl: string | null;
 }
 
-/** Imagens do imóvel do tenant, para a visão da sessão. */
-export interface OrganizationImages {
+/** Nome e imagens do imóvel do tenant, para a visão da sessão. */
+export interface OrganizationPresentation {
+  readonly name: string | null;
   readonly logoUrl: string | null;
   readonly entrancePhotoUrl: string | null;
 }
@@ -139,7 +145,7 @@ export interface OrganizationImages {
 export function toAuthSessionView(
   session: AnyVerifiedAuthSession,
   fullName: string | null,
-  organizationImages: OrganizationImages | null = null,
+  organizationPresentation: OrganizationPresentation | null = null,
 ): AuthSessionView {
   return {
     userId: session.userId,
@@ -147,8 +153,10 @@ export function toAuthSessionView(
     role: session.role,
     unitId: session.unitId,
     fullName,
-    organizationLogoUrl: organizationImages?.logoUrl ?? null,
-    organizationEntrancePhotoUrl: organizationImages?.entrancePhotoUrl ?? null,
+    organizationName: organizationPresentation?.name ?? null,
+    organizationLogoUrl: organizationPresentation?.logoUrl ?? null,
+    organizationEntrancePhotoUrl:
+      organizationPresentation?.entrancePhotoUrl ?? null,
   };
 }
 

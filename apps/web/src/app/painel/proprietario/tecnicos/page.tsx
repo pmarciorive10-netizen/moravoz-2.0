@@ -14,6 +14,10 @@ import {
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { apiErrorMessage, initials } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Técnicos (passo 4): só o proprietário regista técnicos e lhes
@@ -85,6 +89,8 @@ export default function TecnicosPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const waking = useServerWaking(loading);
 
   function toggle(setter: typeof setSelected, id: string) {
     setter((current) => {
@@ -248,9 +254,22 @@ export default function TecnicosPage() {
       </div>
 
       {error ? (
-        <div className="owner-alert owner-alert-error" role="alert">
-          {error}
-        </div>
+        <>
+          <div className="owner-alert owner-alert-error" role="alert">
+            {error}
+          </div>
+          {!loading && technicians.length === 0 ? (
+            <div style={{ marginTop: 12, marginBottom: 12 }}>
+              <button
+                type="button"
+                className="owner-btn owner-btn-primary"
+                onClick={() => void loadAll()}
+              >
+                Tentar novamente
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : null}
       {notice ? (
         <div className="owner-alert owner-alert-info" role="status">
@@ -351,6 +370,7 @@ export default function TecnicosPage() {
       </div>
 
       {loading ? <p>Carregando técnicos…</p> : null}
+      {loading && waking ? <ServerWakingNotice variant="owner" /> : null}
 
       {!loading && technicians.length === 0 ? (
         <p className="owner-empty">

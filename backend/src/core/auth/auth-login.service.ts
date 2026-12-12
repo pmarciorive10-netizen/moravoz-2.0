@@ -39,6 +39,15 @@ export interface LoginMembershipChoice {
   readonly tenantId: TenantId;
   readonly role: MembershipRole;
   readonly unitId: string | null;
+  /**
+   * Nome do imóvel (`organizations.name`) para o cliente mostrar na
+   * escolha de tenant em vez do UUID; `null` se ausente/não-texto.
+   */
+  readonly organizationName: string | null;
+  /** Código da unidade (`units.code`); `null` sem unidade. */
+  readonly unitCode: string | null;
+  /** Bloco da unidade (`units.block_label`); `null` sem bloco/unidade. */
+  readonly unitBlockLabel: string | null;
 }
 
 export interface LoginSuccess {
@@ -135,6 +144,9 @@ interface MembershipRow {
   readonly tenant_id: unknown;
   readonly role: unknown;
   readonly unit_id: unknown;
+  readonly organization_name: unknown;
+  readonly unit_code: unknown;
+  readonly unit_block_label: unknown;
 }
 
 /**
@@ -166,9 +178,11 @@ interface MembershipRow {
  *    pode ser morador no app e administrador na página: o app pede
  *    `resident`, a página pede `org_admin`/`syndic`). Sem `tenantId`,
  *    1 vínculo (após o filtro de papel, se houver) -> usado; vários
- *    vínculos -> 409 com a lista de `{tenantId, role, unitId}` (sem
- *    token) para o cliente escolher; 0 vínculos -> 401 genérico. Sem
- *    `role` pedido, vale a regra antiga: o vínculo mais antigo do
+ *    vínculos -> 409 com a lista de vínculos (`{tenantId, role,
+ *    unitId, organizationName, unitCode, unitBlockLabel}`, sem token)
+ *    para o cliente escolher pelo nome do imóvel/unidade; 0 vínculos
+ *    -> 401 genérico. Sem `role` pedido, vale a regra antiga: o
+ *    vínculo mais antigo do
  *    tenant (a consulta ordena por `created_at`).
  * 5. Só depois da verificação, o token é assinado (`AuthTokenService`,
  *    TTL 900 s), emite-se um refresh token opaco (`RefreshTokenService`,
@@ -401,10 +415,19 @@ export class AuthLoginService {
         return { userId: userRow.id, isGlobalAdmin: true, memberships: [] };
       }
 
+      // Nome do imóvel e código/bloco da unidade acompanham cada
+      // vínculo para a escolha de tenant (409) mostrar nomes em vez de
+      // UUIDs. LEFT JOIN: vínculo sem unidade (síndico, admin) continua
+      // na lista, com unit_code/unit_block_label NULL. A unidade é
+      // casada também pelo tenant — nunca a unidade de outro imóvel.
       const membershipResult = await executor.query<MembershipRow>(
-        `SELECT m.tenant_id AS tenant_id, m.role AS role, m.unit_id AS unit_id
+        `SELECT m.tenant_id AS tenant_id, m.role AS role, m.unit_id AS unit_id,
+                o.name AS organization_name,
+                u.code AS unit_code, u.block_label AS unit_block_label
            FROM moravoz_core.organization_memberships m
            JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+           LEFT JOIN moravoz_core.units u
+             ON u.tenant_id = m.tenant_id AND u.id = m.unit_id
           WHERE m.user_id = $1
             AND m.status = 'active'
             AND o.status = 'active'
@@ -425,6 +448,11 @@ export class AuthLoginService {
             tenantId: row.tenant_id.toLowerCase(),
             role: row.role,
             unitId: typeof row.unit_id === 'string' ? row.unit_id.toLowerCase() : null,
+            organizationName:
+              typeof row.organization_name === 'string' ? row.organization_name : null,
+            unitCode: typeof row.unit_code === 'string' ? row.unit_code : null,
+            unitBlockLabel:
+              typeof row.unit_block_label === 'string' ? row.unit_block_label : null,
           });
         }
       }

@@ -67,6 +67,10 @@ import {
   formatDateTime,
   initials,
 } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 /**
  * Gestão do imóvel (passo 3; passo 4: o técnico atribuído pelo dono
@@ -479,6 +483,14 @@ export default function TenantPanelPage() {
     }
     setLoading(true);
     setError(null);
+    setMembersError(null);
+    setUnitsError(null);
+    setDevicesError(null);
+    setQrPointsError(null);
+    setInvitationsError(null);
+    setAuditError(null);
+    setRecentCallsError(null);
+    setCodesError(null);
     try {
       const sessionData = await getSession(token);
       setSession(sessionData);
@@ -555,6 +567,20 @@ export default function TenantPanelPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const waking = useServerWaking(loading);
+  // Alguma carga (principal ou de secção) falhou: oferece repetir
+  // tudo sem recarregar a página. O Sair fica sempre no topo.
+  const hasLoadError =
+    error !== null ||
+    membersError !== null ||
+    unitsError !== null ||
+    devicesError !== null ||
+    qrPointsError !== null ||
+    invitationsError !== null ||
+    auditError !== null ||
+    recentCallsError !== null ||
+    codesError !== null;
 
   // Preenche o formulário de edição uma vez por imóvel, a partir do
   // resumo carregado. O endereço guardado é uma string composta —
@@ -969,10 +995,22 @@ export default function TenantPanelPage() {
         </p>
 
         {loading ? <p>Carregando dados do imóvel…</p> : null}
+        {loading && waking ? <ServerWakingNotice /> : null}
 
         {error ? (
           <div className="alert alert-error" role="alert">
             {error}
+          </div>
+        ) : null}
+        {!loading && hasLoadError ? (
+          <div className="actions-row">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void loadAll()}
+            >
+              Tentar novamente
+            </button>
           </div>
         ) : null}
         {notice ? (

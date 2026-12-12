@@ -137,6 +137,15 @@ export const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: 8,
   },
+  warningDismiss: {
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  warningDismissText: {
+    color: theme.warningText,
+    fontSize: 14,
+    fontWeight: '700',
+  },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -878,6 +887,30 @@ export const styles = StyleSheet.create({
     color: '#FFFFFF',
     marginTop: 24,
     marginBottom: 8,
+  },
+  // "Esqueci minha senha" por baixo do botão Entrar.
+  loginForgotLink: {
+    alignItems: 'center',
+    paddingVertical: 10,
+  },
+  loginForgotLinkText: {
+    color: theme.secondary,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  // Escolha do imóvel (vários vínculos): nome em destaque e, por
+  // baixo, unidade e papel — nunca UUIDs.
+  loginChoiceTitle: {
+    color: theme.text,
+    fontSize: 16,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  loginChoiceDetail: {
+    color: theme.secondaryText,
+    fontSize: 14,
+    marginTop: 2,
+    textAlign: 'center',
   },
   // Seletor multi-portão (imóvel com 2+ módulos ativos): folha
   // inferior sobre a tela atual, sem sair da chamada. Cancelar volta

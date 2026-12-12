@@ -524,6 +524,75 @@ function GuestPageInner() {
   }
 
   /**
+   * "Tentar novamente" nos becos sem saída (condomínio sem unidades,
+   * unidade sem moradores disponíveis): repete só a verificação,
+   * com o mesmo convite e sem recarregar a página — como o "Ligar
+   * de novo" repete a chamada. Se continuar indisponível, volta ao
+   * mesmo aviso, com o botão outra vez disponível; nunca repete
+   * sozinho.
+   */
+  async function recheckAvailability(recheck: () => Promise<void>) {
+    if (loading) {
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    setWaking(false);
+    const wakingTimer = window.setTimeout(
+      () => setWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
+    try {
+      await recheck();
+    } catch (err) {
+      if (err instanceof ApiTimeoutError) {
+        setError(
+          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+        );
+      } else if (err instanceof ApiError && err.status === 404) {
+        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setStage('code');
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+      } else {
+        setError('Não foi possível verificar de novo. Verifique a ligação e tente novamente.');
+      }
+    } finally {
+      window.clearTimeout(wakingTimer);
+      setWaking(false);
+      setLoading(false);
+    }
+  }
+
+  /** Condomínio sem unidades: podem ter sido registadas entretanto. */
+  function retryUnits() {
+    const currentToken = token;
+    if (!currentToken) {
+      return;
+    }
+    void recheckAvailability(async () => {
+      setUnits(await getInvitationUnits(currentToken));
+    });
+  }
+
+  /** Unidade sem moradores disponíveis: podem ter ficado online. */
+  function retryUnitAvailability() {
+    const currentToken = token;
+    if (!currentToken) {
+      return;
+    }
+    void recheckAvailability(async () => {
+      // A mesma verificação da primeira vez: com a unidade escolhida
+      // no QR do condomínio, sem unidade no QR da própria unidade.
+      const availability = await getUnitAvailability(
+        currentToken,
+        invitation?.requiresUnitChoice ? selectedUnit?.id : undefined,
+      );
+      setUnitAvailable(availability.available);
+    });
+  }
+
+  /**
    * Casa de temporada: abre a porta com a senha da estadia. A senha
    * vive só no estado do formulário e é limpa logo após a submissão.
    */
@@ -763,10 +832,22 @@ function GuestPageInner() {
               </li>
             </ul>
             {units.length === 0 ? (
-              <div className="alert alert-error" role="alert">
-                Não há unidades disponíveis neste condomínio. Fale com o
-                síndico.
-              </div>
+              <>
+                <div className="alert alert-error" role="alert">
+                  Não há unidades disponíveis neste condomínio. Fale com o
+                  síndico.
+                </div>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={retryUnits}
+                    disabled={loading}
+                  >
+                    {loading ? 'Verificando…' : 'Tentar novamente'}
+                  </button>
+                </div>
+              </>
             ) : (
               <>
                 <p>Para qual unidade você vai?</p>
@@ -838,15 +919,28 @@ function GuestPageInner() {
                 </button>
               </form>
             )}
-            {invitation.requiresUnitChoice ? (
+            {invitation.requiresUnitChoice || unitAvailable === false ? (
               <div className="actions-row">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={backToUnits}
-                >
-                  Escolher outra unidade
-                </button>
+                {unitAvailable === false ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={retryUnitAvailability}
+                    disabled={loading}
+                  >
+                    {loading ? 'Verificando…' : 'Tentar novamente'}
+                  </button>
+                ) : null}
+                {invitation.requiresUnitChoice ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={backToUnits}
+                    disabled={loading}
+                  >
+                    Escolher outra unidade
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </>

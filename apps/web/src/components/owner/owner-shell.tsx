@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   ApiError,
   getAdminSummary,
@@ -12,6 +12,10 @@ import {
   type SessionView,
 } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken } from '@/lib/auth';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 
 const NAV_ITEMS = [
   { href: '/painel/proprietario', label: 'Painel', exact: true },
@@ -44,13 +48,16 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<SessionView | null>(null);
   const [summary, setSummary] = useState<AdminSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadSession = useCallback(() => {
     const token = readToken();
     if (!token) {
       router.replace('/login');
       return;
     }
+    setLoading(true);
+    setLoadError(null);
     getSession(token)
       .then(async (view) => {
         if (view.role !== 'global_admin') {
@@ -70,11 +77,23 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
           router.replace('/login');
           return;
         }
-        // Sem sessão validada não se mostra o painel do dono.
-        router.replace('/login');
+        // Servidor a dormir/em baixo NÃO é sessão inválida: sem
+        // sessão validada não se mostra o painel do dono, mas a
+        // concha (com Sair no topo) fica e oferece tentar de novo —
+        // antes isto voltava ao login, que com token guardado
+        // devolvia para aqui em ciclo.
+        setLoadError(
+          'Não foi possível carregar o painel. O servidor pode estar acordando ou indisponível.',
+        );
       })
       .finally(() => setLoading(false));
   }, [router]);
+
+  useEffect(() => {
+    void loadSession();
+  }, [loadSession]);
+
+  const waking = useServerWaking(loading && !session);
 
   async function onLogout() {
     const token = readToken();
@@ -187,7 +206,29 @@ export default function OwnerShell({ children }: { children: ReactNode }) {
             })}
           </nav>
           {loading || !session ? (
-            <p>Carregando painel do proprietário…</p>
+            <>
+              {loadError && !loading ? (
+                <>
+                  <div className="owner-alert owner-alert-error" role="alert">
+                    {loadError}
+                  </div>
+                  <div style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="owner-btn owner-btn-primary"
+                      onClick={() => void loadSession()}
+                    >
+                      Tentar novamente
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p>Carregando painel do proprietário…</p>
+                  {waking ? <ServerWakingNotice variant="owner" /> : null}
+                </>
+              )}
+            </>
           ) : (
             children
           )}

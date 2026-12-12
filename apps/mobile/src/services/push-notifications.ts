@@ -384,6 +384,29 @@ export async function requestPushPermission(): Promise<boolean> {
 }
 
 /**
+ * Verifica (sem pedir) se a permissão de notificações está
+ * concedida: `hasPermission` não mostra diálogo nenhum — no Android
+ * 13+ reflete o `POST_NOTIFICATIONS` e, nas versões anteriores, se
+ * as notificações do app estão ligadas nas definições. A tela
+ * inicial usa isto para avisar quando as chamadas não vão tocar
+ * com o app fechado. Nunca lança: se a verificação falhar,
+ * devolve `true` para não incomodar o morador sem motivo (mesmo
+ * critério do aviso de ecrã inteiro).
+ */
+export async function isNotificationPermissionGranted(): Promise<boolean> {
+  try {
+    const status = await messaging().hasPermission();
+    return (
+      status === messaging.AuthorizationStatus.AUTHORIZED ||
+      status === messaging.AuthorizationStatus.PROVISIONAL ||
+      status === messaging.AuthorizationStatus.EPHEMERAL
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Regista o token FCM do aparelho no backend (autenticado) e arma a
  * renovação automática: quando o Firebase trocar o token,
  * `onTokenRefresh` volta a registá-lo com a sessão atual. Chamado

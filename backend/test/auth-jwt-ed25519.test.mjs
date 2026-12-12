@@ -256,8 +256,8 @@ function createFakeJwtPool(keyPair, options = {}) {
           };
         }
 
-        // Imagens do imóvel do tenant (GET /auth/me): o RLS deixa ver
-        // o próprio imóvel com vínculo ativo.
+        // Nome e imagens do imóvel do tenant (GET /auth/me): o RLS
+        // deixa ver o próprio imóvel com vínculo ativo.
         if (text.includes('FROM moravoz_core.organizations')) {
           const [tenantId] = params;
           const org = organizations.find((o) => o.id === tenantId);
@@ -265,6 +265,7 @@ function createFakeJwtPool(keyPair, options = {}) {
             rows: org
               ? [
                   {
+                    name: org.name ?? null,
                     logo_url: org.logo_url ?? null,
                     entrance_photo_url: org.entrance_photo_url ?? null,
                   },
@@ -517,6 +518,7 @@ test('5. Transação autenticada: caminho feliz valida no banco e isola o tenant
     role: 'syndic',
     unitId: null,
     fullName: 'Ana Síndica',
+    organizationName: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });
@@ -826,18 +828,20 @@ test('12. Caminho compatível com Neon: valida sessão sem pg_session_jwt', asyn
     role: 'syndic',
     unitId: null,
     fullName: 'Ana Síndica',
+    organizationName: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });
 });
 
-test('12b. GET /auth/me devolve as imagens do imóvel do tenant (data URL incluída)', async () => {
+test('12b. GET /auth/me devolve o nome e as imagens do imóvel do tenant (data URL incluída)', async () => {
   const keyPair = makeTestKeyPair();
   const logoDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
   const pool = createFakeJwtPool(keyPair, {
     organizations: [
       {
         id: TENANT_A,
+        name: 'Condomínio A',
         logo_url: logoDataUrl,
         entrance_photo_url: 'https://exemplo.local/entrada.jpg',
       },
@@ -852,12 +856,14 @@ test('12b. GET /auth/me devolve as imagens do imóvel do tenant (data URL inclu�
   });
 
   // Caminho Neon (o que corre em produção) e caminho com pg_session_jwt
-  // devolvem as mesmas imagens — o app móvel lê-as da sessão.
+  // devolvem o mesmo nome e as mesmas imagens — os clientes lêem-nos
+  // da sessão.
   for (const validate of [
     () => authSession.validateSessionInDbNeon(token),
     () => authSession.validateSessionInDb(token),
   ]) {
     const view = await validate();
+    assert.equal(view.organizationName, 'Condomínio A');
     assert.equal(view.organizationLogoUrl, logoDataUrl);
     assert.equal(
       view.organizationEntrancePhotoUrl,

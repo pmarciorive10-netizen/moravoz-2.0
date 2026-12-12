@@ -89,6 +89,9 @@ async function makeUsers() {
           tenant_id: TENANT_A,
           role: 'syndic',
           unit_id: null,
+          organization_name: 'Condomínio A',
+          unit_code: null,
+          unit_block_label: null,
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -105,6 +108,9 @@ async function makeUsers() {
           tenant_id: TENANT_A,
           role: 'resident',
           unit_id: UNIT_A,
+          organization_name: 'Condomínio A',
+          unit_code: '101',
+          unit_block_label: 'A',
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -112,6 +118,9 @@ async function makeUsers() {
           tenant_id: TENANT_B,
           role: 'syndic',
           unit_id: null,
+          organization_name: 'Condomínio B',
+          unit_code: null,
+          unit_block_label: null,
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -132,6 +141,9 @@ async function makeUsers() {
           tenant_id: TENANT_A,
           role: 'org_admin',
           unit_id: null,
+          organization_name: 'Condomínio A',
+          unit_code: null,
+          unit_block_label: null,
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -139,6 +151,9 @@ async function makeUsers() {
           tenant_id: TENANT_A,
           role: 'resident',
           unit_id: UNIT_A,
+          organization_name: 'Condomínio A',
+          unit_code: '101',
+          unit_block_label: 'A',
           membership_status: 'active',
           organization_status: 'active',
         },
@@ -158,6 +173,7 @@ async function makeUsers() {
 function createFakeGlobalAdminPool(users) {
   let connectCount = 0;
   let releaseCount = 0;
+  const executedQueries = [];
 
   function makeClient() {
     const state = { scope: '' };
@@ -166,6 +182,7 @@ function createFakeGlobalAdminPool(users) {
     return {
       isBroken: () => false,
       async query(text, params = []) {
+        executedQueries.push(text);
         if (text === 'BEGIN') {
           txSnapshot = { scope: state.scope };
           return { rows: [], rowCount: 0 };
@@ -224,6 +241,9 @@ function createFakeGlobalAdminPool(users) {
               tenant_id: m.tenant_id,
               role: m.role,
               unit_id: m.unit_id,
+              organization_name: m.organization_name ?? null,
+              unit_code: m.unit_code ?? null,
+              unit_block_label: m.unit_block_label ?? null,
             }));
           return { rows, rowCount: rows.length };
         }
@@ -245,6 +265,7 @@ function createFakeGlobalAdminPool(users) {
   }
 
   return {
+    executedQueries,
     getStats: () => ({ connectCount, releaseCount }),
     isConfigured: () => true,
     async checkHealth() {
@@ -454,9 +475,9 @@ test('4. Login: senha errada, e-mail inexistente, conta suspensa e sem vínculo 
   assert.equal(users[0].last_login_at, null);
 });
 
-test('5. Login: vários vínculos sem tenantId devolvem 409 (lista, sem token)', async () => {
+test('5. Login: vários vínculos sem tenantId devolvem 409 (lista com nomes, sem token)', async () => {
   const users = await makeUsers();
-  const { loginService } = await makeLoginStack(users);
+  const { loginService, globalAdminPool } = await makeLoginStack(users);
 
   const result = await loginService.login(
     { email: EMAIL_B, password: PASSWORD, tenantId: null },
@@ -464,11 +485,38 @@ test('5. Login: vários vínculos sem tenantId devolvem 409 (lista, sem token)',
   );
   assert.ok('requiresTenantSelection' in result);
   assert.equal(result.requiresTenantSelection, true);
+  // Nome do imóvel em todos; código/bloco só no vínculo com unidade
+  // (síndico sem unidade -> unitCode/unitBlockLabel null).
   assert.deepEqual(result.memberships, [
-    { tenantId: TENANT_A, role: 'resident', unitId: UNIT_A },
-    { tenantId: TENANT_B, role: 'syndic', unitId: null },
+    {
+      tenantId: TENANT_A,
+      role: 'resident',
+      unitId: UNIT_A,
+      organizationName: 'Condomínio A',
+      unitCode: '101',
+      unitBlockLabel: 'A',
+    },
+    {
+      tenantId: TENANT_B,
+      role: 'syndic',
+      unitId: null,
+      organizationName: 'Condomínio B',
+      unitCode: null,
+      unitBlockLabel: null,
+    },
   ]);
   assert.ok(!('token' in result));
+
+  // A consulta de vínculos traz o nome do imóvel e a unidade por
+  // LEFT JOIN casado também pelo tenant (nunca unidade de outro imóvel).
+  const membershipQuery = globalAdminPool.executedQueries.find((text) =>
+    text.includes('FROM moravoz_core.organization_memberships'),
+  );
+  assert.ok(membershipQuery.includes('o.name AS organization_name'));
+  assert.ok(membershipQuery.includes('LEFT JOIN moravoz_core.units u'));
+  assert.ok(membershipQuery.includes('u.tenant_id = m.tenant_id'));
+  assert.ok(membershipQuery.includes('u.code AS unit_code'));
+  assert.ok(membershipQuery.includes('u.block_label AS unit_block_label'));
 });
 
 test('6. Login: validação do corpo devolve 400 (sem tocar na base)', () => {
@@ -665,7 +713,16 @@ test('10. Filtro global: 409 do login preserva a lista de empresas no corpo', ()
   filter.catch(
     new ConflictException({
       message: 'Escolha a empresa para entrar.',
-      memberships: [{ tenantId: TENANT_A, role: 'syndic', unitId: null }],
+      memberships: [
+        {
+          tenantId: TENANT_A,
+          role: 'syndic',
+          unitId: null,
+          organizationName: 'Condomínio A',
+          unitCode: null,
+          unitBlockLabel: null,
+        },
+      ],
     }),
     host,
   );
@@ -674,7 +731,14 @@ test('10. Filtro global: 409 do login preserva a lista de empresas no corpo', ()
   assert.equal(captured.body.code, 'HTTP_409');
   assert.equal(captured.body.message, 'Escolha a empresa para entrar.');
   assert.deepEqual(captured.body.memberships, [
-    { tenantId: TENANT_A, role: 'syndic', unitId: null },
+    {
+      tenantId: TENANT_A,
+      role: 'syndic',
+      unitId: null,
+      organizationName: 'Condomínio A',
+      unitCode: null,
+      unitBlockLabel: null,
+    },
   ]);
 });
 
@@ -949,6 +1013,9 @@ test('16. Login com papel pedido e vários vínculos desse papel devolve 409 com
     tenant_id: TENANT_B,
     role: 'resident',
     unit_id: null,
+    organization_name: 'Condomínio B',
+    unit_code: null,
+    unit_block_label: null,
     membership_status: 'active',
     organization_status: 'active',
   });
@@ -961,8 +1028,22 @@ test('16. Login com papel pedido e vários vínculos desse papel devolve 409 com
   assert.equal(result.requiresTenantSelection, true);
   // Só os vínculos de morador; o de síndico não aparece na lista
   assert.deepEqual(result.memberships, [
-    { tenantId: TENANT_A, role: 'resident', unitId: UNIT_A },
-    { tenantId: TENANT_B, role: 'resident', unitId: null },
+    {
+      tenantId: TENANT_A,
+      role: 'resident',
+      unitId: UNIT_A,
+      organizationName: 'Condomínio A',
+      unitCode: '101',
+      unitBlockLabel: 'A',
+    },
+    {
+      tenantId: TENANT_B,
+      role: 'resident',
+      unitId: null,
+      organizationName: 'Condomínio B',
+      unitCode: null,
+      unitBlockLabel: null,
+    },
   ]);
   assert.ok(!('token' in result));
 });

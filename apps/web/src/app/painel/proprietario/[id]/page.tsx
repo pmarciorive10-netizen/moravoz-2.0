@@ -55,6 +55,10 @@ import {
 import { readToken } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 import { apiErrorMessage, formatDateTime, initials } from '@/components/owner/owner-helpers';
+import {
+  ServerWakingNotice,
+  useServerWaking,
+} from '@/components/server-waking';
 import AddressPicker, {
   composeAddress,
   parseAddress,
@@ -576,6 +580,8 @@ export default function ImovelDetailPage() {
     void load();
   }, [load]);
 
+  const waking = useServerWaking(loading);
+
   async function onSaveEdit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const token = readToken();
@@ -1061,14 +1067,30 @@ export default function ImovelDetailPage() {
   }
 
   if (loading) {
-    return <p>Carregando imóvel…</p>;
+    return (
+      <>
+        <p>Carregando imóvel…</p>
+        {waking ? <ServerWakingNotice variant="owner" /> : null}
+      </>
+    );
   }
 
   if (error && !org) {
     return (
-      <div className="owner-alert owner-alert-error" role="alert">
-        {error}
-      </div>
+      <>
+        <div className="owner-alert owner-alert-error" role="alert">
+          {error}
+        </div>
+        <div style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="owner-btn owner-btn-primary"
+            onClick={() => void load()}
+          >
+            Tentar novamente
+          </button>
+        </div>
+      </>
     );
   }
 
