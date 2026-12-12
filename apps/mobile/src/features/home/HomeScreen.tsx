@@ -55,6 +55,12 @@ import { GradientButton } from '../../app/GradientButton';
 import { Icon, type IconName } from '../../app/icons';
 import { MORAVOZ_LOGO_ICON_URI } from '../../assets/brand-images';
 import { GuestLinksSection } from './GuestLinksSection';
+import {
+  activeGateDevices,
+  GateDevicePicker,
+  readLastGateDeviceId,
+  saveLastGateDeviceId,
+} from '../gate/GateDevicePicker';
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -327,6 +333,13 @@ export function HomeScreen({
     null,
   );
   const [devicesError, setDevicesError] = useState<string | null>(null);
+  // Seletor multi-portão: visível só com 2+ módulos ativos; o último
+  // escolhido neste imóvel aparece marcado no seletor.
+  const [gatePickerVisible, setGatePickerVisible] = useState(false);
+  const [lastGateDeviceId, setLastGateDeviceId] = useState<string | null>(
+    null,
+  );
+  const [chosenGateName, setChosenGateName] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
@@ -357,6 +370,7 @@ export function HomeScreen({
           return;
         }
         setSession(view);
+        void readLastGateDeviceId(view.tenantId).then(setLastGateDeviceId);
         // Visitas, histórico, notificações e módulos carregam em
         // paralelo, uma só vez; cada um falha sem deitar o outro
         // abaixo (401 em qualquer deles é sessão morta -> login).
@@ -460,19 +474,33 @@ export function HomeScreen({
     };
   }, [token, onLogout]);
 
-  async function openGateNow() {
+  async function openGateNow(device?: GateDeviceView) {
     setGateError(null);
     setGateResult(null);
+    setChosenGateName(device?.name ?? null);
     setGateLoading(true);
     try {
-      const result = await openGate(token, {});
+      const result = await openGate(
+        token,
+        device ? { gateDeviceId: device.id } : {},
+      );
       setGateResult(result);
+      if (device && session) {
+        setLastGateDeviceId(device.id);
+        void saveLastGateDeviceId(session.tenantId, device.id);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         setGateError('O seu papel não permite abrir o portão.');
       } else if (err instanceof ApiError && err.status === 409) {
         setGateError(
-          'Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.',
+          device
+            ? `Não foi possível abrir ${device.name}: o módulo pode já não estar ativo.`
+            : 'Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.',
+        );
+      } else if (err instanceof ApiError && err.status === 404 && device) {
+        setGateError(
+          `Não foi possível abrir ${device.name}: o módulo já não existe neste imóvel.`,
         );
       } else {
         setGateError('Não foi possível enviar o comando de abertura do portão.');
@@ -480,6 +508,16 @@ export function HomeScreen({
     } finally {
       setGateLoading(false);
     }
+  }
+
+  // Botão do portão: com 2+ módulos ativos mostra o seletor; com 0/1
+  // (ou lista por carregar/falhada) abre como sempre, sem seletor.
+  function onOpenGatePress() {
+    if (activeGateDevices(devices).length >= 2) {
+      setGatePickerVisible(true);
+      return;
+    }
+    void openGateNow();
   }
 
   /**
@@ -771,13 +809,15 @@ export function HomeScreen({
                     <>
                       <GradientButton
                         label={gateLoading ? 'Enviando…' : 'Abrir Portão'}
-                        onPress={() => void openGateNow()}
+                        onPress={onOpenGatePress}
                         disabled={gateLoading}
                       />
                       {gateResult ? (
                         <View style={styles.infoBox}>
                           <Text style={styles.infoText}>
-                            {gateResult.message}
+                            {chosenGateName
+                              ? `${gateResult.deviceName ?? chosenGateName}: ${gateResult.message}`
+                              : gateResult.message}
                           </Text>
                         </View>
                       ) : null}
@@ -1035,6 +1075,16 @@ export function HomeScreen({
           );
         })}
       </View>
+      <GateDevicePicker
+        visible={gatePickerVisible}
+        devices={activeGateDevices(devices)}
+        lastDeviceId={lastGateDeviceId}
+        onSelect={(device) => {
+          setGatePickerVisible(false);
+          void openGateNow(device);
+        }}
+        onCancel={() => setGatePickerVisible(false)}
+      />
     </View>
   );
 }

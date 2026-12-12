@@ -46,6 +46,8 @@ export interface GateOpenResult {
   readonly commandId: string;
   readonly gateDeviceId: string;
   readonly deviceCode: string;
+  /** Nome humano do módulo que recebeu o comando (seletor multi-portão). */
+  readonly deviceName: string;
   /**
    * Provedor do dispositivo (`mqtt` = ESP32; `tuya` = EWS 222 via
    * Tuya Cloud). O caminho de envio depende dele — ver
@@ -85,6 +87,7 @@ export interface GateOpenResult {
 
 interface GateDeviceRow {
   readonly id: string;
+  readonly name?: string;
   readonly device_code: string;
   readonly relay_channel: number;
   readonly pulse_duration_ms: number;
@@ -170,8 +173,15 @@ interface CallGateRow {
  *   usado é o predefinido do ponto QR dessa chamada, ou o primeiro
  *   dispositivo do condomínio quando o ponto não tem nenhum — e um
  *   predefinido revogado é ignorado e cai para o primeiro dispositivo.
- * - Sem chamada, a origem é `web_admin` e usa-se o dispositivo
- *   indicado (`gateDeviceId`) ou o primeiro do condomínio.
+ * - Seletor multi-portão: um `gateDeviceId` explícito (escolha humana
+ *   no app/painel) ganha do predefinido do ponto QR, com ou sem
+ *   chamada. Tem de ser um módulo ATIVO do condomínio da sessão:
+ *   id de outro imóvel (ou malformado) responde 404 sem revelar se
+ *   existe; módulo conhecido mas não ativo (provisioning/maintenance/
+ *   disabled/revoked) responde 409. Sem `gateDeviceId`, o
+ *   comportamento é exatamente o de sempre (apps antigos incluídos).
+ * - Sem chamada, a origem é `web_admin`/`resident_app` e usa-se o
+ *   dispositivo indicado (`gateDeviceId`) ou o primeiro do condomínio.
  * - O comando é enviado pelo provedor do dispositivo
  *   (`gate_devices.provider`, migration 0016): `mqtt` publica pelo
  *   `GateCommandPublisher` (MQTT real quando há broker configurado;
@@ -454,6 +464,7 @@ export class GateService {
       commandId,
       gateDeviceId: input.device.id,
       deviceCode: input.device.device_code,
+      deviceName: input.device.name ?? input.device.device_code,
       provider: 'mqtt',
       status: result,
       result,
@@ -493,6 +504,7 @@ export class GateService {
       commandId,
       gateDeviceId: input.device.id,
       deviceCode: input.device.device_code,
+      deviceName: input.device.name ?? input.device.device_code,
       provider: 'tuya' as const,
       callSessionId: input.callSessionId,
     };
@@ -628,6 +640,7 @@ export class GateService {
     callSessionId: string | undefined,
   ): Promise<{ row: GateDeviceRow; qrCallPointId: string | null }> {
     let qrCallPointId: string | null = null;
+    let qrDefaultDeviceId: string | null = null;
     if (callSessionId) {
       const callResult = await executor.query(
         `SELECT c.qr_call_point_id AS qr_call_point_id,
@@ -654,25 +667,75 @@ export class GateService {
         );
       }
       qrCallPointId = call.qr_call_point_id;
-      if (call.default_gate_device_id) {
-        const device = await this.findDeviceById(
-          executor,
-          tenantId,
-          call.default_gate_device_id,
-        );
-        if (device) {
-          return { row: device, qrCallPointId };
-        }
-      }
+      qrDefaultDeviceId = call.default_gate_device_id;
     }
-    if (gateDeviceId) {
-      const device = await this.findDeviceById(executor, tenantId, gateDeviceId);
-      if (!device) {
-        throw new NotFoundException('Dispositivo de portão não encontrado.');
-      }
+    // Escolha humana explícita (seletor multi-portão) ganha do
+    // predefinido do ponto QR — mas só depois de validar a chamada
+    // acima, para o botão durante a chamada continuar a exigir que
+    // quem pede seja quem atendeu.
+    if (gateDeviceId !== undefined) {
+      const device = await this.resolveExplicitDevice(
+        executor,
+        tenantId,
+        gateDeviceId,
+      );
       return { row: device, qrCallPointId };
     }
+    if (qrDefaultDeviceId) {
+      // Sem escolha explícita, o caminho da chamada é o de sempre:
+      // predefinido do ponto QR (revogado cai para o primeiro).
+      const device = await this.findDeviceById(
+        executor,
+        tenantId,
+        qrDefaultDeviceId,
+      );
+      if (device) {
+        return { row: device, qrCallPointId };
+      }
+    }
     return { row: await this.resolveFirstDevice(executor, tenantId), qrCallPointId };
+  }
+
+  /**
+   * Dispositivo escolhido explicitamente pelo seletor multi-portão.
+   *
+   * Isolamento: a procura é sempre dentro do condomínio da sessão —
+   * um id de outro imóvel responde 404, tal como um id inexistente
+   * ou malformado (não se revela se o módulo existe noutro imóvel,
+   * e um id não-UUID nunca chega à coluna UUID). Um módulo do
+   * próprio imóvel mas não ativo responde 409: a escolha humana só
+   * abre módulos ativos (o caminho sem escolha mantém a regra
+   * antiga de aceitar também `provisioning` como primeiro módulo).
+   */
+  private async resolveExplicitDevice(
+    executor: QueryExecutor,
+    tenantId: string,
+    gateDeviceId: string,
+  ): Promise<GateDeviceRow> {
+    const UUID_RE =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID_RE.test(gateDeviceId)) {
+      throw new NotFoundException('Dispositivo de portão não encontrado.');
+    }
+    const result = await executor.query(
+      `-- gate:explicit-device
+       SELECT id, name, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+              provider, tuya_device_id, tuya_switch_code, status
+         FROM moravoz_core.gate_devices
+        WHERE tenant_id = $1
+          AND id = $2`,
+      [tenantId, gateDeviceId],
+    );
+    const device = result.rows[0] as GateDeviceRow | undefined;
+    if (!device) {
+      throw new NotFoundException('Dispositivo de portão não encontrado.');
+    }
+    if (device.status !== 'active') {
+      throw new ConflictException(
+        'O módulo de portão escolhido não está ativo.',
+      );
+    }
+    return device;
   }
 
   /**
@@ -686,7 +749,7 @@ export class GateService {
   ): Promise<GateDeviceRow> {
     const first = await executor.query(
       `-- gate:first-device
-       SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+       SELECT id, name, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
               provider, tuya_device_id, tuya_switch_code, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1
@@ -716,7 +779,7 @@ export class GateService {
     // revogado e o botão da chamada ia sempre para ele, sem nada
     // acontecer, enquanto o botão da home já usava o EWS 222.)
     const result = await executor.query(
-      `SELECT id, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+      `SELECT id, name, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
               provider, tuya_device_id, tuya_switch_code, status
          FROM moravoz_core.gate_devices
         WHERE tenant_id = $1

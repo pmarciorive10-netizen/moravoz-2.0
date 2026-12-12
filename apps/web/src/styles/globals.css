@@ -350,3 +350,13 @@ main {
   flex-wrap: wrap;
 }
 
+
+/* Seletor multi-portão do painel (síndico/porteiro). */
+.gate-picker {
+  margin: 12px 0;
+}
+
+.gate-picker .session-list li {
+  align-items: center;
+  gap: 12px;
+}

@@ -9,7 +9,12 @@ import { GateService, type GateDeviceView, type GateOpenResult } from './gate.se
  * abertura na auditoria append-only (`gate_access_logs`, estágio
  * `command_dispatch`). Corpo opcional: `{gateDeviceId?, callSessionId?}`.
  * Com `callSessionId`, a origem é `call_session` e a chamada tem de
- * estar atendida por quem pede; sem ela, a origem é `web_admin`.
+ * estar atendida por quem pede; sem ela, a origem é `web_admin`/
+ * `resident_app`. `gateDeviceId` é a escolha do seletor multi-portão:
+ * tem de ser um módulo ativo do condomínio da sessão (outro imóvel
+ * ou id malformado: 404; não ativo: 409) e ganha do predefinido do
+ * ponto QR. Sem ele, usa-se o predefinido da chamada ou o módulo
+ * mais antigo, como sempre.
  *
  * Com broker MQTT configurado, o comando é publicado no tópico do
  * módulo e o resultado é `dispatched`; sem broker (ou com falha de

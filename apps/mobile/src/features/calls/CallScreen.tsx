@@ -28,6 +28,8 @@ interface CallScreenProps {
   readonly localVideoEnabled: boolean;
   readonly onToggleCamera: () => void;
   readonly gateResult: GateOpenResult | null;
+  /** Nome do módulo escolhido no seletor multi-portão (null = caminho de sempre). */
+  readonly chosenGateName?: string | null;
   readonly gateError: string | null;
   readonly gateLoading: boolean;
   readonly onOpenGate: () => void;
@@ -42,6 +44,7 @@ export function CallScreen({
   localVideoEnabled,
   onToggleCamera,
   gateResult,
+  chosenGateName,
   gateError,
   gateLoading,
   onOpenGate,
@@ -85,7 +88,11 @@ export function CallScreen({
       ) : null}
       {gateResult ? (
         <View style={styles.infoBox}>
-          <Text style={styles.infoText}>{gateResult.message}</Text>
+          <Text style={styles.infoText}>
+            {chosenGateName
+              ? `${gateResult.deviceName ?? chosenGateName}: ${gateResult.message}`
+              : gateResult.message}
+          </Text>
         </View>
       ) : null}
       {gateError ? (

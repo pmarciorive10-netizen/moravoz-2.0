@@ -122,6 +122,8 @@ export interface GateOpenResult {
   readonly commandId: string;
   readonly gateDeviceId: string;
   readonly deviceCode: string;
+  /** Nome do módulo que recebeu o comando (ausente em backends antigos). */
+  readonly deviceName?: string;
   readonly status: 'device_offline' | 'dispatched';
   readonly result: 'device_offline' | 'dispatched';
   readonly resultCode: 'device_offline_no_mqtt' | null;

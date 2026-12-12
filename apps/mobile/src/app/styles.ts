@@ -831,4 +831,56 @@ export const styles = StyleSheet.create({
     marginTop: 24,
     marginBottom: 8,
   },
+  // Seletor multi-portão (imóvel com 2+ módulos ativos): folha
+  // inferior sobre a tela atual, sem sair da chamada. Cancelar volta
+  // sem abrir nada — nunca prende o morador.
+  gatePickerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 11, 26, 0.72)',
+    justifyContent: 'flex-end',
+  },
+  gatePickerSheet: {
+    backgroundColor: theme.card,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: 1,
+    borderColor: theme.border,
+    padding: 20,
+    paddingBottom: 28,
+  },
+  gatePickerTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: theme.text,
+    marginBottom: 4,
+  },
+  gatePickerSubtitle: {
+    fontSize: 14,
+    color: theme.secondaryText,
+    marginBottom: 16,
+  },
+  gatePickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    marginBottom: 10,
+  },
+  gatePickerRowText: {
+    flex: 1,
+  },
+  gatePickerRowName: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: theme.text,
+  },
+  gatePickerRowHint: {
+    fontSize: 13,
+    color: theme.secondary,
+    marginTop: 2,
+  },
 });

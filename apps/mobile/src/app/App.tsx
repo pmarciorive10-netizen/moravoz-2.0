@@ -38,10 +38,12 @@ import {
 import {
   ApiError,
   getSession,
+  listGateDevices,
   logoutFromServer,
   onAccessTokenRefreshed,
   openGate,
   refreshStoredSession,
+  type GateDeviceView,
   type GateOpenResult,
 } from '../services/api';
 import {
@@ -86,6 +88,12 @@ import { LoginScreen } from '../features/auth/LoginScreen';
 import { HomeScreen } from '../features/home/HomeScreen';
 import { IncomingCallScreen } from '../features/calls/IncomingCallScreen';
 import { CallScreen } from '../features/calls/CallScreen';
+import {
+  activeGateDevices,
+  GateDevicePicker,
+  readLastGateDeviceId,
+  saveLastGateDeviceId,
+} from '../features/gate/GateDevicePicker';
 import { styles } from './styles';
 
 /**
@@ -144,6 +152,17 @@ export function App() {
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
+  // Seletor multi-portão durante a chamada: módulos ativos do imóvel
+  // (carregados quando a chamada fica ativa) e o último escolhido.
+  const [gateDevices, setGateDevices] = useState<
+    readonly GateDeviceView[] | null
+  >(null);
+  const [gatePickerVisible, setGatePickerVisible] = useState(false);
+  const [gateTenantId, setGateTenantId] = useState<string | null>(null);
+  const [lastGateDeviceId, setLastGateDeviceId] = useState<string | null>(
+    null,
+  );
+  const [chosenGateName, setChosenGateName] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -868,7 +887,37 @@ export function App() {
     setLocalVideoEnabled(next);
   }, [localVideoEnabled]);
 
-  async function openGateForCall() {
+  // Módulos do portão para o seletor durante a chamada: carregam
+  // quando a chamada fica ativa, para o botão responder sem espera.
+  // Falhar aqui não bloqueia nada — sem lista, o botão abre como
+  // sempre (predefinido do ponto QR / módulo mais antigo).
+  useEffect(() => {
+    if (!activeCall || !token) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.allSettled([listGateDevices(token), getSession(token)]).then(
+      ([devicesOutcome, sessionOutcome]) => {
+        if (cancelled) {
+          return;
+        }
+        if (devicesOutcome.status === 'fulfilled') {
+          setGateDevices(devicesOutcome.value);
+        }
+        if (sessionOutcome.status === 'fulfilled') {
+          setGateTenantId(sessionOutcome.value.tenantId);
+          void readLastGateDeviceId(sessionOutcome.value.tenantId).then(
+            setLastGateDeviceId,
+          );
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCall, token]);
+
+  async function openGateForCall(device?: GateDeviceView) {
     const call = activeCallRef.current;
     const jwt = tokenRef.current;
     if (!call || !jwt) {
@@ -876,16 +925,30 @@ export function App() {
     }
     setGateError(null);
     setGateResult(null);
+    setChosenGateName(device?.name ?? null);
     setGateLoading(true);
     try {
-      const result = await openGate(jwt, { callSessionId: call.callId });
+      const result = await openGate(jwt, {
+        callSessionId: call.callId,
+        ...(device ? { gateDeviceId: device.id } : {}),
+      });
       setGateResult(result);
+      if (device && gateTenantId) {
+        setLastGateDeviceId(device.id);
+        void saveLastGateDeviceId(gateTenantId, device.id);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         setGateError('O seu papel não permite abrir o portão.');
       } else if (err instanceof ApiError && err.status === 409) {
         setGateError(
-          'Não foi possível abrir o portão: verifique a chamada e o dispositivo.',
+          device
+            ? `Não foi possível abrir ${device.name}: verifique a chamada e o módulo.`
+            : 'Não foi possível abrir o portão: verifique a chamada e o dispositivo.',
+        );
+      } else if (err instanceof ApiError && err.status === 404 && device) {
+        setGateError(
+          `Não foi possível abrir ${device.name}: o módulo já não existe neste imóvel.`,
         );
       } else {
         setGateError('Não foi possível enviar o comando de abertura do portão.');
@@ -893,6 +956,17 @@ export function App() {
     } finally {
       setGateLoading(false);
     }
+  }
+
+  // Botão durante a chamada: 2+ módulos ativos mostram o seletor
+  // (cancelar volta à chamada sem abrir nada); caso contrário abre
+  // como sempre.
+  function onOpenGateForCallPress() {
+    if (activeGateDevices(gateDevices).length >= 2) {
+      setGatePickerVisible(true);
+      return;
+    }
+    void openGateForCall();
   }
 
   if (screen === 'loading') {
@@ -924,6 +998,7 @@ export function App() {
 
   if (screen === 'call' && activeCall) {
     return (
+      <>
       <CallScreen
         visitorName={activeCall.visitorName}
         unitCode={activeCall.unitCode}
@@ -932,11 +1007,23 @@ export function App() {
         localVideoEnabled={localVideoEnabled}
         onToggleCamera={toggleLocalCamera}
         gateResult={gateResult}
+        chosenGateName={chosenGateName}
         gateError={gateError}
         gateLoading={gateLoading}
-        onOpenGate={() => void openGateForCall()}
+        onOpenGate={onOpenGateForCallPress}
         onHangup={hangupCall}
       />
+      <GateDevicePicker
+        visible={gatePickerVisible}
+        devices={activeGateDevices(gateDevices)}
+        lastDeviceId={lastGateDeviceId}
+        onSelect={(device) => {
+          setGatePickerVisible(false);
+          void openGateForCall(device);
+        }}
+        onCancel={() => setGatePickerVisible(false)}
+      />
+      </>
     );
   }
 

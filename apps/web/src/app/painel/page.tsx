@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type UnitView } from '@/lib/api';
+import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantGateDevices, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type TenantGateDevice, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
 
@@ -49,6 +49,13 @@ export default function PainelPage() {
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
+  // Seletor multi-portão: módulos ativos do imóvel (2+ mostram a
+  // lista ao tocar em "Abrir portão"; 0/1 abrem como sempre) e o
+  // último escolhido neste imóvel (localStorage, só marca visual).
+  const [gateDevices, setGateDevices] = useState<readonly TenantGateDevice[]>([]);
+  const [gatePickerOpen, setGatePickerOpen] = useState(false);
+  const [lastGateDeviceId, setLastGateDeviceId] = useState<string | null>(null);
+  const [chosenGateName, setChosenGateName] = useState<string | null>(null);
 
   // Convites de moradores (síndico / org_admin / técnico). O link do convite só
   // existe em claro na criação — fica em memória nesta sessão e
@@ -89,6 +96,24 @@ export default function PainelPage() {
         }
         setSession(view);
         setError(null);
+        // Módulos para o seletor multi-portão (só quem pode abrir).
+        // Best-effort: falhar aqui deixa o botão no caminho de sempre.
+        if (GATE_ALLOWED_ROLES.includes(view.role)) {
+          if (view.tenantId) {
+            try {
+              setLastGateDeviceId(
+                window.localStorage.getItem(
+                  `moravoz:lastGateDevice:${view.tenantId}`,
+                ),
+              );
+            } catch {
+              // Sem localStorage, sem marca de último usado.
+            }
+          }
+          listTenantGateDevices(token)
+            .then(setGateDevices)
+            .catch(() => setGateDevices([]));
+        }
         try {
           const pending = await listPendingVisits(token);
           setVisits(pending);
@@ -164,7 +189,11 @@ export default function PainelPage() {
     router.push('/login');
   }
 
-  async function openGateNow() {
+  const activeGateDevices = gateDevices.filter(
+    (device) => device.status === 'active',
+  );
+
+  async function openGateNow(device?: TenantGateDevice) {
     const token = readToken();
     if (!token) {
       router.replace('/login');
@@ -172,21 +201,55 @@ export default function PainelPage() {
     }
     setGateError(null);
     setGateResult(null);
+    setChosenGateName(device?.name ?? null);
+    setGatePickerOpen(false);
     setGateLoading(true);
     try {
-      const result = await openGate(token, {});
+      const result = await openGate(
+        token,
+        device ? { gateDeviceId: device.id } : {},
+      );
       setGateResult(result);
+      if (device && session?.tenantId) {
+        setLastGateDeviceId(device.id);
+        try {
+          window.localStorage.setItem(
+            `moravoz:lastGateDevice:${session.tenantId}`,
+            device.id,
+          );
+        } catch {
+          // A marca de último usado é um extra.
+        }
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
         setGateError('O seu papel não permite abrir o portão.');
       } else if (err instanceof ApiError && err.status === 409) {
-        setGateError('Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.');
+        setGateError(
+          device
+            ? `Não foi possível abrir ${device.name}: o módulo pode já não estar ativo.`
+            : 'Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.',
+        );
+      } else if (err instanceof ApiError && err.status === 404 && device) {
+        setGateError(
+          `Não foi possível abrir ${device.name}: o módulo já não existe neste imóvel.`,
+        );
       } else {
         setGateError('Não foi possível enviar o comando de abertura do portão.');
       }
     } finally {
       setGateLoading(false);
     }
+  }
+
+  // Botão do portão: 2+ módulos ativos mostram o seletor; caso
+  // contrário abre como sempre.
+  function onOpenGatePress() {
+    if (activeGateDevices.length >= 2) {
+      setGatePickerOpen((open) => !open);
+      return;
+    }
+    void openGateNow();
   }
 
   const expiresText =
@@ -372,15 +435,66 @@ export default function PainelPage() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => void openGateNow()}
+                    onClick={onOpenGatePress}
                     disabled={gateLoading}
                   >
-                    Abrir portão
+                    {gateLoading ? 'Enviando…' : 'Abrir portão'}
                   </button>
                 </div>
+                {gatePickerOpen ? (
+                  <div className="gate-picker">
+                    <p className="subtitle">
+                      Qual portão abrir? Este imóvel tem{' '}
+                      {activeGateDevices.length} módulos de portão.
+                    </p>
+                    <ul className="session-list">
+                      {activeGateDevices.map((device) => {
+                        const state =
+                          device.onlineState ??
+                          (device.online ? 'online' : 'offline');
+                        const stateLabel =
+                          state === 'online'
+                            ? 'Online'
+                            : state === 'unknown'
+                              ? 'Sem sinal'
+                              : 'Offline';
+                        return (
+                          <li key={device.id}>
+                            <span className="label">
+                              {device.name}
+                              {device.id === lastGateDeviceId
+                                ? ' (último usado)'
+                                : ''}
+                            </span>
+                            <span className="value">{stateLabel}</span>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={() => void openGateNow(device)}
+                              disabled={gateLoading}
+                            >
+                              Abrir
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="actions-row">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setGatePickerOpen(false)}
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {gateResult ? (
                   <div className="alert alert-info" role="status">
-                    {gateResult.message}
+                    {chosenGateName
+                      ? `${gateResult.deviceName ?? chosenGateName}: ${gateResult.message}`
+                      : gateResult.message}
                   </div>
                 ) : null}
                 {gateError ? (
