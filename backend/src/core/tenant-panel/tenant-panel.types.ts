@@ -1,6 +1,10 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { MembershipRole } from '../auth/auth.types';
-import type { OrganizationView } from '../admin/admin.types';
+import {
+  optionalImageUrl,
+  requiredTrimmedString,
+  type OrganizationView,
+} from '../admin/admin.types';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 
 /**
@@ -172,4 +176,208 @@ export function validateSaveQrImageInput(body: unknown): string {
     );
   }
   return dataUrl;
+}
+
+// ---------------------------------------------------------------------------
+// Editar dados do imóvel (nome, endereço, foto da entrada)
+// ---------------------------------------------------------------------------
+
+/**
+ * O administrador do imóvel (`org_admin`/`syndic`) e o técnico
+ * atribuído pelo dono editam SÓ nome, endereço e foto da entrada
+ * (`entrance_photo_url`, a foto que o app do morador mostra; o
+ * logótipo continua a ser do dono). Tipo, plano, estado, slug,
+ * fuso, coordenadas e estrutura de unidades NÃO são editáveis por
+ * este caminho: qualquer campo fora da lista aceite responde 400
+ * (nunca é ignorado em silêncio), para um pedido malformado não
+ * parecer que resultou.
+ *
+ * O endereço chega estruturado (`addressParts`: rua, número,
+ * bairro, cidade, UF — o mesmo formulário do painel do dono) e é
+ * composto aqui na mesma string de sempre
+ * ("Rua, Número - Bairro, Cidade - UF", partes vazias omitidas),
+ * gravada em `organizations.address` (máx. 500). Partes todas
+ * vazias limpam o endereço (`null`). A UF, quando vem, tem de ser
+ * uma das 27 — o formulário do dono só oferece essas.
+ *
+ * A foto reutiliza a validação do painel do dono
+ * (`optionalImageUrl`): URL http/https ou data URL
+ * JPEG/PNG/WebP/GIF até 300 000 caracteres (o painel comprime no
+ * navegador); `null`/vazio remove a foto. Sem serviço de
+ * armazenamento novo: a imagem continua embutida na coluna.
+ */
+
+/** UFs brasileiras aceites no endereço estruturado. */
+export const BRAZILIAN_UFS = [
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT',
+  'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO',
+  'RR', 'SC', 'SP', 'SE', 'TO',
+] as const;
+
+/** Endereço estruturado do formulário (partes opcionais). */
+export interface TenantAddressPartsInput {
+  readonly street?: string | null;
+  readonly number?: string | null;
+  readonly neighborhood?: string | null;
+  readonly city?: string | null;
+  readonly state?: string | null;
+}
+
+/** Edição validada do imóvel (só os campos presentes mudam). */
+export interface UpdateTenantOrganizationInput {
+  readonly name?: string;
+  /** Endereço já composto; `null` limpa. */
+  readonly address?: string | null;
+  /** Foto da entrada; `null` remove. */
+  readonly entrancePhotoUrl?: string | null;
+}
+
+const EDITABLE_ORGANIZATION_FIELDS = [
+  'name',
+  'addressParts',
+  'entrancePhotoUrl',
+] as const;
+
+const ADDRESS_PART_LIMITS: Readonly<Record<string, number>> = {
+  street: 200,
+  number: 20,
+  neighborhood: 120,
+  city: 120,
+};
+
+const ADDRESS_PART_LABELS: Readonly<Record<string, string>> = {
+  street: 'rua',
+  number: 'número',
+  neighborhood: 'bairro',
+  city: 'cidade',
+  state: 'estado (UF)',
+};
+
+/**
+ * Compõe o endereço estruturado na string gravada — o mesmo
+ * formato do `composeAddress` do painel do dono
+ * ("Rua, Número - Bairro, Cidade - UF", omitindo vazios).
+ * Devolve `null` quando está tudo vazio.
+ */
+export function composeTenantAddress(
+  parts: Required<{ [K in keyof TenantAddressPartsInput]: string }>,
+): string | null {
+  let out = parts.street;
+  if (parts.number) out += out ? `, ${parts.number}` : parts.number;
+  if (parts.neighborhood) {
+    out += out ? ` - ${parts.neighborhood}` : parts.neighborhood;
+  }
+  if (parts.city) out += out ? `, ${parts.city}` : parts.city;
+  if (parts.state) out += out ? ` - ${parts.state}` : parts.state;
+  return out.length > 0 ? out : null;
+}
+
+function parseAddressParts(value: unknown): string | null {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new BadRequestException(
+      'O campo "endereço" tem de ser um objeto com rua, número, bairro, cidade e estado (UF).',
+    );
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(key in ADDRESS_PART_LABELS)) {
+      throw new BadRequestException(
+        `O campo "${key}" não faz parte do endereço.`,
+      );
+    }
+  }
+  const parts = {
+    street: '',
+    number: '',
+    neighborhood: '',
+    city: '',
+    state: '',
+  };
+  for (const key of Object.keys(parts) as (keyof typeof parts)[]) {
+    const raw = record[key];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    if (typeof raw !== 'string') {
+      throw new BadRequestException(
+        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço tem de ser texto.`,
+      );
+    }
+    const trimmed = raw.trim();
+    if (key === 'state') {
+      const uf = trimmed.toUpperCase();
+      if (
+        uf.length > 0 &&
+        !(BRAZILIAN_UFS as readonly string[]).includes(uf)
+      ) {
+        throw new BadRequestException(
+          'O campo "estado (UF)" do endereço tem de ser uma UF válida (ex.: RN).',
+        );
+      }
+      parts.state = uf;
+      continue;
+    }
+    const limit = ADDRESS_PART_LIMITS[key] as number;
+    if (trimmed.length > limit) {
+      throw new BadRequestException(
+        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço é demasiado longo (máx. ${limit}).`,
+      );
+    }
+    parts[key] = trimmed;
+  }
+  const composed = composeTenantAddress(parts);
+  if (composed !== null && composed.length > 500) {
+    throw new BadRequestException(
+      'O endereço é demasiado longo (máx. 500 caracteres).',
+    );
+  }
+  return composed;
+}
+
+/**
+ * Corpo de `PATCH /tenant/organization`. Só `name`,
+ * `addressParts` e `entrancePhotoUrl` são aceites — tipo, plano,
+ * estado e qualquer outro campo respondem 400 sem tocar no
+ * imóvel. Pelo menos um campo tem de vir.
+ */
+export function validateUpdateTenantOrganizationInput(
+  body: unknown,
+): UpdateTenantOrganizationInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const record = body as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!(EDITABLE_ORGANIZATION_FIELDS as readonly string[]).includes(key)) {
+      throw new BadRequestException(
+        `O campo "${key}" não pode ser alterado pelo administrador do imóvel. Só nome, endereço e foto da entrada são editáveis aqui; o resto é do dono do MoraVoz.`,
+      );
+    }
+  }
+  const patch: {
+    name?: string;
+    address?: string | null;
+    entrancePhotoUrl?: string | null;
+  } = {};
+  if (record.name !== undefined) {
+    patch.name = requiredTrimmedString(record.name, 'nome', 2, 160);
+  }
+  if (record.addressParts !== undefined) {
+    patch.address = parseAddressParts(record.addressParts);
+  }
+  if (record.entrancePhotoUrl !== undefined) {
+    patch.entrancePhotoUrl = optionalImageUrl(
+      record.entrancePhotoUrl,
+      'foto da entrada',
+    );
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new BadRequestException(
+      'Nada para atualizar: indique nome, endereço ou foto da entrada.',
+    );
+  }
+  return patch;
 }

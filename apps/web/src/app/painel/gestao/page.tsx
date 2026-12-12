@@ -27,6 +27,7 @@ import {
   revokeMobileInvitation,
   saveTenantQrInvitationImage,
   setTenantQrPointDefaultDevice,
+  updateTenantOrganization,
   type AccessCodeKind,
   type AccessCodeView,
   type CreatedAccessCode,
@@ -42,6 +43,12 @@ import {
   type UnitView,
 } from '@/lib/api';
 import { readToken } from '@/lib/auth';
+import AddressPicker, {
+  EMPTY_ADDRESS_PARTS,
+  parseAddress,
+  type AddressParts,
+} from '@/components/owner/address-picker';
+import ImageUploadField from '@/components/owner/image-upload-field';
 import { roleLabel } from '@/lib/roles';
 import {
   apiErrorMessage,
@@ -66,10 +73,14 @@ import {
  * aqui — administrador, síndico, porteiro e técnico só o dono
  * remove, e ninguém remove o próprio acesso.
  *
+ * Editar dados do imóvel: nome, endereço (estruturado, o mesmo
+ * formulário do painel do dono) e foto da entrada editam-se aqui;
+ * tipo, plano, estado e unidades continuam a ser do dono (o
+ * backend responde 400 a qualquer outro campo).
+ *
  * O que o painel NÃO faz (decisões do passo 3, documentadas no
  * backend): registar módulos (fica com o dono — exige
- * identificadores de hardware) e editar os dados do imóvel (só
- * visual; a edição fica com o dono).
+ * identificadores de hardware).
  * Os códigos de acesso só aparecem na casa de temporada, que é onde
  * a API os suporta.
  */
@@ -350,6 +361,17 @@ export default function TenantPanelPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Editar dados do imóvel (nome, endereço, foto da entrada).
+  const [editName, setEditName] = useState('');
+  const [editAddressParts, setEditAddressParts] =
+    useState<AddressParts>(EMPTY_ADDRESS_PARTS);
+  const [editPhotoUrl, setEditPhotoUrl] = useState('');
+  const [savingOrg, setSavingOrg] = useState(false);
+  const [orgNotice, setOrgNotice] = useState<string | null>(null);
+  const [orgError, setOrgError] = useState<string | null>(null);
+  /** Imóvel para o qual o formulário já foi preenchido (uma vez). */
+  const editFormOrgIdRef = useRef<string | null>(null);
+
   // Moradores e convites.
   const [members, setMembers] = useState<readonly TenantMember[]>([]);
   const [membersError, setMembersError] = useState<string | null>(null);
@@ -468,6 +490,55 @@ export default function TenantPanelPage() {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Preenche o formulário de edição uma vez por imóvel, a partir do
+  // resumo carregado. O endereço guardado é uma string composta —
+  // `parseAddress` separa-a nas cinco partes (melhor esforço:
+  // endereços antigos em texto livre caem na rua e corrigem-se à mão).
+  useEffect(() => {
+    if (!org || editFormOrgIdRef.current === org.id) return;
+    editFormOrgIdRef.current = org.id;
+    setEditName(org.name);
+    setEditAddressParts(parseAddress(org.address ?? ''));
+    setEditPhotoUrl(org.entrancePhotoUrl ?? '');
+  }, [org]);
+
+  async function onSaveOrganization(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token || !org) return;
+    setOrgError(null);
+    setOrgNotice(null);
+    setSavingOrg(true);
+    try {
+      const updated = await updateTenantOrganization(token, {
+        name: editName.trim(),
+        addressParts: {
+          street: editAddressParts.street.trim(),
+          number: editAddressParts.number.trim(),
+          neighborhood: editAddressParts.neighborhood.trim(),
+          city: editAddressParts.city.trim(),
+          state: editAddressParts.state.trim(),
+        },
+        entrancePhotoUrl: editPhotoUrl.trim() || null,
+      });
+      setOrg(updated);
+      // O formulário passa a mostrar o que ficou gravado (o endereço
+      // volta a ser separado da string composta guardada).
+      setEditName(updated.name);
+      setEditAddressParts(parseAddress(updated.address ?? ''));
+      setEditPhotoUrl(updated.entrancePhotoUrl ?? '');
+      setOrgNotice(
+        'Dados do imóvel guardados. O nome e a foto já aparecem no app do morador e na página do visitante.',
+      );
+    } catch (err: unknown) {
+      setOrgError(
+        apiErrorMessage(err, 'Não foi possível guardar os dados do imóvel.'),
+      );
+    } finally {
+      setSavingOrg(false);
+    }
+  }
 
   async function copyText(text: string, okMessage: string) {
     try {
@@ -757,8 +828,8 @@ export default function TenantPanelPage() {
         </p>
         <h1>Gestão do imóvel</h1>
         <p className="subtitle">
-          Moradores, módulos, QR e códigos do seu imóvel — só o seu
-          imóvel, só para o administrador e o síndico.
+          Dados do imóvel, moradores, módulos, QR e códigos — só o
+          seu imóvel, só para o administrador, o síndico e o técnico.
         </p>
 
         {loading ? <p>Carregando dados do imóvel…</p> : null}
@@ -852,10 +923,59 @@ export default function TenantPanelPage() {
                 </li>
               </ul>
             </div>
-            <p className="subtitle">
-              Os dados do imóvel (nome, morada, foto) só podem ser
-              alterados pelo dono do MoraVoz.
+            <h2>Editar dados do imóvel</h2>
+            <p>
+              Nome, endereço e foto da entrada — é o que o morador vê
+              no app e o visitante vê ao ler o QR. Tipo, plano e
+              unidades continuam a ser tratados pelo dono do MoraVoz.
             </p>
+            {orgError ? (
+              <div className="alert alert-error" role="alert">
+                {orgError}
+              </div>
+            ) : null}
+            {orgNotice ? (
+              <div className="alert alert-info" role="status">
+                {orgNotice}
+              </div>
+            ) : null}
+            <form className="tenant-edit-form" onSubmit={onSaveOrganization}>
+              <div className="field">
+                <label htmlFor="edit-nome">Nome do imóvel</label>
+                <input
+                  id="edit-nome"
+                  type="text"
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  required
+                  minLength={2}
+                  maxLength={160}
+                  disabled={savingOrg}
+                />
+              </div>
+              <AddressPicker
+                parts={editAddressParts}
+                onPartsChange={setEditAddressParts}
+                disabled={savingOrg}
+                idPrefix="edit"
+                showMapsHint={false}
+              />
+              <ImageUploadField
+                id="edit-foto"
+                label="Foto da entrada"
+                hint="aparece no app do morador"
+                value={editPhotoUrl}
+                onChange={setEditPhotoUrl}
+                disabled={savingOrg}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={savingOrg}
+              >
+                {savingOrg ? 'Guardando…' : 'Guardar dados do imóvel'}
+              </button>
+            </form>
 
             <h2>Moradores · {members.length}</h2>
             <p>

@@ -476,7 +476,7 @@ const IMAGE_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp|gif);base64,/;
  * esquema (ex.: `ftp:`, `javascript:`, `data:text/…`) é rejeitado —
  * nunca gravar texto arbitrário nestas colunas.
  */
-function optionalImageUrl(value: unknown, field: string): string | null {
+export function optionalImageUrl(value: unknown, field: string): string | null {
   if (value === undefined || value === null) {
     return null;
   }
@@ -504,7 +504,7 @@ function optionalImageUrl(value: unknown, field: string): string | null {
   return trimmed;
 }
 
-function requiredTrimmedString(
+export function requiredTrimmedString(
   value: unknown,
   field: string,
   minLength: number,

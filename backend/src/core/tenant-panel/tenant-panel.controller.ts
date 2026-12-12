@@ -56,6 +56,22 @@ export class TenantPanelController {
     );
   }
 
+  /**
+   * Edita nome, endereço (estruturado) e foto da entrada do imóvel
+   * da sessão. Qualquer outro campo (tipo, plano, estado…)
+   * responde 400 — o resto continua a ser do dono.
+   */
+  @Patch('organization')
+  updateOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<TenantOrganizationView> {
+    return this.tenantPanelService.updateOrganization(
+      request.authToken as string,
+      body,
+    );
+  }
+
   @Get('members')
   listMembers(
     @Req() request: AuthenticatedRequest,

@@ -360,3 +360,129 @@ main {
   align-items: center;
   gap: 12px;
 }
+
+/* Formulário de edição do imóvel no painel de gestão (/painel/gestao):
+   reutiliza AddressPicker e ImageUploadField do painel do dono, com
+   as classes owner-* vestidas no tema claro deste painel. O âmbito
+   .tenant-edit-form garante que o painel do proprietário (tema
+   escuro, owner.css) não é afetado. */
+.tenant-edit-form .owner-field {
+  margin-bottom: 16px;
+}
+
+.tenant-edit-form .owner-field label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--navy-800);
+}
+
+.tenant-edit-form .owner-field label small {
+  font-weight: 400;
+  color: var(--neutral-700);
+}
+
+.tenant-edit-form .owner-field input[type="text"],
+.tenant-edit-form .owner-field select {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--neutral-200);
+  border-radius: 8px;
+  font-size: 1rem;
+  background: #fff;
+  color: var(--neutral-900);
+}
+
+.tenant-edit-form .owner-field input:focus,
+.tenant-edit-form .owner-field select:focus {
+  outline: 2px solid var(--aqua-500);
+  border-color: var(--aqua-500);
+}
+
+.tenant-edit-form .owner-hint {
+  color: var(--neutral-700);
+  font-size: 0.9rem;
+  margin: 0;
+}
+
+.tenant-edit-form .owner-btn {
+  display: inline-block;
+  border-radius: 8px;
+  padding: 10px 18px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tenant-edit-form .owner-btn-ghost {
+  background: #fff;
+  color: var(--navy-900);
+  border: 1px solid var(--neutral-200);
+}
+
+.tenant-edit-form .owner-btn-ghost:hover:not(:disabled) {
+  background: var(--neutral-100);
+}
+
+.tenant-edit-form .owner-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.tenant-edit-form .owner-link-btn {
+  background: none;
+  border: 0;
+  padding: 10px 6px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ocean-500);
+  cursor: pointer;
+}
+
+.tenant-edit-form .owner-link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.tenant-edit-form .owner-image-preview {
+  display: block;
+  max-width: 240px;
+  max-height: 180px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--neutral-200);
+  margin-bottom: 10px;
+}
+
+.tenant-edit-form .owner-image-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.tenant-edit-form .owner-image-input {
+  display: none;
+}
+
+.tenant-edit-form .owner-image-error {
+  color: #991b1b;
+  font-size: 0.9rem;
+  margin: 8px 0 0;
+}
+
+.tenant-edit-form .owner-map-wrap input[type="text"] {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--neutral-200);
+  border-radius: 8px;
+  font-size: 1rem;
+  margin-bottom: 10px;
+}
+
+.tenant-edit-form .owner-map {
+  width: 100%;
+  height: 300px;
+  border-radius: 8px;
+  border: 1px solid var(--neutral-200);
+  margin-bottom: 8px;
+}

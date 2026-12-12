@@ -1425,6 +1425,32 @@ export interface TenantGateDevice {
 }
 
 /** GET /tenant/organization (resumo do imóvel da sessão). */
+/**
+ * Edição do imóvel pelo administrador do imóvel: só nome, endereço
+ * (estruturado — o backend compõe a string gravada) e foto da
+ * entrada. Tipo, plano, estado e unidades são do dono; o backend
+ * responde 400 a qualquer outro campo.
+ */
+export interface UpdateTenantOrganizationBody {
+  readonly name?: string;
+  readonly addressParts?: {
+    readonly street?: string;
+    readonly number?: string;
+    readonly neighborhood?: string;
+    readonly city?: string;
+    readonly state?: string;
+  } | null;
+  readonly entrancePhotoUrl?: string | null;
+}
+
+/** PATCH /tenant/organization (edita nome, endereço e foto do imóvel da sessão). */
+export async function updateTenantOrganization(
+  token: string,
+  body: UpdateTenantOrganizationBody,
+): Promise<Organization> {
+  return tenantRequest<Organization>(token, '/tenant/organization', 'PATCH', body);
+}
+
 export async function getTenantOrganization(
   token: string,
 ): Promise<Organization> {

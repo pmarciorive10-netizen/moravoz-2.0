@@ -224,6 +224,20 @@ function createFakeAppPool(store) {
       );
       return { rows: org ? [orgViewRow(org)] : [], rowCount: org ? 1 : 0 };
     }
+    // -- tenant-panel:update-organization
+    if (text.includes('tenant-panel:update-organization')) {
+      const org = store.organizations.find(
+        (o) => o.id === params[0] && o.status === 'active',
+      );
+      if (!org) {
+        return { rows: [], rowCount: 0 };
+      }
+      org.name = params[1];
+      org.address = params[2];
+      org.entrance_photo_url = params[3];
+      org.updated_at = nowIso();
+      return { rows: [{ id: org.id }], rowCount: 1 };
+    }
     // -- tenant-panel:list-members
     if (text.includes('tenant-panel:list-members')) {
       const rows = store.memberships
@@ -1102,6 +1116,7 @@ test('25. O controlador /tenant devolve o resumo do imóvel do token', async () 
 test('26. Todos os handlers declaram @Req() no primeiro parâmetro (regressão: sem o decorador o Nest passa undefined e request.authToken rebenta com TypeError 500 em produção)', () => {
   const handlers = [
     'getOrganization',
+    'updateOrganization',
     'listMembers',
     'removeMember',
     'listQrCallPoints',
@@ -1291,4 +1306,219 @@ test('33. Remover convidado pendente revoga o vínculo e o convite', async () =>
   assert.equal(result.alreadyRemoved, false);
   assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_A_INVITED).status, 'revoked');
   assert.equal(store.userInvitations[0].status, 'revoked');
+});
+
+// ---------------------------------------------------------------------------
+// Editar dados do imóvel (nome, endereço estruturado, foto da entrada)
+// ---------------------------------------------------------------------------
+
+const PHOTO_DATA_URL = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+test('34. org_admin edita nome, endereço estruturado e foto; resumo reflete e o slug não muda', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const updated = await tenantPanelService.updateOrganization(token, {
+    name: 'Condomínio A Renovado',
+    addressParts: {
+      street: 'Rua Pedra da Baleia',
+      number: '123',
+      neighborhood: 'Centro',
+      city: 'São Miguel do Gostoso',
+      state: 'rn',
+    },
+    entrancePhotoUrl: PHOTO_DATA_URL,
+  });
+  assert.equal(updated.name, 'Condomínio A Renovado');
+  assert.equal(
+    updated.address,
+    'Rua Pedra da Baleia, 123 - Centro, São Miguel do Gostoso - RN',
+  );
+  assert.equal(updated.entrancePhotoUrl, PHOTO_DATA_URL);
+  assert.equal(updated.slug, 'condominio-a');
+  assert.equal(updated.type, 'condominium');
+  assert.equal(updated.plan, 'professional');
+  const org = await tenantPanelService.getOrganization(token);
+  assert.equal(org.name, 'Condomínio A Renovado');
+  assert.equal(org.address, updated.address);
+  assert.equal(org.entrancePhotoUrl, PHOTO_DATA_URL);
+  // O imóvel B não foi tocado.
+  const orgB = store.organizations.find((o) => o.id === TENANT_B);
+  assert.equal(orgB.name, 'Condomínio B');
+  assert.equal(orgB.address, 'Rua B, 200');
+  assert.equal(orgB.entrance_photo_url, null);
+});
+
+test('35. Síndico e técnico atribuído também editam; edição parcial só muda o campo indicado', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addMember(store, {
+    userId: TECHNICIAN_A,
+    name: 'Tiago Técnico',
+    email: 'tiago@moravoz.local',
+    role: 'technician',
+    unitId: null,
+    membershipId: MEMBERSHIP_A_TECHNICIAN,
+  });
+  const syndicToken = tenantToken(tokenService, SYNDIC_A, TENANT_A, 'syndic', null);
+  const bySyndic = await tenantPanelService.updateOrganization(syndicToken, {
+    name: 'Condomínio A do Síndico',
+  });
+  assert.equal(bySyndic.name, 'Condomínio A do Síndico');
+  assert.equal(bySyndic.address, 'Rua A, 100');
+  const techToken = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const byTech = await tenantPanelService.updateOrganization(techToken, {
+    addressParts: { street: 'Rua Nova', city: 'Natal', state: 'RN' },
+  });
+  assert.equal(byTech.name, 'Condomínio A do Síndico');
+  assert.equal(byTech.address, 'Rua Nova, Natal - RN');
+});
+
+test('36. Morador e porteiro recebem 403 ao editar; dono recebe 401 neste painel', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const residentToken = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'resident', UNIT_A1);
+  await assert.rejects(
+    () => tenantPanelService.updateOrganization(residentToken, { name: 'Invadido' }),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+  const doormanToken = tenantToken(tokenService, DOORMAN_A, TENANT_A, 'doorman', null);
+  await assert.rejects(
+    () => tenantPanelService.updateOrganization(doormanToken, { name: 'Invadido' }),
+    (error) => error instanceof ForbiddenException && httpStatus(error) === 403,
+  );
+  await assert.rejects(
+    () => tenantPanelService.updateOrganization(ownerToken(tokenService), { name: 'Invadido' }),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+  assert.equal(
+    store.organizations.find((o) => o.id === TENANT_A).name,
+    'Condomínio A',
+  );
+});
+
+test('37. Tipo, plano, estado e outros campos fora da lista respondem 400 sem tocar no imóvel', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const attempts = [
+    { type: 'residence' },
+    { organizationType: 'residence' },
+    { plan: 'business' },
+    { status: 'suspended' },
+    { slug: 'outro-slug' },
+    { declaredUnitCount: 99 },
+    { timezone: 'UTC' },
+    { latitude: -5.8, longitude: -35.2 },
+    { logoUrl: PHOTO_DATA_URL },
+    { tenantId: TENANT_B, name: 'Imóvel B invadido' },
+    { id: TENANT_B, name: 'Imóvel B invadido' },
+    { address: 'Rua Livre, 1' },
+    {},
+    { name: 'Válido', plan: 'business' },
+  ];
+  for (const body of attempts) {
+    await assert.rejects(
+      () => tenantPanelService.updateOrganization(token, body),
+      (error) => httpStatus(error) === 400,
+      `corpo devia responder 400: ${JSON.stringify(body)}`,
+    );
+  }
+  const orgA = store.organizations.find((o) => o.id === TENANT_A);
+  assert.equal(orgA.name, 'Condomínio A');
+  assert.equal(orgA.plan, 'professional');
+  assert.equal(orgA.status, 'active');
+  assert.equal(orgA.logo_url, null);
+  const orgB = store.organizations.find((o) => o.id === TENANT_B);
+  assert.equal(orgB.name, 'Condomínio B');
+});
+
+test('38. Endereço inválido responde 400: UF desconhecida, parte demasiado longa, campo estranho, tipo errado', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const attempts = [
+    { addressParts: { street: 'Rua X', city: 'Natal', state: 'XX' } },
+    { addressParts: { street: 'Rua X', city: 'Natal', state: 'Rio Grande do Norte' } },
+    { addressParts: { street: 'R'.repeat(201) } },
+    { addressParts: { street: 'Rua X', cep: '59585-000' } },
+    { addressParts: 'Rua X, 1 - Centro, Natal - RN' },
+    { addressParts: { street: 123 } },
+    { name: 'A' },
+    { name: 'N'.repeat(161) },
+  ];
+  for (const body of attempts) {
+    await assert.rejects(
+      () => tenantPanelService.updateOrganization(token, body),
+      (error) => httpStatus(error) === 400,
+      `corpo devia responder 400: ${JSON.stringify(body).slice(0, 80)}`,
+    );
+  }
+  assert.equal(
+    store.organizations.find((o) => o.id === TENANT_A).address,
+    'Rua A, 100',
+  );
+});
+
+test('39. Foto inválida responde 400: esquema estranho, tipo não-imagem e demasiado grande; URL https e remoção funcionam', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const attempts = [
+    { entrancePhotoUrl: 'javascript:alert(1)' },
+    { entrancePhotoUrl: 'data:text/html;base64,PGI+' },
+    { entrancePhotoUrl: 'ftp://example.com/foto.jpg' },
+    { entrancePhotoUrl: `data:image/jpeg;base64,${'A'.repeat(300001)}` },
+    { entrancePhotoUrl: 42 },
+  ];
+  for (const body of attempts) {
+    await assert.rejects(
+      () => tenantPanelService.updateOrganization(token, body),
+      (error) => httpStatus(error) === 400,
+      `foto devia responder 400: ${String(body.entrancePhotoUrl).slice(0, 60)}`,
+    );
+  }
+  assert.equal(
+    store.organizations.find((o) => o.id === TENANT_A).entrance_photo_url,
+    null,
+  );
+  const withUrl = await tenantPanelService.updateOrganization(token, {
+    entrancePhotoUrl: 'https://example.com/entrada.jpg',
+  });
+  assert.equal(withUrl.entrancePhotoUrl, 'https://example.com/entrada.jpg');
+  const removed = await tenantPanelService.updateOrganization(token, {
+    entrancePhotoUrl: null,
+  });
+  assert.equal(removed.entrancePhotoUrl, null);
+});
+
+test('40. Limpar o endereço (partes vazias ou null) grava null; compor omite partes vazias como no painel do dono', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const onlyCity = await tenantPanelService.updateOrganization(token, {
+    addressParts: { city: 'Natal', state: 'RN' },
+  });
+  assert.equal(onlyCity.address, 'Natal - RN');
+  const cleared = await tenantPanelService.updateOrganization(token, {
+    addressParts: { street: '  ', number: '', neighborhood: null },
+  });
+  assert.equal(cleared.address, null);
+  const set = await tenantPanelService.updateOrganization(token, {
+    addressParts: { street: 'Rua Y', number: 's/n' },
+  });
+  assert.equal(set.address, 'Rua Y, s/n');
+  const clearedNull = await tenantPanelService.updateOrganization(token, {
+    addressParts: null,
+  });
+  assert.equal(clearedNull.address, null);
+});
+
+test('41. O controlador PATCH /tenant/organization edita o imóvel do token (e só esse)', async () => {
+  const { tokenService, tenantPanelController, guard, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_B, TENANT_B, 'org_admin', null);
+  const request = fakeHttpRequest(token);
+  assert.equal(guard.canActivate(fakeExecutionContext(request)), true);
+  const updated = await tenantPanelController.updateOrganization(request, {
+    name: 'Condomínio B Editado',
+  });
+  assert.equal(updated.id, TENANT_B);
+  assert.equal(updated.name, 'Condomínio B Editado');
+  assert.equal(
+    store.organizations.find((o) => o.id === TENANT_A).name,
+    'Condomínio A',
+  );
 });

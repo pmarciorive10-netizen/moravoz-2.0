@@ -24,6 +24,7 @@ import {
   requireMemberPathId,
   validateSaveQrImageInput,
   validateSetQrPointDefaultDeviceInput,
+  validateUpdateTenantOrganizationInput,
   type QrCallPointView,
   type RemoveMemberResult,
   type TenantMemberView,
@@ -62,17 +63,26 @@ import {
  * isso o imóvel nunca fica sem `org_admin` por este caminho — e
  * ninguém remove o próprio acesso.
  *
+ * Editar dados do imóvel: o administrador/síndico e o técnico
+ * atribuído editam nome, endereço (estruturado, composto na mesma
+ * string do painel do dono) e foto da entrada — só isso. Tipo,
+ * plano, estado, slug e unidades continuam do dono: campos fora
+ * da lista aceite respondem 400 sem tocar no imóvel. Mudar o nome
+ * não muda o slug (como na edição do dono). A escrita corre na
+ * transação do tenant e a política RLS de UPDATE de
+ * `organizations` (migration 0001) só deixa tocar na linha do
+ * próprio imóvel — editar outro imóvel é impossível por
+ * construção, porque o tenant vem da sessão e não há parâmetro
+ * nenhum para o indicar.
+ *
  * O que o painel NÃO faz (decisões documentadas):
  * - Criar módulos: a criação exige identificadores de hardware
  *   (hardware_uid, Tuya device id) que o administrador do imóvel
  *   não tem no painel; o formulário web de módulos não tem campos
  *   Tuya, e os módulos hoje são registados pelo dono/instalador.
  *   Fica com o dono.
- * - Editar dados do imóvel (nome, morada, foto): só visual. A
- *   única escrita de imóvel é do dono; abrir uma escrita de tenant
- *   precisaria de uma história de auditoria nova (ver abaixo).
  * - Auditoria: as escritas deste painel (gerar QR, mudar o módulo
- *   padrão, remover morador) NÃO vão para
+ *   padrão, remover morador, editar dados do imóvel) NÃO vão para
  *   `moravoz_core.admin_audit_log`, porque o
  *   `CHECK` de `actor_role` da migration 0010 só aceita
  *   `'global_admin'`. Registar ações de tenant exige uma migration
@@ -234,6 +244,54 @@ export class TenantPanelService {
           executor,
           session.tenantId as string,
         );
+        return mapOrganizationRow(org);
+      },
+    );
+  }
+
+  /**
+   * Edita nome, endereço e foto da entrada do imóvel da sessão —
+   * só isso (ver `validateUpdateTenantOrganizationInput`: qualquer
+   * outro campo responde 400). Quem edita: `org_admin`/`syndic` do
+   * imóvel e o técnico atribuído (a mesma superfície de gestão dos
+   * passos 4–5 — o Marcio pode restringir depois); morador recebe
+   * 403 e o dono 401 neste painel, pela sessão. Devolve o resumo
+   * atualizado, na mesma forma de `getOrganization`. Sem entrada
+   * de auditoria (lacuna conhecida do `actor_role`, ver o
+   * comentário da classe).
+   */
+  async updateOrganization(
+    rawToken: string,
+    body: unknown,
+  ): Promise<TenantOrganizationView> {
+    const patch = validateUpdateTenantOrganizationInput(body);
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const current = await this.requireActiveOrganization(
+          executor,
+          tenantId,
+        );
+        const updated = await executor.query<{ id: string }>(
+          `-- tenant-panel:update-organization
+           UPDATE moravoz_core.organizations
+              SET name = $2, address = $3, entrance_photo_url = $4
+            WHERE id = $1 AND status = 'active'
+            RETURNING id`,
+          [
+            tenantId,
+            patch.name ?? current.name,
+            patch.address !== undefined ? patch.address : current.address,
+            patch.entrancePhotoUrl !== undefined
+              ? patch.entrancePhotoUrl
+              : current.entrance_photo_url,
+          ],
+        );
+        if (!updated.rows[0]) {
+          throw new NotFoundException('Imóvel não encontrado.');
+        }
+        const org = await this.requireActiveOrganization(executor, tenantId);
         return mapOrganizationRow(org);
       },
     );

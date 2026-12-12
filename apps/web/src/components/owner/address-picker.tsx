@@ -288,6 +288,12 @@ interface AddressPickerProps {
   disabled?: boolean;
   /** Prefixo dos ids dos campos (ex.: "novo" ou "edit"). */
   idPrefix: string;
+  /**
+   * Mostrar o aviso de chave do Google Maps em falta (painel do
+   * dono). No painel de gestão do imóvel o aviso é ruído para o
+   * administrador — a chave é configuração do serviço web.
+   */
+  showMapsHint?: boolean;
 }
 
 export default function AddressPicker({
@@ -295,6 +301,7 @@ export default function AddressPicker({
   onPartsChange,
   disabled,
   idPrefix,
+  showMapsHint = true,
 }: AddressPickerProps) {
   const mapsConfigured = MAPS_API_KEY.trim() !== '';
   const [mapOpen, setMapOpen] = useState(false);
@@ -476,7 +483,7 @@ export default function AddressPicker({
         </select>
       </div>
 
-      {!mapsConfigured ? (
+      {!mapsConfigured && showMapsHint ? (
         <div className="owner-field full">
           <p className="owner-hint">
             Para escolher o endereço no mapa, falta configurar a chave do
