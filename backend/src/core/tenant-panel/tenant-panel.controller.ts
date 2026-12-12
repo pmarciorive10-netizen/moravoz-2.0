@@ -19,6 +19,7 @@ import type { TenantAuditLogEntry } from '../audit/audit-log';
 import type {
   QrCallPointView,
   RemoveMemberResult,
+  TenantGateDeviceView,
   TenantMemberView,
   TenantOrganizationView,
 } from './tenant-panel.types';
@@ -119,6 +120,24 @@ export class TenantPanelController {
   ): Promise<readonly QrCallPointView[]> {
     return this.tenantPanelService.listQrCallPoints(
       request.authToken as string,
+    );
+  }
+
+  /**
+   * Regista um módulo do portão no imóvel da sessão (técnico/
+   * instalador no local; a mesma validação do caminho do dono).
+   * Nasce em `provisioning`; ativar/desativar/remover continua a
+   * ser só do dono. Credenciais nunca vão no corpo.
+   */
+  @Post('gate-devices')
+  @HttpCode(HttpStatus.CREATED)
+  createGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<TenantGateDeviceView> {
+    return this.tenantPanelService.createGateDevice(
+      request.authToken as string,
+      body,
     );
   }
 

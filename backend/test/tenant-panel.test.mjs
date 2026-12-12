@@ -138,10 +138,10 @@ function makeStore() {
       { id: UNIT_RES, tenant_id: TENANT_RESIDENCE, code: 'UNICA', unit_type: 'house', status: 'active', created_at: createdAt },
     ],
     gateDevices: [
-      { id: DEV_A1, tenant_id: TENANT_A, name: 'Portão A1', device_code: 'DEV-A1', hardware_uid: 'hw-a1', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: new Date().toISOString(), created_at: createdAt, updated_at: createdAt },
+      { id: DEV_A1, tenant_id: TENANT_A, name: 'Portão A1', device_code: 'DEV-A1', hardware_uid: 'hw-a1-01', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: new Date().toISOString(), created_at: createdAt, updated_at: createdAt },
       { id: DEV_A2, tenant_id: TENANT_A, name: 'Portão A2 desligado', device_code: 'DEV-A2', hardware_uid: 'hw-a2', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'disabled', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
       { id: DEV_A3, tenant_id: TENANT_A, name: 'Portão A3 revogado', device_code: 'DEV-A3', hardware_uid: 'hw-a3', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'revoked', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
-      { id: DEV_B1, tenant_id: TENANT_B, name: 'Portão B1', device_code: 'DEV-B1', hardware_uid: 'hw-b1', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
+      { id: DEV_B1, tenant_id: TENANT_B, name: 'Portão B1', device_code: 'DEV-B1', hardware_uid: 'hw-b1-01', device_type: 'esp32', provider: 'mqtt', tuya_device_id: null, tuya_switch_code: null, activation_type: 'pulse', relay_channel: 1, pulse_duration_ms: 1000, wifi_ssid: null, firmware_version: null, status: 'active', last_seen_at: null, created_at: createdAt, updated_at: createdAt },
     ],
     qrPoints: [
       { id: POINT_A_ENTRANCE, tenant_id: TENANT_A, unit_id: null, point_scope: 'condominium_entrance', label: 'Portaria — Condomínio A', public_token: 'pt-a-entrance', default_gate_device_id: null, status: 'active', created_at: createdAt, updated_at: createdAt },
@@ -349,6 +349,74 @@ function createFakeAppPool(store) {
       return {
         rows: device ? [{ id: device.id, status: device.status }] : [],
         rowCount: device ? 1 : 0,
+      };
+    }
+    // -- tenant-panel:check-device-hardware-uid
+    // O RLS só deixa ver módulos do próprio imóvel: um identificador
+    // registado noutro imóvel NÃO aparece aqui (só a unicidade
+    // global no INSERT o apanha).
+    if (text.includes('tenant-panel:check-device-hardware-uid')) {
+      const found = store.gateDevices.some(
+        (d) => d.tenant_id === params[0] && d.hardware_uid === params[1],
+      );
+      return { rows: found ? [{ '?column?': 1 }] : [], rowCount: found ? 1 : 0 };
+    }
+    // -- tenant-panel:check-device-code
+    if (text.includes('tenant-panel:check-device-code')) {
+      const found = store.gateDevices.some(
+        (d) => d.tenant_id === params[0] && d.device_code === params[1],
+      );
+      return { rows: found ? [{ '?column?': 1 }] : [], rowCount: found ? 1 : 0 };
+    }
+    // -- tenant-panel:insert-gate-device
+    if (text.includes('tenant-panel:insert-gate-device')) {
+      const [tenantId, name, deviceCode, hardwareUid, deviceType, provider, tuyaDeviceId, tuyaSwitchCode, activationType, relayChannel, pulseDurationMs, mqttClientId, mqttTopicPrefix, firmwareVersion, wifiSsid] = params;
+      // Unicidades do banco: hardware_uid e mqtt_client_id são
+      // globais (mesmo escondidos pelo RLS), device_code é por imóvel.
+      const duplicate =
+        store.gateDevices.some((d) => d.hardware_uid === hardwareUid) ||
+        store.gateDevices.some((d) => d.mqtt_client_id === mqttClientId) ||
+        store.gateDevices.some(
+          (d) => d.tenant_id === tenantId && d.device_code === deviceCode,
+        );
+      if (duplicate) {
+        const error = new Error('duplicate key value violates unique constraint');
+        error.code = '23505';
+        throw error;
+      }
+      const device = {
+        id: nextId(),
+        tenant_id: tenantId,
+        name,
+        device_code: deviceCode,
+        hardware_uid: hardwareUid,
+        device_type: deviceType,
+        provider,
+        tuya_device_id: tuyaDeviceId,
+        tuya_switch_code: tuyaSwitchCode,
+        activation_type: activationType,
+        relay_channel: relayChannel,
+        pulse_duration_ms: pulseDurationMs,
+        mqtt_client_id: mqttClientId,
+        mqtt_topic_prefix: mqttTopicPrefix,
+        firmware_version: firmwareVersion,
+        wifi_ssid: wifiSsid,
+        status: 'provisioning',
+        last_seen_at: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      store.gateDevices.push(device);
+      return {
+        rows: [{
+          id: device.id,
+          name: device.name,
+          device_code: device.device_code,
+          provider: device.provider,
+          status: device.status,
+          last_seen_at: device.last_seen_at,
+        }],
+        rowCount: 1,
       };
     }
     // -- tenant-panel:set-qr-point-default-device
@@ -1156,6 +1224,7 @@ test('26. Todos os handlers declaram @Req() no primeiro parâmetro (regressão: 
     'listMembers',
     'removeMember',
     'listQrCallPoints',
+    'createGateDevice',
     'setQrCallPointDefaultDevice',
     'getQrInvitation',
     'createQrInvitation',
@@ -1637,4 +1706,255 @@ test('45. Atividade recente só mostra linhas do próprio imóvel (isolamento)',
   assert.equal(eventsB.length, 1);
   assert.equal(eventsB[0].entityName, 'B Editado');
   assert.equal(store.auditLog.length, 2);
+});
+
+// ---------------------------------------------------------------------------
+// Registar módulo do portão pelo painel do imóvel (técnico/instalador)
+// ---------------------------------------------------------------------------
+
+function addTechnician(store) {
+  addMember(store, { userId: TECHNICIAN_A, name: 'Tiago Técnico', email: 'tiago@moravoz.local', role: 'technician', unitId: null, membershipId: MEMBERSHIP_A_TECHNICIAN });
+}
+
+test('46. Técnico regista módulo Tuya: nasce provisioning, hardware_uid = device id, canal deriva do switch, auditoria gate_device_created', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const created = await tenantPanelService.createGateDevice(token, {
+    name: 'Portão principal · EWS 222',
+    provider: 'tuya',
+    tuyaDeviceId: 'eb6274a1014034516ampxd',
+    tuyaSwitchCode: 'switch_2',
+    activationType: 'dry_contact_pulse',
+    pulseDurationMs: 1000,
+  });
+  assert.equal(created.provider, 'tuya');
+  assert.equal(created.status, 'provisioning');
+  assert.equal(created.online, false);
+  assert.equal(created.onlineState, 'offline');
+  assert.match(created.deviceCode, /^MV-TUYA-\d{4}$/);
+
+  const row = store.gateDevices.find((d) => d.id === created.id);
+  assert.equal(row.tenant_id, TENANT_A);
+  assert.equal(row.hardware_uid, 'eb6274a1014034516ampxd');
+  assert.equal(row.device_type, 'tuya_switch');
+  assert.equal(row.tuya_device_id, 'eb6274a1014034516ampxd');
+  assert.equal(row.tuya_switch_code, 'switch_2');
+  assert.equal(row.relay_channel, 2);
+  assert.equal(row.mqtt_topic_prefix, `moravoz/${TENANT_A}/devices/${created.deviceCode}`);
+
+  const audit = store.auditLog.filter((a) => a.action === 'gate_device_created');
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].tenant_id, TENANT_A);
+  assert.equal(audit[0].actor_user_id, TECHNICIAN_A);
+  assert.equal(audit[0].actor_role, 'technician');
+  assert.equal(audit[0].category, 'add');
+  assert.equal(audit[0].entity_type, 'gate_device');
+  assert.equal(audit[0].entity_id, created.id);
+  assert.match(audit[0].details, /Tuya switch_2/);
+
+  // Em provisionamento já pode ser o módulo padrão de um ponto QR.
+  const point = await tenantPanelService.setQrCallPointDefaultDevice(
+    token,
+    POINT_A_ENTRANCE,
+    { deviceId: created.id },
+  );
+  assert.equal(point.defaultGateDeviceId, created.id);
+});
+
+test('47. Técnico e síndico registam módulo ESP32/MQTT com a validação do dono', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const technicianToken = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const created = await tenantPanelService.createGateDevice(technicianToken, {
+    name: 'Portão de serviço · ESP32',
+    hardwareUid: 'AA:BB:CC:DD:EE:02',
+    activationType: 'active_pulse',
+    pulseDurationMs: 1500,
+    wifiSsid: 'Portaria-A',
+  });
+  assert.equal(created.provider, 'mqtt');
+  assert.equal(created.status, 'provisioning');
+  assert.match(created.deviceCode, /^MV-ESP32-\d{4}$/);
+  const row = store.gateDevices.find((d) => d.id === created.id);
+  assert.equal(row.device_type, 'esp32_relay');
+  assert.equal(row.tuya_device_id, null);
+  assert.equal(row.wifi_ssid, 'Portaria-A');
+
+  const syndicToken = tenantToken(tokenService, SYNDIC_A, TENANT_A, 'syndic', null);
+  const bySyndic = await tenantPanelService.createGateDevice(syndicToken, {
+    name: 'Portão lateral',
+    hardwareUid: 'esp32-lateral-01',
+    activationType: 'ppa_motor',
+  });
+  assert.equal(bySyndic.provider, 'mqtt');
+  assert.equal(
+    store.auditLog.filter((a) => a.action === 'gate_device_created').length,
+    2,
+  );
+});
+
+test('48. Identificador duplicado (neste ou noutro imóvel) responde o mesmo 409 genérico, sem revelar onde está registado', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const body = (hardwareUid) => ({
+    name: 'Módulo repetido',
+    hardwareUid,
+    activationType: 'dry_contact_pulse',
+  });
+  // Duplicado no próprio imóvel (DEV_A1: hw-a1-01).
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(token, body('hw-a1-01')),
+    (error) =>
+      httpStatus(error) === 409 &&
+      /Já existe um módulo com este identificador de hardware/.test(error.message),
+  );
+  // Duplicado noutro imóvel (DEV_B1: hw-b1-01, escondido pelo RLS —
+  // só a unicidade global no INSERT apanha): a MESMA mensagem,
+  // sem nomear o imóvel B nem o módulo dele.
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(token, body('hw-b1-01')),
+    (error) =>
+      httpStatus(error) === 409 &&
+      /Já existe um módulo com este identificador de hardware/.test(error.message) &&
+      !/Condomínio B|Portão B1|DEV-B1/.test(error.message),
+  );
+  // O mesmo aparelho Tuya não entra em dois imóveis: o device id
+  // é o hardware_uid, por isso a segunda vez (aqui, no mesmo
+  // imóvel) também é 409 — e seria igual vindo de outro imóvel.
+  const tuyaBody = {
+    name: 'EWS 222',
+    provider: 'tuya',
+    tuyaDeviceId: 'eb0000000000000001abcd',
+    tuyaSwitchCode: 'switch_1',
+    activationType: 'dry_contact_pulse',
+  };
+  await tenantPanelService.createGateDevice(token, tuyaBody);
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(token, tuyaBody),
+    (error) => httpStatus(error) === 409,
+  );
+  // Código do módulo repetido neste imóvel: 409 próprio (visível na lista).
+  await assert.rejects(
+    () =>
+      tenantPanelService.createGateDevice(token, {
+        ...body('hw-novo-01'),
+        deviceCode: 'DEV-A1',
+      }),
+    (error) =>
+      httpStatus(error) === 409 && /neste imóvel/.test(error.message),
+  );
+  // Nada disto escreveu auditoria de criação além da do EWS 222.
+  assert.equal(
+    store.auditLog.filter((a) => a.action === 'gate_device_created').length,
+    1,
+  );
+});
+
+test('49. Campos inválidos por provedor respondem 400 (validação partilhada do dono)', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const cases = [
+    // Tuya sem device id / sem canal / canal inválido / canal ≠ relé.
+    { name: 'EWS', provider: 'tuya', tuyaSwitchCode: 'switch_1', activationType: 'dry_contact_pulse' },
+    { name: 'EWS', provider: 'tuya', tuyaDeviceId: 'eb0000000000000002abcd', activationType: 'dry_contact_pulse' },
+    { name: 'EWS', provider: 'tuya', tuyaDeviceId: 'eb0000000000000002abcd', tuyaSwitchCode: 'canal1', activationType: 'dry_contact_pulse' },
+    { name: 'EWS', provider: 'tuya', tuyaDeviceId: 'eb0000000000000002abcd', tuyaSwitchCode: 'switch_2', relayChannel: 1, activationType: 'dry_contact_pulse' },
+    // MQTT com campos Tuya.
+    { name: 'ESP', hardwareUid: 'esp32-0001', tuyaDeviceId: 'eb0000000000000002abcd', activationType: 'dry_contact_pulse' },
+    // Hardware uid inválido / nome curto / acionamento inválido / pulso fora do intervalo.
+    { name: 'ESP', hardwareUid: 'uid com espaços!', activationType: 'dry_contact_pulse' },
+    { name: 'E', hardwareUid: 'esp32-0002', activationType: 'dry_contact_pulse' },
+    { name: 'ESP', hardwareUid: 'esp32-0003', activationType: 'explodir' },
+    { name: 'ESP', hardwareUid: 'esp32-0004', activationType: 'dry_contact_pulse', pulseDurationMs: 50 },
+    // Provedor desconhecido.
+    { name: 'ESP', hardwareUid: 'esp32-0005', provider: 'zigbee', activationType: 'dry_contact_pulse' },
+  ];
+  for (const body of cases) {
+    await assert.rejects(
+      () => tenantPanelService.createGateDevice(token, body),
+      (error) => httpStatus(error) === 400,
+      JSON.stringify(body),
+    );
+  }
+  assert.equal(store.gateDevices.length, 4, 'nenhum módulo foi criado');
+  assert.equal(store.auditLog.length, 0);
+});
+
+test('50. Credenciais e campos fora da lista branca respondem 400 — nunca são aceites nem ignorados', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const token = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const base = {
+    name: 'EWS 222',
+    provider: 'tuya',
+    tuyaDeviceId: 'eb0000000000000003abcd',
+    tuyaSwitchCode: 'switch_1',
+    activationType: 'dry_contact_pulse',
+  };
+  for (const extra of [
+    { tuyaAccessId: 'qualquer' },
+    { tuyaAccessSecret: 'qualquer' },
+    { accessSecret: 'qualquer' },
+    { tenantId: TENANT_B },
+    { organizationId: TENANT_B },
+    { status: 'active' },
+  ]) {
+    await assert.rejects(
+      () => tenantPanelService.createGateDevice(token, { ...base, ...extra }),
+      (error) => httpStatus(error) === 400,
+      JSON.stringify(extra),
+    );
+  }
+  assert.equal(store.gateDevices.length, 4, 'nenhum módulo foi criado');
+});
+
+test('51. Morador recebe 403 e o dono 401 ao registar módulo pelo painel do imóvel', async () => {
+  const { tokenService, tenantPanelService } = makeStack();
+  const body = {
+    name: 'Portão novo',
+    hardwareUid: 'esp32-0099',
+    activationType: 'dry_contact_pulse',
+  };
+  const residentToken = tenantToken(tokenService, RESIDENT_A, TENANT_A, 'resident', UNIT_A1);
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(residentToken, body),
+    (error) => httpStatus(error) === 403,
+  );
+  const doormanToken = tenantToken(tokenService, DOORMAN_A, TENANT_A, 'doorman', null);
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(doormanToken, body),
+    (error) => httpStatus(error) === 403,
+  );
+  await assert.rejects(
+    () => tenantPanelService.createGateDevice(ownerToken(tokenService), body),
+    (error) => error instanceof InvalidAuthTokenError,
+  );
+});
+
+test('52. O módulo criado fica no imóvel da sessão — o administrador de outro imóvel não o vê nem o usa como padrão', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  addTechnician(store);
+  const tokenA = tenantToken(tokenService, TECHNICIAN_A, TENANT_A, 'technician', null);
+  const created = await tenantPanelService.createGateDevice(tokenA, {
+    name: 'Portão novo A',
+    hardwareUid: 'esp32-novo-a',
+    activationType: 'dry_contact_pulse',
+  });
+  assert.equal(
+    store.gateDevices.find((d) => d.id === created.id).tenant_id,
+    TENANT_A,
+  );
+  // O administrador do imóvel B não consegue pôr o módulo de A
+  // como padrão do ponto dele: 404, como se não existisse.
+  const tokenB = tenantToken(tokenService, ADMIN_B, TENANT_B, 'org_admin', null);
+  await assert.rejects(
+    () =>
+      tenantPanelService.setQrCallPointDefaultDevice(tokenB, POINT_B_ENTRANCE, {
+        deviceId: created.id,
+      }),
+    (error) => httpStatus(error) === 404,
+  );
 });

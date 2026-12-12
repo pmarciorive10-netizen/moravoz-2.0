@@ -3,8 +3,12 @@ import type { MembershipRole } from '../auth/auth.types';
 import {
   optionalImageUrl,
   requiredTrimmedString,
+  validateCreateGateDeviceInput,
+  type CreateGateDeviceInput,
+  type GateDeviceProvider,
   type OrganizationView,
 } from '../admin/admin.types';
+import type { GateOnlineState } from '../gate/tuya-presence.service';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 
 /**
@@ -380,4 +384,111 @@ export function validateUpdateTenantOrganizationInput(
     );
   }
   return patch;
+}
+
+// ---------------------------------------------------------------------------
+// Registar módulo do portão pelo painel do imóvel
+// ---------------------------------------------------------------------------
+
+/**
+ * O técnico/instalador (e o administrador/síndico, a mesma
+ * superfície de gestão) regista um módulo do portão diretamente no
+ * imóvel que atende — até aqui só o dono registava, e o passo 3
+ * deixou isto de fora porque o formulário não tinha os campos de
+ * hardware. A validação é EXATAMENTE a do caminho do dono
+ * (`validateCreateGateDeviceInput`, partilhada, nunca duplicada):
+ * nome, identificador de hardware, provedor (`mqtt` = ESP32,
+ * `tuya` = EWS 222), device id + canal Tuya com a coerência
+ * canal↔relé, acionamento e pulso.
+ *
+ * Diferenças deliberadas face ao corpo do dono:
+ * - Lista branca de campos: qualquer campo fora dela responde 400
+ *   (nunca ignorado em silêncio). Em particular, credenciais nunca
+ *   são aceites aqui — as credenciais Tuya são da plataforma
+ *   (variáveis de ambiente do backend), nunca por módulo nem por
+ *   formulário; e nenhum campo pode indicar outro imóvel (o
+ *   tenant vem sempre da sessão).
+ * - Num módulo Tuya sem `hardwareUid` explícito, o identificador
+ *   de hardware é o próprio device id da Tuya. É o que faz a
+ *   unicidade global de `hardware_uid` (migration 0001) impedir o
+ *   mesmo aparelho Tuya registado em dois imóveis — a coluna
+ *   `tuya_device_id` não tem unicidade própria e o RLS não deixa
+ *   um tenant ver módulos de outro para verificar à mão.
+ * - Num módulo Tuya sem `relayChannel`, o canal do relé deriva do
+ *   canal Tuya (`switch_2` → canal 2), que é a coerência que o
+ *   validador partilhado exige de qualquer forma.
+ *
+ * O módulo nasce em `provisioning`, como no registo pelo dono:
+ * aparece na lista do imóvel, pode ser o módulo padrão de um
+ * ponto QR, e a ativação continua a ser do dono no painel do
+ * proprietário. Remover/desativar módulos continua a ser só do
+ * dono (a especificação: o instalador adiciona, não apaga).
+ */
+
+/** Um módulo do portão na vista do painel do imóvel (criação). */
+export interface TenantGateDeviceView {
+  readonly id: string;
+  readonly name: string;
+  readonly deviceCode: string;
+  readonly provider: GateDeviceProvider;
+  readonly status: string;
+  readonly online: boolean;
+  readonly onlineState: GateOnlineState;
+  readonly lastSeenAt: string | null;
+}
+
+const CREATE_GATE_DEVICE_FIELDS = [
+  'name',
+  'deviceCode',
+  'hardwareUid',
+  'deviceType',
+  'provider',
+  'tuyaDeviceId',
+  'tuyaSwitchCode',
+  'activationType',
+  'relayChannel',
+  'pulseDurationMs',
+  'wifiSsid',
+  'firmwareVersion',
+] as const;
+
+/**
+ * Valida o corpo de `POST /tenant/gate-devices`: lista branca de
+ * campos + predefinições do formulário do imóvel, e depois a
+ * validação partilhada do caminho do dono, sem alterações.
+ */
+export function validateCreateTenantGateDeviceInput(
+  body: unknown,
+): CreateGateDeviceInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+  }
+  const record = { ...(body as Record<string, unknown>) };
+  for (const key of Object.keys(record)) {
+    if (!(CREATE_GATE_DEVICE_FIELDS as readonly string[]).includes(key)) {
+      throw new BadRequestException(
+        `O campo "${key}" não é aceite no registo de módulo pelo painel do imóvel. ` +
+          'Credenciais nunca vão no formulário (são da plataforma) e o imóvel vem sempre da sessão.',
+      );
+    }
+  }
+  if (record.provider === 'tuya') {
+    const hardwareUid =
+      typeof record.hardwareUid === 'string' ? record.hardwareUid.trim() : '';
+    const tuyaDeviceId =
+      typeof record.tuyaDeviceId === 'string' ? record.tuyaDeviceId.trim() : '';
+    if (hardwareUid.length === 0 && tuyaDeviceId.length > 0) {
+      record.hardwareUid = tuyaDeviceId;
+    }
+    if (
+      (record.relayChannel === undefined || record.relayChannel === null) &&
+      typeof record.tuyaSwitchCode === 'string'
+    ) {
+      const match = /^switch_([1-9][0-9]?)$/.exec(record.tuyaSwitchCode.trim());
+      if (match) {
+        record.relayChannel = Number(match[1]);
+      }
+    }
+  }
+  return validateCreateGateDeviceInput(record);
 }

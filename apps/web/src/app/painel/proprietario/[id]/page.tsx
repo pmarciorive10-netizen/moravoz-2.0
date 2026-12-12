@@ -687,7 +687,10 @@ export default function ImovelDetailPage() {
   async function onToggleDevice(device: GateDevice) {
     const token = readToken();
     if (!token || !org) return;
-    const nextStatus = device.status === 'disabled' ? 'active' : 'disabled';
+    // Em provisionamento (ex.: registado pelo técnico no painel do
+    // imóvel) o botão ativa; ativo desativa; desativado/manutenção
+    // volta a ativar.
+    const nextStatus = device.status === 'active' ? 'disabled' : 'active';
     setError(null);
     setDeviceBusyId(device.id);
     try {
@@ -2022,7 +2025,7 @@ export default function ImovelDetailPage() {
                   onClick={() => void onToggleDevice(device)}
                   disabled={deviceBusyId === device.id}
                 >
-                  {device.status === 'disabled' ? 'Ativar' : 'Desativar'}
+                  {device.status === 'active' ? 'Desativar' : 'Ativar'}
                 </button>
                 <button
                   type="button"

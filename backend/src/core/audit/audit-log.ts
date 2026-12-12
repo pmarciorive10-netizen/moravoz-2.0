@@ -36,14 +36,19 @@ export type TenantAuditAction =
   | 'member_invited'
   | 'member_invite_revoked'
   | 'member_removed'
-  | 'qr_point_default_device_changed';
+  | 'qr_point_default_device_changed'
+  // Reutiliza a ação do dono (CHECK da 0021 já a aceita): registar
+  // um módulo pelo painel do imóvel é o mesmo evento, com ator de
+  // tenant — sem migration nova.
+  | 'gate_device_created';
 
 export type TenantAuditEntityType =
   | 'organization'
   | 'access_code'
   | 'member'
   | 'invitation'
-  | 'qr_call_point';
+  | 'qr_call_point'
+  | 'gate_device';
 
 export interface TenantAuditEntry {
   readonly tenantId: string;

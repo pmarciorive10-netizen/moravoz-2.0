@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -15,23 +15,27 @@ import {
   type TenantAuditActorRole,
   type TenantAuditLogEntry,
 } from '../audit/audit-log';
-import type {
-  OrganizationType,
-  OrganizationView,
-  Plan,
-  QrInvitation,
-  QrInvitationStatus,
-  SeasonalInvitation,
+import {
+  ACTIVATION_TYPE_LABELS,
+  type OrganizationType,
+  type OrganizationView,
+  type Plan,
+  type QrInvitation,
+  type QrInvitationStatus,
+  type SeasonalInvitation,
 } from '../admin/admin.types';
+import { resolveGateOnlineState } from '../gate/tuya-presence.service';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
   isRemovableMemberRole,
   requireMemberPathId,
+  validateCreateTenantGateDeviceInput,
   validateSaveQrImageInput,
   validateSetQrPointDefaultDeviceInput,
   validateUpdateTenantOrganizationInput,
   type QrCallPointView,
   type RemoveMemberResult,
+  type TenantGateDeviceView,
   type TenantMemberView,
   type TenantOrganizationView,
 } from './tenant-panel.types';
@@ -80,12 +84,21 @@ import {
  * construção, porque o tenant vem da sessão e não há parâmetro
  * nenhum para o indicar.
  *
- * O que o painel NÃO faz (decisões documentadas):
- * - Criar módulos: a criação exige identificadores de hardware
- *   (hardware_uid, Tuya device id) que o administrador do imóvel
- *   não tem no painel; o formulário web de módulos não tem campos
- *   Tuya, e os módulos hoje são registados pelo dono/instalador.
- *   Fica com o dono.
+ * Registar módulo do portão: o técnico/instalador (e o
+ * administrador/síndico, a mesma superfície) regista um módulo
+ * diretamente no imóvel que atende, com a mesma validação do
+ * caminho do dono (partilhada) — o passo 3 deixou isto de fora
+ * porque o formulário não tinha os campos de hardware/Tuya. O
+ * módulo nasce em `provisioning`, como no registo pelo dono; a
+ * ativação, a desativação e a remoção continuam a ser só do dono
+ * (a especificação: o instalador adiciona dispositivos, não apaga
+ * organizações/moradores/histórico). Credenciais nunca vão no
+ * formulário: as da Tuya são da plataforma (ambiente do backend).
+ * Um identificador de hardware já registado — neste ou noutro
+ * imóvel — responde o mesmo 409 genérico, sem revelar onde está
+ * registado (a unicidade global de `hardware_uid` impõe-no mesmo
+ * quando o RLS esconde a linha do outro imóvel).
+ *
  * Auditoria (migration 0021, decisão do Marcio 12/12/2026): as
  * escritas deste painel (gerar QR, mudar o módulo padrão, remover
  * morador, editar dados do imóvel) vão para
@@ -170,6 +183,16 @@ function toCount(value: number | string): number {
 
 function toIso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : value;
+}
+
+/** Violação de unicidade do Postgres (`23505`), como no painel do dono. */
+function isUniqueViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === '23505'
+  );
 }
 
 function mapOrganizationRow(row: OrganizationRow): OrganizationView {
@@ -539,6 +562,209 @@ export class TenantPanelService {
         }
         return after;
       },
+    );
+  }
+
+  // ------------------------------------------------------------------------
+  // Módulos do portão (registar pelo painel do imóvel)
+  // ------------------------------------------------------------------------
+
+  /**
+   * Regista um módulo do portão no imóvel da sessão — o
+   * técnico/instalador no local, sem depender do dono. Quem regista:
+   * `org_admin`/`syndic` do imóvel e o técnico atribuído (a mesma
+   * superfície de gestão dos passos 4–5 — o Marcio pode restringir
+   * depois); morador recebe 403 e o dono 401 neste painel, pela
+   * sessão. O tenant vem sempre da sessão validada: nenhum campo do
+   * corpo pode indicar outro imóvel (lista branca em
+   * `validateCreateTenantGateDeviceInput`, que também recusa
+   * credenciais — as da Tuya são da plataforma, nunca do formulário).
+   *
+   * A validação e o ciclo de vida são os do caminho do dono: mesma
+   * validação partilhada, código do módulo gerado quando não vem,
+   * `mqtt_client_id`/`mqtt_topic_prefix` derivados do imóvel, e o
+   * módulo nasce em `provisioning` — aparece na lista do imóvel com
+   * o estado online, pode ser o módulo padrão de um ponto QR, e a
+   * ativação continua a ser do dono. Remover/desativar não existe
+   * aqui: continua a ser só do dono.
+   *
+   * Identificador duplicado: a procura dentro do imóvel apanha o
+   * duplicado local; um identificador já registado noutro imóvel
+   * está escondido pelo RLS e só a unicidade global de
+   * `hardware_uid` o apanha, no INSERT. Os dois casos respondem o
+   * MESMO 409 genérico — nunca se revela em que imóvel o módulo
+   * está registado. Num módulo Tuya sem `hardwareUid` explícito, o
+   * identificador é o device id da Tuya, por isso o mesmo aparelho
+   * não pode ser registado em dois imóveis.
+   *
+   * A criação fica registada na auditoria na mesma transação,
+   * reutilizando a ação do dono (`gate_device_created`, que o CHECK
+   * da 0021 já aceita) com ator de tenant — sem migration nova.
+   */
+  async createGateDevice(
+    rawToken: string,
+    body: unknown,
+  ): Promise<TenantGateDeviceView> {
+    const input = validateCreateTenantGateDeviceInput(body);
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const org = await this.requireActiveOrganization(executor, tenantId);
+        const existingUid = await executor.query(
+          `-- tenant-panel:check-device-hardware-uid
+           SELECT 1 FROM moravoz_core.gate_devices
+            WHERE tenant_id = $1 AND hardware_uid = $2`,
+          [tenantId, input.hardwareUid],
+        );
+        if (existingUid.rowCount !== 0) {
+          throw new ConflictException(
+            'Já existe um módulo com este identificador de hardware.',
+          );
+        }
+        const deviceCode = await this.reserveUniqueDeviceCode(
+          executor,
+          tenantId,
+          input.deviceCode,
+          input.provider,
+        );
+        const mqttClientId = `mv.${tenantId.slice(0, 8)}.${deviceCode}`;
+        const mqttTopicPrefix = `moravoz/${tenantId}/devices/${deviceCode}`;
+        let inserted: {
+          id: string;
+          name: string;
+          device_code: string;
+          provider: string;
+          status: string;
+          last_seen_at: string | Date | null;
+        };
+        try {
+          const result = await executor.query<{
+            id: string;
+            name: string;
+            device_code: string;
+            provider: string;
+            status: string;
+            last_seen_at: string | Date | null;
+          }>(
+            `-- tenant-panel:insert-gate-device
+             INSERT INTO moravoz_core.gate_devices
+               (tenant_id, name, device_code, hardware_uid, device_type,
+                provider, tuya_device_id, tuya_switch_code,
+                activation_type, relay_channel, pulse_duration_ms,
+                mqtt_client_id, mqtt_topic_prefix, firmware_version,
+                wifi_ssid, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'provisioning')
+             RETURNING id, name, device_code, provider, status, last_seen_at`,
+            [
+              tenantId,
+              input.name,
+              deviceCode,
+              input.hardwareUid,
+              input.deviceType,
+              input.provider,
+              input.tuyaDeviceId,
+              input.tuyaSwitchCode,
+              input.activationType,
+              input.relayChannel,
+              input.pulseDurationMs,
+              mqttClientId,
+              mqttTopicPrefix,
+              input.firmwareVersion,
+              input.wifiSsid,
+            ],
+          );
+          inserted = result.rows[0] as typeof inserted;
+        } catch (error) {
+          if (isUniqueViolation(error)) {
+            // Unicidade global de hardware_uid (outro imóvel, escondido
+            // pelo RLS), código do módulo ou mqtt_client_id: a mesma
+            // resposta genérica do duplicado local, sem revelar onde
+            // o identificador já está registado.
+            throw new ConflictException(
+              'Já existe um módulo com este identificador de hardware.',
+            );
+          }
+          throw error;
+        }
+        await insertTenantAudit(executor, {
+          tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'add',
+          action: 'gate_device_created',
+          entityType: 'gate_device',
+          entityId: inserted.id,
+          entityName: inserted.name,
+          details:
+            `${org.name} · ${ACTIVATION_TYPE_LABELS[input.activationType]} · ` +
+            `pulso ${input.pulseDurationMs} ms · ${deviceCode}` +
+            (input.provider === 'tuya'
+              ? ` · Tuya ${input.tuyaSwitchCode ?? ''}`
+              : ''),
+        });
+        const lastSeenAt =
+          inserted.last_seen_at === null ? null : toIso(inserted.last_seen_at);
+        const onlineState = resolveGateOnlineState({
+          status: inserted.status,
+          provider: input.provider,
+          lastSeenAt,
+          tuyaOnline: null,
+        });
+        return {
+          id: inserted.id,
+          name: inserted.name,
+          deviceCode: inserted.device_code,
+          provider: input.provider,
+          status: inserted.status,
+          online: onlineState === 'online',
+          onlineState,
+          lastSeenAt,
+        };
+      },
+    );
+  }
+
+  /**
+   * Código do módulo único dentro do imóvel: o pedido no formulário
+   * (recusado se já existir neste imóvel) ou gerado
+   * (`MV-ESP32-XXXX` / `MV-TUYA-XXXX`), como no caminho do dono.
+   */
+  private async reserveUniqueDeviceCode(
+    executor: QueryExecutor,
+    tenantId: string,
+    requested: string | null,
+    provider: 'mqtt' | 'tuya',
+  ): Promise<string> {
+    if (requested !== null) {
+      const existing = await executor.query(
+        `-- tenant-panel:check-device-code
+         SELECT 1 FROM moravoz_core.gate_devices
+          WHERE tenant_id = $1 AND device_code = $2`,
+        [tenantId, requested],
+      );
+      if (existing.rowCount !== 0) {
+        throw new ConflictException(
+          'Já existe um módulo com este código neste imóvel.',
+        );
+      }
+      return requested;
+    }
+    const prefix = provider === 'tuya' ? 'MV-TUYA' : 'MV-ESP32';
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const candidate = `${prefix}-${String(randomInt(1000, 10000))}`;
+      const existing = await executor.query(
+        `-- tenant-panel:check-device-code
+         SELECT 1 FROM moravoz_core.gate_devices
+          WHERE tenant_id = $1 AND device_code = $2`,
+        [tenantId, candidate],
+      );
+      if (existing.rowCount === 0) {
+        return candidate;
+      }
+    }
+    throw new ConflictException(
+      'Não foi possível gerar um código único para este módulo.',
     );
   }
 

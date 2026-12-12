@@ -374,3 +374,40 @@ registo é escrito na mesma transação da ação
 (`backend/src/core/audit/audit-log.ts`): ou os dois acontecem, ou
 nenhum. Aplicada só na branch de testes; produção recebe-a com o
 pacote do passo 5, após aprovação do Marcio.
+
+## Registar módulo pelo painel do imóvel (técnico/instalador)
+
+Decisão do Marcio (12/12/2026): o técnico/instalador regista o
+módulo do portão diretamente no imóvel que atende
+(`POST /tenant/gate-devices`, secção «Módulos» de
+`/painel/gestao`), em vez de só o dono registar. Quem regista:
+`org_admin`/`syndic` do imóvel e o técnico atribuído (a mesma
+superfície de gestão dos passos 4–5; morador 403, dono 401 neste
+caminho). O tenant vem sempre da sessão validada.
+
+A validação é a partilhada do caminho do dono
+(`validateCreateGateDeviceInput`), com lista branca de campos:
+credenciais nunca vão no formulário (as da Tuya são da
+plataforma, variáveis de ambiente do backend) e nenhum campo
+pode indicar outro imóvel — campo fora da lista responde 400.
+Formulário por provedor: Tuya (device id + canal `switch_1`/
+`switch_2`; o canal do relé deriva do canal Tuya) ou ESP32/MQTT
+(identificador de hardware), mais nome, acionamento, pulso e
+rede Wi-Fi opcional. Num módulo Tuya sem `hardwareUid` explícito,
+o identificador de hardware é o próprio device id — é o que faz
+a unicidade global de `hardware_uid` impedir o mesmo aparelho
+Tuya em dois imóveis (a coluna `tuya_device_id` não tem
+unicidade e o RLS esconde módulos de outros imóveis).
+Identificador já registado, neste ou noutro imóvel, responde o
+mesmo 409 genérico, sem revelar onde está registado.
+
+O módulo nasce em `provisioning`, como no registo pelo dono:
+aparece na lista do imóvel com o estado online, pode ser o
+módulo padrão de um ponto QR, e a ativação continua a ser do
+dono (botão «Ativar» no detalhe do imóvel). Desativar e remover
+continuam a ser só do dono — a especificação: o instalador
+adiciona dispositivos, não apaga. A criação fica na auditoria na
+mesma transação, reutilizando a ação do dono
+`gate_device_created` (o CHECK da 0021 já a aceita) com ator de
+tenant — sem migration nova; aparece no Relatório do dono e na
+«Atividade recente» do imóvel.

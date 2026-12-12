@@ -5,11 +5,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import QRCode from 'qrcode';
 import {
   ACCESS_CODE_KIND_LABELS,
+  ACTIVATION_TYPE_LABELS,
   AUDIT_ACTION_LABELS,
   auditActorRoleLabel,
   ORGANIZATION_TYPE_LABELS,
   accessCodeStatusLabel,
   createMobileAccessCode,
+  createTenantGateDevice,
   createMobileInvitation,
   generateTenantQrInvitation,
   getSession,
@@ -32,6 +34,7 @@ import {
   setTenantQrPointDefaultDevice,
   updateTenantOrganization,
   type AccessCodeKind,
+  type ActivationType,
   type AccessCodeView,
   type CreatedAccessCode,
   type CreatedInvitation,
@@ -82,9 +85,13 @@ import {
  * tipo, plano, estado e unidades continuam a ser do dono (o
  * backend responde 400 a qualquer outro campo).
  *
- * O que o painel NÃO faz (decisões do passo 3, documentadas no
- * backend): registar módulos (fica com o dono — exige
- * identificadores de hardware).
+ * Registar módulo do portão: o técnico/instalador (e o
+ * administrador/síndico) regista o módulo diretamente neste
+ * imóvel, com os identificadores de hardware — Tuya (device id +
+ * canal) ou ESP32/MQTT (identificador do hardware). Credenciais
+ * nunca vão no formulário (as da Tuya são da plataforma). O
+ * módulo nasce em provisionamento, como no registo pelo dono; a
+ * ativação, a desativação e a remoção continuam a ser só do dono.
  * Os códigos de acesso só aparecem na casa de temporada, que é onde
  * a API os suporta.
  */
@@ -352,6 +359,14 @@ function toDatetimeLocalValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function deviceStatusLabel(status: string): string {
+  if (status === 'active') return 'Ativo';
+  if (status === 'provisioning') return 'Em provisionamento';
+  if (status === 'maintenance') return 'Em manutenção';
+  if (status === 'disabled') return 'Desativado';
+  return status;
+}
+
 function memberStatusLabel(status: string): string {
   if (status === 'active') return 'Ativo';
   if (status === 'invited') return 'Convite pendente';
@@ -397,6 +412,19 @@ export default function TenantPanelPage() {
   // Módulos e pontos de chamada QR.
   const [devices, setDevices] = useState<readonly TenantGateDevice[]>([]);
   const [devicesError, setDevicesError] = useState<string | null>(null);
+  // Registar módulo novo (técnico/instalador no local).
+  const [devName, setDevName] = useState('');
+  const [devProvider, setDevProvider] = useState<'mqtt' | 'tuya'>('tuya');
+  const [devHardwareUid, setDevHardwareUid] = useState('');
+  const [devTuyaDeviceId, setDevTuyaDeviceId] = useState('');
+  const [devTuyaChannel, setDevTuyaChannel] = useState('switch_1');
+  const [devActivation, setDevActivation] =
+    useState<ActivationType>('dry_contact_pulse');
+  const [devPulse, setDevPulse] = useState('1000');
+  const [devWifi, setDevWifi] = useState('');
+  const [savingDevice, setSavingDevice] = useState(false);
+  const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
   const [qrPoints, setQrPoints] = useState<readonly TenantQrCallPoint[]>([]);
   const [qrPointsError, setQrPointsError] = useState<string | null>(null);
   const [pointBusyId, setPointBusyId] = useState<string | null>(null);
@@ -709,6 +737,51 @@ export default function TenantPanelPage() {
       setError(apiErrorMessage(err, 'Não foi possível mudar o módulo do ponto.'));
     } finally {
       setPointBusyId(null);
+    }
+  }
+
+  async function onCreateDevice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = readToken();
+    if (!token) return;
+    setDeviceError(null);
+    setDeviceNotice(null);
+    setSavingDevice(true);
+    try {
+      const created = await createTenantGateDevice(token, {
+        name: devName.trim(),
+        provider: devProvider,
+        hardwareUid:
+          devProvider === 'mqtt' ? devHardwareUid.trim() : undefined,
+        tuyaDeviceId:
+          devProvider === 'tuya' ? devTuyaDeviceId.trim() : undefined,
+        tuyaSwitchCode:
+          devProvider === 'tuya' ? devTuyaChannel : undefined,
+        activationType: devActivation,
+        pulseDurationMs: Number(devPulse) || 1000,
+        wifiSsid: devWifi.trim() || null,
+      });
+      setDevices((current) => [...current, created]);
+      setDevName('');
+      setDevHardwareUid('');
+      setDevTuyaDeviceId('');
+      setDevWifi('');
+      setDeviceNotice(
+        `Módulo “${created.name}” (${created.deviceCode}) registado em provisionamento. ` +
+          'Já pode ser o módulo padrão de um ponto QR abaixo; a ativação é feita pelo dono do MoraVoz.',
+      );
+      // A contagem de módulos do resumo muda — reler o imóvel.
+      try {
+        setOrg(await getTenantOrganization(token));
+      } catch {
+        // O resumo fica como estava; o registo já aconteceu.
+      }
+    } catch (err: unknown) {
+      setDeviceError(
+        apiErrorMessage(err, 'Não foi possível registar o módulo.'),
+      );
+    } finally {
+      setSavingDevice(false);
     }
   }
 
@@ -1214,9 +1287,9 @@ export default function TenantPanelPage() {
 
             <h2>Módulos · {devices.length}</h2>
             <p>
-              Módulos do portão do imóvel. Registar um módulo novo continua
-              a ser feito pelo dono do MoraVoz — é ele quem regista o
-              hardware.
+              Módulos do portão do imóvel. O técnico/instalador regista
+              um módulo novo aqui, no local; ele nasce em
+              provisionamento e a ativação é feita pelo dono do MoraVoz.
             </p>
             {devicesError ? (
               <div className="alert alert-error" role="alert">
@@ -1234,7 +1307,7 @@ export default function TenantPanelPage() {
                     </span>
                     <span className="value">
                       {device.provider === 'tuya' ? 'Tuya' : 'MQTT'} ·{' '}
-                      {device.status} ·{' '}
+                      {deviceStatusLabel(device.status)} ·{' '}
                       {device.online
                         ? 'Online'
                         : device.onlineState === 'unknown'
@@ -1249,6 +1322,163 @@ export default function TenantPanelPage() {
               "Sem sinal" quer dizer que não foi possível confirmar o
               estado do módulo agora — não é o mesmo que Offline.
             </p>
+            <h3>Registar módulo</h3>
+            {deviceError ? (
+              <div className="alert alert-error" role="alert">
+                {deviceError}
+              </div>
+            ) : null}
+            {deviceNotice ? (
+              <div className="alert alert-info" role="status">
+                {deviceNotice}
+              </div>
+            ) : null}
+            <form onSubmit={onCreateDevice}>
+              <div className="field">
+                <label htmlFor="dev-nome">Nome do módulo</label>
+                <input
+                  id="dev-nome"
+                  type="text"
+                  placeholder="Ex.: Portão principal"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  value={devName}
+                  onChange={(event) => setDevName(event.target.value)}
+                  disabled={savingDevice}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="dev-provedor">Tipo de módulo</label>
+                <select
+                  id="dev-provedor"
+                  value={devProvider}
+                  onChange={(event) =>
+                    setDevProvider(event.target.value as 'mqtt' | 'tuya')
+                  }
+                  disabled={savingDevice}
+                >
+                  <option value="tuya">Tuya / Intelbras (ex.: EWS 222)</option>
+                  <option value="mqtt">ESP32 Wi-Fi (MQTT)</option>
+                </select>
+              </div>
+              {devProvider === 'tuya' ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="dev-tuya-id">Device ID da Tuya</label>
+                    <input
+                      id="dev-tuya-id"
+                      type="text"
+                      placeholder="Ex.: eb6274a1014034516ampxd"
+                      required
+                      value={devTuyaDeviceId}
+                      onChange={(event) =>
+                        setDevTuyaDeviceId(event.target.value)
+                      }
+                      disabled={savingDevice}
+                    />
+                    <p className="subtitle">
+                      Está nas informações do dispositivo no aplicativo
+                      Smart Life / Intelbras (Izy/Mibo): abra o módulo,
+                      toque no lápis de edição e copie o "ID do
+                      dispositivo" (Virtual ID). Não é a senha nem a
+                      chave da conta — credenciais nunca vão neste
+                      formulário.
+                    </p>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="dev-tuya-canal">Canal ligado ao portão</label>
+                    <select
+                      id="dev-tuya-canal"
+                      value={devTuyaChannel}
+                      onChange={(event) =>
+                        setDevTuyaChannel(event.target.value)
+                      }
+                      disabled={savingDevice}
+                    >
+                      <option value="switch_1">Canal 1 (switch_1)</option>
+                      <option value="switch_2">Canal 2 (switch_2)</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <div className="field">
+                  <label htmlFor="dev-uid">Identificador do hardware</label>
+                  <input
+                    id="dev-uid"
+                    type="text"
+                    placeholder="Ex.: AA:BB:CC:DD:EE:01"
+                    required
+                    value={devHardwareUid}
+                    onChange={(event) =>
+                      setDevHardwareUid(event.target.value)
+                    }
+                    disabled={savingDevice}
+                  />
+                  <p className="subtitle">
+                    É o identificador único configurado no módulo ESP32
+                    (o mesmo que está gravado na configuração/firmware
+                    dele). Cada módulo tem o seu — um identificador já
+                    registado é recusado.
+                  </p>
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor="dev-acionamento">Tipo de acionamento</label>
+                <select
+                  id="dev-acionamento"
+                  value={devActivation}
+                  onChange={(event) =>
+                    setDevActivation(event.target.value as ActivationType)
+                  }
+                  disabled={savingDevice}
+                >
+                  {(
+                    Object.entries(ACTIVATION_TYPE_LABELS) as [
+                      ActivationType,
+                      string,
+                    ][]
+                  ).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="dev-pulso">Duração do pulso (ms)</label>
+                <input
+                  id="dev-pulso"
+                  type="number"
+                  min="100"
+                  max="15000"
+                  step="100"
+                  value={devPulse}
+                  onChange={(event) => setDevPulse(event.target.value)}
+                  disabled={savingDevice}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="dev-wifi">
+                  Rede Wi-Fi <small>(só o nome da rede, opcional)</small>
+                </label>
+                <input
+                  id="dev-wifi"
+                  type="text"
+                  placeholder="Ex.: Portaria-2G"
+                  value={devWifi}
+                  onChange={(event) => setDevWifi(event.target.value)}
+                  disabled={savingDevice}
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={savingDevice}
+              >
+                {savingDevice ? 'Registando…' : 'Registar módulo'}
+              </button>
+            </form>
 
             <h2>Pontos de chamada QR · {qrPoints.length}</h2>
             <p>

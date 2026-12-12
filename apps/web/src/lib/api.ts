@@ -1669,6 +1669,42 @@ export async function listTenantGateDevices(
   );
 }
 
+/**
+ * Registo de módulo pelo painel do imóvel (técnico/instalador no
+ * local). Credenciais nunca vão aqui — as da Tuya são da
+ * plataforma. Num módulo Tuya sem `hardwareUid`, o servidor usa o
+ * próprio device id como identificador de hardware.
+ */
+export interface CreateTenantGateDeviceBody {
+  readonly name: string;
+  readonly provider: 'mqtt' | 'tuya';
+  /** Identificador de hardware do ESP32 (obrigatório em `mqtt`). */
+  readonly hardwareUid?: string;
+  /** Device id da Tuya (obrigatório em `tuya`). */
+  readonly tuyaDeviceId?: string;
+  /** Canal Tuya (`switch_1`/`switch_2`, obrigatório em `tuya`). */
+  readonly tuyaSwitchCode?: string;
+  readonly activationType: ActivationType;
+  readonly pulseDurationMs?: number;
+  readonly wifiSsid?: string | null;
+}
+
+/**
+ * POST /tenant/gate-devices (regista um módulo no imóvel da
+ * sessão; nasce em `provisioning`, como no registo pelo dono).
+ */
+export async function createTenantGateDevice(
+  token: string,
+  body: CreateTenantGateDeviceBody,
+): Promise<TenantGateDevice> {
+  return tenantRequest<TenantGateDevice>(
+    token,
+    '/tenant/gate-devices',
+    'POST',
+    body,
+  );
+}
+
 /** GET /mobile/access-codes (códigos do imóvel da sessão). */
 export async function listMobileAccessCodes(
   token: string,
