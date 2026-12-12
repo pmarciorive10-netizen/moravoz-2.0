@@ -269,3 +269,65 @@ permissão veem a mensagem correspondente em vez do botão.
    não há dispositivo ligado (é o comportamento correto em teste).
 6. Toque em **Desligar** nos dois lados e confirme que a chamada
    termina.
+
+## Passo 5 — chamada para a unidade (toca em todos os moradores)
+
+Desde o passo 5, o visitante **não escolhe morador nem vê nomes**:
+escolhe a unidade (só no QR do condomínio), confirma, e a chamada
+toca em **todos os moradores da unidade que podem atender** —
+vínculo ativo na unidade com papel `resident_owner` ou `resident`
+e utilizador ativo (`RING_CANDIDATE_ROLES` em
+`backend/src/core/guest/guest.service.ts`). Dependentes não tocam
+(não abrem o portão); síndico, porteiro e administrador também não.
+Unidade sem nenhum morador disponível: a página guest mostra
+"Não há moradores disponíveis nesta unidade no momento"
+(`GET /guest/invitations/:token/availability?unitId=`, só o
+booleano) e `POST /guest/calls` responde 409 com a mesma mensagem
+— nunca toca para ninguém. Os endpoints que listavam moradores ao
+visitante foram removidos.
+
+Decisões técnicas:
+
+- **Sem migration.** A chamada para a unidade já existia no modelo
+  (`target_user_id` nulo, migration 0006): uma `call_sessions` por
+  chamada, `target_unit_id` preenchido, `answered_by_user_id` regista
+  quem atendeu. O histórico do morador marca `rangUnit: true`
+  quando a chamada tocou na unidade toda.
+- **Quem atende primeiro ganha, atomicamente.** O atendimento é o
+  UPDATE condicional a `status = 'ringing'` de sempre: dois
+  moradores a tocar em Atender ao mesmo tempo, exatamente um ganha
+  e o outro recebe ack `{ok: false, code: 'already-answered'}` — a
+  reivindicação acontece no banco, antes de qualquer negociação de
+  mídia. Só quem estava a tocar pode atender (403 para dependente,
+  outra unidade ou gestão); a sinalização do morador exige ser o
+  `answered_by_user_id`, por isso quem perdeu nunca entra na sala
+  WebRTC.
+- **Os outros param de tocar.** Ao atender, cancelar ou expirar, o
+  gateway emite `incoming-call-resolved` só para as salas dos
+  candidatos (`user:<tenantId>:<userId>` — o toque também só vai
+  para essas salas, nunca para o condomínio todo) e envia o push
+  FCM `incoming-call-canceled` (`{type, callId, status}`) para
+  apagar a notificação de quem estava com o app fechado, sem
+  enviar a quem atendeu.
+- **Recusar não cancela para os outros.** Com vários a tocar,
+  recusar só pára o toque de quem recusou; a chamada termina
+  recusada quando todos recusaram (recusas registadas em memória
+  no `CallService`, como os temporizadores de toque — um reinício
+  perde-as e a chamada expira pelo timeout). Com um só morador,
+  recusar termina logo, como antes. Recusar depois de outro
+  atender é idempotente e nunca derruba a conversa.
+- **Push compatível com apps antigos.** O payload da chamada
+  recebida não mudou (`targetUserId` vazio = chamada para a
+  unidade): um app antigo continua a tocar pelo push e a atender
+  normalmente. O que muda para ele: com o app aberto já não recebe
+  o toque por socket (não entra na sala de utilizador) e ignora o
+  push de cancelamento (tipo desconhecido) — a notificação fica até
+  interagir, e atender/recusar nessa altura já responde "já foi
+  atendida"/idempotente.
+- **Chamada dirigida legada.** Páginas guest antigas ainda podem
+  enviar `residentUserId` e a chamada continua dirigida a esse
+  morador, com as regras de antes.
+- **Pedido de visita.** Inalterado: um pedido `pending` por
+  tentativa de chamada, ao nível da unidade, nome genérico
+  "Visitante", para o painel do síndico/porteiro. A notificação
+  guardada da chamada é registada para cada morador que tocou.

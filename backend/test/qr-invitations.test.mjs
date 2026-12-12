@@ -445,17 +445,21 @@ function createFakeGlobalAdminPool(users, store) {
             .map((u) => ({ id: u.id, code: u.code, block_label: u.block_label }));
           return { rows, rowCount: rows.length };
         }
-        if (text.includes('guest:list-unit-residents')) {
+        if (text.includes('guest:ring-candidates')) {
           const [tenantId, unitId] = params;
-          const rank = { resident_owner: 0, resident: 1, dependent: 2, syndic: 3, org_admin: 4, doorman: 5 };
           const rows = store.memberships
-            .filter((m) => m.tenant_id === tenantId && m.unit_id === unitId && m.status === 'active')
+            .filter(
+              (m) =>
+                m.tenant_id === tenantId &&
+                m.unit_id === unitId &&
+                m.status === 'active' &&
+                (m.role === 'resident_owner' || m.role === 'resident'),
+            )
             .map((m) => {
               const user = users.find((u) => u.id === m.user_id);
-              return user && user.status === 'active' ? { user_id: user.id, full_name: user.full_name, role: m.role } : null;
+              return user && user.status === 'active' ? { user_id: user.id } : null;
             })
-            .filter(Boolean)
-            .sort((a, b) => (rank[a.role] ?? 6) - (rank[b.role] ?? 6) || a.full_name.localeCompare(b.full_name));
+            .filter(Boolean);
           return { rows, rowCount: rows.length };
         }
         if (text.includes('guest:insert-visit-request')) {
@@ -1013,36 +1017,47 @@ test('11. Unidades do convite da portaria: só as do próprio condomínio', asyn
   assert.equal(viaController.units.length, 2);
 });
 
-test('12. Moradores da unidade escolhida: só do condomínio do convite', async () => {
+test('12. Disponibilidade da unidade: sem nomes, só do condomínio do convite', async () => {
   const { guestService, orgToken, unitToken } = await makeOrgQrStack();
 
-  const { residents } = await guestService.listUnitResidentsForInvitation(orgToken, UNIT_A1);
-  assert.deepEqual(residents.map((r) => r.fullName), ['Ana Moradora']);
-  assert.equal(residents[0].role, 'resident_owner');
-
+  // Passo 5: o visitante não vê moradores — só se a unidade tem
+  // quem atenda.
+  assert.deepEqual(
+    await guestService.unitCallAvailability(orgToken, UNIT_A1),
+    { available: true },
+  );
   await assert.rejects(
-    () => guestService.listUnitResidentsForInvitation(orgToken, UNIT_B1),
+    () => guestService.unitCallAvailability(orgToken, UNIT_B1),
     (error) => error.status === 400,
     'unidade de outro condomínio é recusada',
   );
   await assert.rejects(
-    () => guestService.listUnitResidentsForInvitation(orgToken, 'não-um-uuid'),
+    () => guestService.unitCallAvailability(orgToken, 'não-um-uuid'),
     (error) => error.status === 400,
   );
-  // Convite de unidade: a unidade do convite serve; outra, não.
-  const own = await guestService.listUnitResidentsForInvitation(unitToken, UNIT_B1);
-  assert.deepEqual(own.residents.map((r) => r.fullName), ['Carla Moradora']);
   await assert.rejects(
-    () => guestService.listUnitResidentsForInvitation(unitToken, UNIT_A1),
+    () => guestService.unitCallAvailability(orgToken),
+    (error) => error.status === 400,
+    'convite da portaria exige unidade',
+  );
+  // Convite de unidade: sem unitId usa a do convite; outra, não.
+  assert.deepEqual(await guestService.unitCallAvailability(unitToken), {
+    available: true,
+  });
+  await assert.rejects(
+    () => guestService.unitCallAvailability(unitToken, UNIT_A1),
     (error) => error.status === 400,
   );
-  // O endpoint antigo sem unidade responde 404 no convite da portaria.
-  await assert.rejects(
-    () => guestService.listUnitResidents(orgToken),
-    (error) => error.status === 404,
+  // Candidatos ao toque: só moradores da unidade que podem atender.
+  assert.deepEqual(
+    await guestService.listRingCandidateUserIds(TENANT_A, UNIT_A1),
+    [RESIDENT_A1],
   );
-  const unitResidents = await guestService.listUnitResidents(unitToken);
-  assert.equal(unitResidents.residents.length, 1);
+  assert.deepEqual(
+    await guestService.listRingCandidateUserIds(TENANT_B, UNIT_A1),
+    [],
+    'isolamento: unidade de outro condomínio não tem candidatos aqui',
+  );
 });
 
 test('13. Pedido de visita: portaria exige unidade; unidade fica guardada', async () => {

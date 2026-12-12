@@ -175,6 +175,7 @@ test('CallService.createCall: cria a chamada em ringing e devolve o token uma sÃ
       organizationName: INVITATION.organizationName,
       unitCode: INVITATION.unitCode,
     }),
+    listRingCandidateUserIds: async () => [USER],
   };
   const service = new CallService(dbStub, {}, guestStub);
   const created = await service.createCall('convite-valido-123456', 'Maria Silva');
@@ -237,6 +238,7 @@ test('CallService.createCall: sem ponto QR configurado responde 409', async () =
       organizationName: INVITATION.organizationName,
       unitCode: INVITATION.unitCode,
     }),
+    listRingCandidateUserIds: async () => [USER],
   };
   const service = new CallService(dbStub, {}, guestStub);
   await assert.rejects(
@@ -319,15 +321,15 @@ test('CallService.answerCall: segundo atendimento recebe 409 (atendimento Ãºnico
   const session = {
     tenantId: TENANT,
     userId: USER,
-    role: 'syndic',
-    unitId: null,
+    role: 'resident',
+    unitId: UNIT,
   };
   const authStub = {
     withNeonValidatedSession: async (_token, operation) =>
       operation(
         fakeExecutor(async (text) => {
           if (text.includes('FROM moravoz_core.organization_memberships')) {
-            return { rows: [{ id: 'mem-1' }] };
+            return { rows: [{ id: 'mem-1', role: 'resident', unit_id: UNIT }] };
           }
           if (text.includes("SET status = 'answered'")) {
             return { rows: [] };
@@ -340,6 +342,8 @@ test('CallService.answerCall: segundo atendimento recebe 409 (atendimento Ãºnico
                   tenant_id: TENANT,
                   qr_call_point_id: 'qr-1',
                   target_unit_id: UNIT,
+                  target_user_id: null,
+                  answered_by_user_id: 'outro-morador',
                   status: 'answered',
                   visitor_display_name: 'Maria Silva',
                   webrtc_room_id: 'call-abcdefabcdefabcdefabcdef',
@@ -377,6 +381,8 @@ test('CallService.markMissed: marca ringing como missed e devolve null quando jÃ
                     id: 'call-1',
                     tenant_id: TENANT,
                     webrtc_room_id: 'call-abcdefabcdefabcdefabcdef',
+                    target_unit_id: UNIT,
+                    target_user_id: null,
                   },
                 ],
               }
@@ -392,6 +398,8 @@ test('CallService.markMissed: marca ringing como missed e devolve null quando jÃ
     tenantId: TENANT,
     status: 'missed',
     endReason: 'timeout',
+    targetUnitId: UNIT,
+    targetUserId: null,
   });
   assert.equal(await service.markMissed('call-1'), null);
 });
@@ -427,7 +435,7 @@ test('GateService.openGate: regista device_offline e devolve o comando auditado'
       operation(
         fakeExecutor(async (text, params) => {
           if (text.includes('FROM moravoz_core.organization_memberships')) {
-            return { rows: [{ id: 'mem-1' }] };
+            return { rows: [{ id: 'mem-1', role: 'syndic', unit_id: UNIT }] };
           }
           if (text.includes('FROM moravoz_core.gate_devices')) {
             return {
@@ -494,7 +502,7 @@ test('GateService.openGate: morador sem chamada regista resident_app (nÃ£o web_a
       operation(
         fakeExecutor(async (text, params) => {
           if (text.includes('FROM moravoz_core.organization_memberships')) {
-            return { rows: [{ id: 'mem-1' }] };
+            return { rows: [{ id: 'mem-1', role: 'resident', unit_id: UNIT }] };
           }
           if (text.includes('FROM moravoz_core.gate_devices')) {
             return {

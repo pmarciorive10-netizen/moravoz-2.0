@@ -57,6 +57,24 @@ export interface MulticastMessageSender {
 /** Tipo da mensagem de chamada (`data` só aceita strings no FCM). */
 export const INCOMING_CALL_MESSAGE_TYPE = 'incoming-call';
 
+/**
+ * Tipo da mensagem que apaga o toque nos outros moradores (passo
+ * 5): quando um morador atende, o visitante cancela ou o toque
+ * expira, os restantes recebem esta mensagem e o app apaga a
+ * notificação da chamada. Apps antigos não conhecem o tipo e
+ * ignoram-na sem falhar (o parser devolve `null`) — a notificação
+ * antiga fica até o morador interagir, e atender/recusar nessa
+ * altura já responde "já foi atendida"/idempotente.
+ */
+export const CALL_RESOLVED_MESSAGE_TYPE = 'incoming-call-canceled';
+
+/** Chamada resolvida, na forma que o push de cancelamento precisa. */
+export interface CallResolvedPush {
+  readonly callId: string;
+  /** Como a chamada resolveu: `answered`, `canceled` ou `missed`. */
+  readonly status: string;
+}
+
 /** TTL do push (60 s, igual ao tempo de toque da chamada). */
 export const INCOMING_CALL_PUSH_TTL_MS = 60_000;
 
@@ -78,6 +96,22 @@ export function buildIncomingCallData(
     organizationName: call.organizationName,
     targetUserId: call.targetUserId ?? '',
     createdAt: call.createdAt,
+  };
+}
+
+/**
+ * Monta o `data` da mensagem FCM que apaga o toque de uma chamada
+ * resolvida nos outros moradores. Função pura: o app distingue-a
+ * pelo `type` e apaga a notificação com id `callId` — ver
+ * `apps/mobile/src/services/push-notifications.ts`.
+ */
+export function buildCallResolvedData(
+  resolved: CallResolvedPush,
+): Record<string, string> {
+  return {
+    type: CALL_RESOLVED_MESSAGE_TYPE,
+    callId: resolved.callId,
+    status: resolved.status,
   };
 }
 
@@ -134,6 +168,34 @@ export class FirebaseMessagingService {
     tokens: readonly string[],
     call: IncomingCallPush,
   ): Promise<MulticastSendResult> {
+    return this.sendDataMessage(
+      tokens,
+      buildIncomingCallData(call),
+      call.callId,
+    );
+  }
+
+  /**
+   * Envia a mensagem `data` que apaga o toque de uma chamada
+   * resolvida nos moradores que ainda estavam a tocar (passo 5).
+   * Mesma forma e fail-safe do envio da chamada recebida.
+   */
+  async sendCallResolvedMessage(
+    tokens: readonly string[],
+    resolved: CallResolvedPush,
+  ): Promise<MulticastSendResult> {
+    return this.sendDataMessage(
+      tokens,
+      buildCallResolvedData(resolved),
+      resolved.callId,
+    );
+  }
+
+  private async sendDataMessage(
+    tokens: readonly string[],
+    data: Record<string, string>,
+    callId: string,
+  ): Promise<MulticastSendResult> {
     const empty: MulticastSendResult = {
       successCount: 0,
       failureCount: 0,
@@ -149,7 +211,7 @@ export class FirebaseMessagingService {
     try {
       const response = await messaging.sendEachForMulticast({
         tokens,
-        data: buildIncomingCallData(call),
+        data,
         android: { priority: 'high', ttl: INCOMING_CALL_PUSH_TTL_MS },
       });
       const invalidTokens = tokens.filter(
@@ -166,7 +228,7 @@ export class FirebaseMessagingService {
       this.logger.warn(
         'FirebaseMessaging',
         'Falha ao enviar o push da chamada (a chamada continua por Socket.IO).',
-        { callId: call.callId },
+        { callId },
       );
       return empty;
     }

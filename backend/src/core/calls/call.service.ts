@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -11,6 +12,7 @@ import type { QueryExecutor } from '../database/database.types';
 import {
   GENERIC_INVITATION_FAILURE_MESSAGE,
   GuestService,
+  RING_CANDIDATE_ROLES,
 } from '../guest/guest.service';
 import { isValidVisitorName } from '../guest/guest-token';
 import {
@@ -35,8 +37,20 @@ export interface CallCreated {
   readonly unitCode: string;
   /** Unidade chamada (o push usa-a quando a chamada não é dirigida). */
   readonly targetUnitId: string;
-  /** Morador escolhido pelo visitante (nulo = chamada para a unidade). */
+  /**
+   * Morador-alvo de uma chamada dirigida (legado: páginas guest
+   * antigas ainda podem dirigir a chamada a um morador). `null` =
+   * chamada para a unidade: toca em todos os moradores da unidade
+   * que podem atender (passo 5).
+   */
   readonly targetUserId: string | null;
+  /**
+   * Quem recebe o toque (ids internos — o controlador retira este
+   * campo da resposta ao visitante): o morador-alvo numa chamada
+   * dirigida, ou todos os moradores da unidade com papel
+   * `resident_owner`/`resident` numa chamada para a unidade.
+   */
+  readonly candidateUserIds: readonly string[];
   readonly status: 'ringing';
   readonly createdAt: string;
   readonly ringTimeoutSeconds: number;
@@ -52,6 +66,10 @@ export interface GuestCallLookup {
   readonly unitCode: string;
   readonly unitBlock: string | null;
   readonly targetUnitId: string | null;
+  /** Morador-alvo (chamada dirigida legada); `null` = chamada para a unidade. */
+  readonly targetUserId: string | null;
+  /** Quem atendeu (só depois do atendimento); a sinalização do morador exige-o. */
+  readonly answeredByUserId: string | null;
   readonly qrCallPointId: string;
 }
 
@@ -73,6 +91,33 @@ export interface EndedCall {
   readonly tenantId: string;
   readonly status: 'canceled' | 'ended' | 'missed';
   readonly endReason: CallEndReason;
+  /** Unidade chamada (para avisar quem estava a tocar). */
+  readonly targetUnitId: string | null;
+  /** Morador-alvo (chamada dirigida legada); `null` = chamada para a unidade. */
+  readonly targetUserId: string | null;
+}
+
+/**
+ * Resultado de uma recusa pelo morador (passo 5). Numa chamada para
+ * a unidade com vários moradores a tocar, recusar só pára o toque
+ * de quem recusou: a chamada continua a tocar nos outros
+ * (`stillRinging: true`, `ended: null`) e só termina recusada
+ * quando TODOS os que podiam atender recusaram — ou quando o
+ * visitante cancela, alguém atende ou o toque expira. Com um só
+ * morador (ou chamada dirigida), recusar termina logo a chamada,
+ * como antes.
+ */
+export interface DeclineOutcome {
+  /** A chamada encerrada, quando a recusa a terminou; `null` nos outros casos. */
+  readonly ended: EndedCall | null;
+  /** A recusa foi registada e a chamada continua a tocar nos outros moradores. */
+  readonly stillRinging: boolean;
+  /** Quem estava a tocar (para avisar os restantes quando termina). */
+  readonly candidateUserIds: readonly string[];
+  readonly tenantId: string;
+  readonly roomId: string;
+  readonly targetUnitId: string | null;
+  readonly targetUserId: string | null;
 }
 
 /** Resultado de uma chamada terminada, no histórico do morador. */
@@ -102,6 +147,15 @@ export interface CallHistoryEntry {
   readonly unitBlock: string | null;
   readonly startedAt: string;
   readonly durationSeconds: number | null;
+  /**
+   * A chamada tocou na unidade toda (passo 5), em vez de dirigida a
+   * um morador. Quem atendeu fica registado em
+   * `answered_by_user_id` na tabela; no histórico do próprio
+   * morador, uma chamada da unidade só aparece quando foi ele que
+   * atendeu (os outros moradores veem o evento na lista de
+   * notificações, não no histórico).
+   */
+  readonly rangUnit: boolean;
 }
 
 /** Linha de `call_sessions` lida do banco (só os campos necessários). */
@@ -110,6 +164,8 @@ interface CallSessionRow {
   readonly tenant_id: string;
   readonly qr_call_point_id: string;
   readonly target_unit_id: string | null;
+  readonly target_user_id: string | null;
+  readonly answered_by_user_id: string | null;
   readonly status: string;
   readonly visitor_display_name: string | null;
   readonly webrtc_room_id: string;
@@ -117,11 +173,20 @@ interface CallSessionRow {
   readonly unit_block: string | null;
 }
 
+/** Vínculo ativo da sessão (o que fica registado como atendente). */
+interface ActiveMembership {
+  readonly id: string;
+  readonly role: string;
+  readonly unitId: string | null;
+}
+
 const CALL_BY_ID_SQL = `
   SELECT c.id AS id,
          c.tenant_id AS tenant_id,
          c.qr_call_point_id AS qr_call_point_id,
          c.target_unit_id AS target_unit_id,
+         c.target_user_id AS target_user_id,
+         c.answered_by_user_id AS answered_by_user_id,
          c.status AS status,
          c.visitor_display_name AS visitor_display_name,
          c.webrtc_room_id AS webrtc_room_id,
@@ -139,6 +204,8 @@ const CALL_BY_GUEST_TOKEN_SQL = `
          c.tenant_id AS tenant_id,
          c.qr_call_point_id AS qr_call_point_id,
          c.target_unit_id AS target_unit_id,
+         c.target_user_id AS target_user_id,
+         c.answered_by_user_id AS answered_by_user_id,
          c.status AS status,
          c.visitor_display_name AS visitor_display_name,
          c.webrtc_room_id AS webrtc_room_id,
@@ -166,6 +233,7 @@ const CALL_HISTORY_SQL = `
          c.visitor_display_name AS visitor_display_name,
          c.status AS status,
          c.end_reason AS end_reason,
+         c.target_user_id AS target_user_id,
          c.ring_started_at AS ring_started_at,
          c.answered_at AS answered_at,
          c.ended_at AS ended_at,
@@ -189,6 +257,7 @@ interface CallHistoryRow {
   readonly visitor_display_name: string | null;
   readonly status: string;
   readonly end_reason: string | null;
+  readonly target_user_id: string | null;
   readonly ring_started_at: Date | string;
   readonly answered_at: Date | string | null;
   readonly ended_at: Date | string | null;
@@ -232,6 +301,16 @@ const QR_POINT_FOR_UNIT_SQL = `
  */
 @Injectable()
 export class CallService {
+  /**
+   * Recusas registadas por chamada a tocar na unidade (passo 5):
+   * quem já recusou, para a chamada só terminar recusada quando
+   * todos os que podiam atender recusarem. Em memória, como os
+   * temporizadores de toque do gateway (instância única): um
+   * reinício perde as recusas registadas e a chamada expira pelo
+   * timeout de toque — nunca fica a tocar para sempre.
+   */
+  private readonly declinesByCallId = new Map<string, Set<string>>();
+
   constructor(
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
@@ -240,9 +319,13 @@ export class CallService {
 
   /**
    * Cria uma chamada em `ringing` a partir de um convite válido.
-   * Com `residentUserId`, a chamada é dirigida a esse morador da
-   * unidade (só ele atende — ver o trigger de `call_sessions`); sem
-   * ele, a chamada vai para a unidade, como antes.
+   * Sem `residentUserId` (o fluxo atual, passo 5), a chamada é para
+   * a UNIDADE: toca em todos os moradores da unidade que podem
+   * atender (`resident_owner`/`resident` ativos) e quem atender
+   * primeiro fica com ela. Unidade sem nenhum morador disponível
+   * responde 409 legível em vez de tocar para ninguém. Com
+   * `residentUserId` (páginas guest antigas), a chamada continua
+   * dirigida a esse morador da unidade, como antes.
    * Com `unitId`, resolve-se a unidade do convite da portaria
    * (obrigatória aí; proibida divergir da unidade do convite de
    * unidade — ver `GuestService.resolveInvitationUnit`).
@@ -277,6 +360,22 @@ export class CallService {
     ) {
       throw new BadRequestException(
         'Morador inválido para esta unidade.',
+      );
+    }
+    // Quem recebe o toque: o alvo, numa chamada dirigida legada; ou
+    // todos os moradores da unidade que podem atender, numa chamada
+    // para a unidade. Sem ninguém disponível, a chamada nem nasce —
+    // o visitante vê o estado claro em vez de esperar por ninguém.
+    const candidateUserIds =
+      targetUserId !== null
+        ? [targetUserId]
+        : await this.guestService.listRingCandidateUserIds(
+            invitation.tenantId,
+            invitation.unitId,
+          );
+    if (candidateUserIds.length === 0) {
+      throw new ConflictException(
+        'Não há moradores disponíveis nesta unidade no momento.',
       );
     }
     const guestSessionToken = generateGuestSessionToken();
@@ -324,6 +423,7 @@ export class CallService {
       unitCode: invitation.unitCode,
       targetUnitId: invitation.unitId,
       targetUserId,
+      candidateUserIds,
       status: 'ringing',
       createdAt: toIsoString(created.ring_started_at),
       ringTimeoutSeconds: Math.round(RING_TIMEOUT_MS / 1000),
@@ -354,6 +454,8 @@ export class CallService {
       unitCode: row.unit_code ?? '',
       unitBlock: row.unit_block,
       targetUnitId: row.target_unit_id,
+      targetUserId: row.target_user_id,
+      answeredByUserId: row.answered_by_user_id,
       qrCallPointId: row.qr_call_point_id,
     };
   }
@@ -383,6 +485,8 @@ export class CallService {
           unitCode: row.unit_code ?? '',
           unitBlock: row.unit_block,
           targetUnitId: row.target_unit_id,
+          targetUserId: row.target_user_id,
+          answeredByUserId: row.answered_by_user_id,
           qrCallPointId: row.qr_call_point_id,
         };
       },
@@ -421,16 +525,23 @@ export class CallService {
           unitBlock: row.unit_block,
           startedAt: toIsoString(row.ring_started_at),
           durationSeconds: row.duration_seconds,
+          rangUnit: row.target_user_id === null,
         }));
       },
     );
   }
 
   /**
-   * Atende uma chamada (`ringing` -> `answered`). A validação do papel
-   * e da unidade do atendente é feita pelo trigger da tabela; a
-   * concorrência é resolvida pelo UPDATE condicional ao estado
-   * `ringing` (o segundo atendimento recebe 409).
+   * Atende uma chamada (`ringing` -> `answered`). Numa chamada para
+   * a unidade (passo 5), só atende quem estava a tocar: vínculo
+   * ativo na unidade chamada com papel `resident_owner`/`resident`
+   * — dependente, morador de outra unidade e gestão não atendem
+   * (403). Numa chamada dirigida legada, só o morador-alvo (o
+   * trigger da tabela também o impõe). A concorrência entre dois
+   * moradores a atender ao mesmo tempo é resolvida pelo UPDATE
+   * condicional ao estado `ringing`: exatamente um ganha e o outro
+   * recebe 409 "já foi atendida" — a reivindicação é atómica no
+   * banco, antes de qualquer negociação de mídia.
    */
   async answerCall(
     rawToken: string,
@@ -444,10 +555,19 @@ export class CallService {
     return this.authSessionService.withNeonValidatedSession(
       rawToken,
       async (executor, session: VerifiedAuthSession) => {
-        const membershipId = await this.findActiveMembershipId(
+        const current = await this.readCallRow(
+          executor,
+          session.tenantId,
+          callId,
+        );
+        if (!current) {
+          throw new NotFoundException('Chamada não encontrada.');
+        }
+        const membership = await this.findActiveMembership(
           executor,
           session,
         );
+        this.assertCanAnswer(current, session, membership);
         const updated = await executor.query(
           `UPDATE moravoz_core.call_sessions
               SET status = 'answered',
@@ -463,7 +583,7 @@ export class CallService {
             session.tenantId,
             callId,
             session.userId,
-            membershipId,
+            membership.id,
             label,
           ],
         );
@@ -475,22 +595,22 @@ export class CallService {
             }
           | undefined;
         if (row) {
-          const call = await this.readCallRow(executor, session.tenantId, callId);
+          this.declinesByCallId.delete(callId);
           return {
             callId: row.id,
             roomId: row.webrtc_room_id,
             tenantId: session.tenantId,
             visitorName: row.visitor_display_name,
-            unitCode: call?.unit_code ?? '',
-            unitBlock: call?.unit_block ?? null,
+            unitCode: current.unit_code ?? '',
+            unitBlock: current.unit_block ?? null,
             status: 'answered' as const,
           };
         }
-        const current = await this.readCallRow(executor, session.tenantId, callId);
-        if (!current) {
+        const after = await this.readCallRow(executor, session.tenantId, callId);
+        if (!after) {
           throw new NotFoundException('Chamada não encontrada.');
         }
-        if (current.status === 'answered') {
+        if (after.status === 'answered') {
           throw new ConflictException('A chamada já foi atendida.');
         }
         throw new ConflictException('A chamada já terminou.');
@@ -498,7 +618,69 @@ export class CallService {
     );
   }
 
-  /** Encerra uma chamada pelo morador (`ringing` -> `canceled`, `answered` -> `ended`). */
+  /**
+   * Quem pode atender: chamada dirigida legada, só o alvo; chamada
+   * para a unidade, só quem estava a tocar (vínculo da sessão na
+   * unidade chamada, papel de morador que abre o portão). O vínculo
+   * da sessão é o que fica registado como atendente, por isso é ele
+   * que tem de pertencer à unidade — o app entra como morador
+   * (passo 1), por isso o vínculo certo é o da sessão.
+   */
+  private assertCanAnswer(
+    call: CallSessionRow,
+    session: VerifiedAuthSession,
+    membership: ActiveMembership,
+  ): void {
+    if (call.target_user_id !== null) {
+      if (call.target_user_id !== session.userId) {
+        throw new ForbiddenException(
+          'Esta chamada é para outro morador.',
+        );
+      }
+      return;
+    }
+    if (
+      membership.unitId !== call.target_unit_id ||
+      !(RING_CANDIDATE_ROLES as readonly string[]).includes(membership.role)
+    ) {
+      throw new ForbiddenException(
+        'Esta chamada é para os moradores da unidade.',
+      );
+    }
+  }
+
+  /**
+   * Recusa uma chamada a tocar (passo 5). Quem pode recusar é quem
+   * estava a tocar: o alvo, numa chamada dirigida legada; um
+   * morador da unidade com papel de atendimento, numa chamada para
+   * a unidade. Morador de outra unidade responde 403 — recusar a
+   * chamada dos outros nunca a termina.
+   *
+   * Com vários moradores a tocar, a recusa só pára o toque de quem
+   * recusou (`stillRinging`); a chamada termina recusada quando
+   * todos recusaram. Com um só, termina logo, como antes. Se outro
+   * morador já atendeu, recusar é idempotente (`ended: null`,
+   * `stillRinging: false`) — o botão Recusar da notificação pode
+   * chegar depois do atendimento e nunca derruba a conversa.
+   */
+  async declineCall(
+    rawToken: string,
+    callId: string,
+  ): Promise<DeclineOutcome> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session: VerifiedAuthSession) =>
+        this.declineWithin(executor, session, callId),
+    );
+  }
+
+  /**
+   * Desliga uma chamada pelo morador: a tocar, equivale a recusar
+   * (com vários a tocar, só pára o toque de quem desligou);
+   * atendida, só quem atendeu desliga (`answered` -> `ended`).
+   * Devolve a chamada encerrada, ou `null` quando continua a tocar
+   * nos outros ou já tinha terminado.
+   */
   async endCallAsResident(
     rawToken: string,
     callId: string,
@@ -506,13 +688,91 @@ export class CallService {
     return this.authSessionService.withNeonValidatedSession(
       rawToken,
       async (executor, session: VerifiedAuthSession) => {
-        const current = await this.readCallRow(executor, session.tenantId, callId);
+        const current = await this.readCallRow(
+          executor,
+          session.tenantId,
+          callId,
+        );
         if (!current) {
           throw new NotFoundException('Chamada não encontrada.');
+        }
+        if (current.status === 'ringing') {
+          const outcome = await this.declineWithin(
+            executor,
+            session,
+            callId,
+            current,
+          );
+          return outcome.ended;
+        }
+        if (
+          current.status === 'answered' &&
+          current.answered_by_user_id !== session.userId
+        ) {
+          throw new ForbiddenException(
+            'Só quem atendeu pode desligar a chamada.',
+          );
         }
         return this.transitionToEnded(executor, current, 'resident');
       },
     );
+  }
+
+  private async declineWithin(
+    executor: QueryExecutor,
+    session: VerifiedAuthSession,
+    callId: string,
+    knownCurrent?: CallSessionRow,
+  ): Promise<DeclineOutcome> {
+    const current =
+      knownCurrent ??
+      (await this.readCallRow(executor, session.tenantId, callId));
+    if (!current) {
+      throw new NotFoundException('Chamada não encontrada.');
+    }
+    const base = {
+      tenantId: current.tenant_id,
+      roomId: current.webrtc_room_id,
+      targetUnitId: current.target_unit_id,
+      targetUserId: current.target_user_id,
+    };
+    if (current.status !== 'ringing') {
+      // Já atendida por outro morador ou terminada: recusar não faz
+      // nada (idempotente) e nunca derruba a conversa.
+      return { ended: null, stillRinging: false, candidateUserIds: [], ...base };
+    }
+    const membership = await this.findActiveMembership(executor, session);
+    this.assertCanAnswer(current, session, membership);
+    const candidateUserIds =
+      current.target_user_id !== null
+        ? [current.target_user_id]
+        : current.target_unit_id !== null
+          ? await this.guestService.listRingCandidateUserIds(
+              current.tenant_id,
+              current.target_unit_id,
+            )
+          : [session.userId];
+    const declined = this.declinesByCallId.get(callId) ?? new Set<string>();
+    declined.add(session.userId);
+    this.declinesByCallId.set(callId, declined);
+    const everyoneDeclined = candidateUserIds.every((userId) =>
+      declined.has(userId),
+    );
+    if (!everyoneDeclined) {
+      return {
+        ended: null,
+        stillRinging: true,
+        candidateUserIds,
+        ...base,
+      };
+    }
+    const ended = await this.transitionToEnded(executor, current, 'resident');
+    return {
+      ended,
+      stillRinging: false,
+      candidateUserIds,
+      ...base,
+    };
   }
 
   /** Encerra uma chamada pelo visitante (`ringing` -> `canceled`, `answered` -> `ended`). */
@@ -554,6 +814,8 @@ export class CallService {
                   c.tenant_id AS tenant_id,
                   c.qr_call_point_id AS qr_call_point_id,
                   c.target_unit_id AS target_unit_id,
+                  c.target_user_id AS target_user_id,
+                  c.answered_by_user_id AS answered_by_user_id,
                   c.status AS status,
                   c.visitor_display_name AS visitor_display_name,
                   c.webrtc_room_id AS webrtc_room_id,
@@ -590,21 +852,30 @@ export class CallService {
                   end_reason = 'timeout'
             WHERE id = $1
               AND status = 'ringing'
-            RETURNING id, tenant_id, webrtc_room_id`,
+            RETURNING id, tenant_id, webrtc_room_id, target_unit_id, target_user_id`,
           [callId],
         );
         const row = updated.rows[0] as
-          | { id: string; tenant_id: string; webrtc_room_id: string }
+          | {
+              id: string;
+              tenant_id: string;
+              webrtc_room_id: string;
+              target_unit_id: string | null;
+              target_user_id: string | null;
+            }
           | undefined;
         if (!row) {
           return null;
         }
+        this.declinesByCallId.delete(callId);
         return {
           callId: row.id,
           roomId: row.webrtc_room_id,
           tenantId: row.tenant_id,
           status: 'missed' as const,
           endReason: 'timeout' as const,
+          targetUnitId: row.target_unit_id,
+          targetUserId: row.target_user_id,
         };
       },
     );
@@ -619,12 +890,12 @@ export class CallService {
     return (result.rows[0] as CallSessionRow | undefined) ?? null;
   }
 
-  private async findActiveMembershipId(
+  private async findActiveMembership(
     executor: QueryExecutor,
     session: VerifiedAuthSession,
-  ): Promise<string> {
+  ): Promise<ActiveMembership> {
     const result = await executor.query(
-      `SELECT id
+      `SELECT id, role, unit_id
          FROM moravoz_core.organization_memberships
         WHERE tenant_id = $1
           AND user_id = $2
@@ -632,11 +903,13 @@ export class CallService {
           AND status = 'active'`,
       [session.tenantId, session.userId, session.role],
     );
-    const row = result.rows[0] as { id: string } | undefined;
+    const row = result.rows[0] as
+      | { id: string; role: string; unit_id: string | null }
+      | undefined;
     if (!row) {
       throw new NotFoundException('Chamada não encontrada.');
     }
-    return row.id;
+    return { id: row.id, role: row.role, unitId: row.unit_id };
   }
 
   private async transitionToEnded(
@@ -671,12 +944,15 @@ export class CallService {
     if (!row) {
       return null;
     }
+    this.declinesByCallId.delete(current.id);
     return {
       callId: row.id,
       roomId: row.webrtc_room_id,
       tenantId: current.tenant_id,
       status: transition.status,
       endReason: transition.endReason,
+      targetUnitId: current.target_unit_id,
+      targetUserId: current.target_user_id,
     };
   }
 }

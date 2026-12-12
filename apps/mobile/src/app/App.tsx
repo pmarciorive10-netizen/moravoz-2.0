@@ -27,7 +27,7 @@
 // ===========================================================================
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, View } from 'react-native';
+import { ActivityIndicator, AppState, Text, View } from 'react-native';
 import type { Socket } from 'socket.io-client';
 import {
   RTCIceCandidate,
@@ -73,6 +73,7 @@ import {
   getInitialPushCall,
   readPendingAutoAccept,
   registerCurrentPushToken,
+  subscribeToPushCallCancellations,
   subscribeToPushCalls,
   unregisterCurrentPushToken,
   type PushCallDelivery,
@@ -132,6 +133,8 @@ export function App() {
   // e o efeito de auto-accept).
   const [acceptQueued, setAcceptQueued] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
+  // Aviso breve na tela inicial (outro morador atendeu primeiro).
+  const [callNotice, setCallNotice] = useState<string | null>(null);
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -146,6 +149,11 @@ export function App() {
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const activeCallRef = useRef<IncomingCallEvent | null>(null);
+  // Espelhos para os eventos fora do render (resolved/cancelamento):
+  // saber se a chamada resolvida é a que está a tocar neste aparelho
+  // e se este morador está a tentar atender (corrida do passo 5).
+  const incomingCallRef = useRef<IncomingCallEvent | null>(null);
+  const acceptingRef = useRef(false);
   const tokenRef = useRef<string | null>(null);
   // Espelho da tela atual, para as entregas do push (que chegam fora
   // do render) saberem se já podem mostrar a chamada recebida.
@@ -264,6 +272,17 @@ export function App() {
     ) {
       return;
     }
+    // Chamada para a unidade: o servidor só emite para quem está a
+    // tocar, mas confirmar aqui também — um toque que não é para
+    // este morador nunca mostra a tela.
+    if (
+      event.targetUserIds &&
+      event.targetUserIds.length > 0 &&
+      userIdRef.current &&
+      !event.targetUserIds.includes(userIdRef.current)
+    ) {
+      return;
+    }
     void cancelIncomingCallNotification(event.callId);
     setIncomingCall((current) => current ?? event);
     const currentScreen = screenRef.current;
@@ -320,6 +339,38 @@ export function App() {
     [showIncomingCall],
   );
 
+  /**
+   * A chamada que estava a tocar neste aparelho resolveu noutro
+   * lado (outro morador atendeu, o visitante cancelou ou expirou):
+   * fechar a tela de toque e, quando foi outro morador que
+   * atendeu, mostrar um aviso breve. Se este morador está a tentar
+   * atender (corrida), quem avisa é a resposta do atendimento —
+   * aqui não se mostra nada para não duplicar.
+   */
+  const dismissIncomingCall = useCallback(
+    (callId: string, status: string) => {
+      void cancelIncomingCallNotification(callId);
+      resolvedCallIdsRef.current.add(callId);
+      const wasRingingHere = incomingCallRef.current?.callId === callId;
+      setIncomingCall((current) =>
+        current && current.callId === callId ? null : current,
+      );
+      setAcceptQueued(false);
+      if (pendingAutoAcceptRef.current === callId) {
+        pendingAutoAcceptRef.current = null;
+      }
+      if (wasRingingHere) {
+        setScreen((current) =>
+          current === 'incoming' ? 'home' : current,
+        );
+        if (status === 'answered' && !acceptingRef.current) {
+          setCallNotice('A chamada foi atendida por outro morador.');
+        }
+      }
+    },
+    [],
+  );
+
   const connectCallSocket = useCallback(
     (jwt: string) => {
       if (socketRef.current) {
@@ -369,13 +420,7 @@ export function App() {
       socket.on(
         'incoming-call-resolved',
         (event: IncomingCallResolvedEvent) => {
-          void cancelIncomingCallNotification(event.callId);
-          resolvedCallIdsRef.current.add(event.callId);
-          setIncomingCall((current) =>
-            current && current.callId === event.callId ? null : current,
-          );
-          setAcceptQueued(false);
-          setScreen((current) => (current === 'incoming' ? 'home' : current));
+          dismissIncomingCall(event.callId, event.status);
         },
       );
       socket.on('call-signal', async (event: CallSignalEvent) => {
@@ -430,8 +475,26 @@ export function App() {
       });
       socket.on('connect_error', () => setSignalingConnected(false));
     },
-    [endCallLocally, showIncomingCall],
+    [endCallLocally, showIncomingCall, dismissIncomingCall],
   );
+
+  // Espelhos da chamada a tocar e do atendimento em curso, para os
+  // eventos de resolução fora do render.
+  useEffect(() => {
+    incomingCallRef.current = incomingCall;
+  }, [incomingCall]);
+  useEffect(() => {
+    acceptingRef.current = accepting;
+  }, [accepting]);
+
+  // O aviso breve desaparece sozinho ao fim de alguns segundos.
+  useEffect(() => {
+    if (!callNotice) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setCallNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [callNotice]);
 
   // Espelho da tela atual para as entregas do push, que chegam fora
   // do render (ver showIncomingCall).
@@ -476,13 +539,24 @@ export function App() {
     const unsubscribe = subscribeToPushCalls((delivery) => {
       handlePushDelivery(delivery);
     });
+    // Chamada resolvida noutro morador com o app aberto: fechar a
+    // tela de toque (o socket também avisa; os dois caminhos são
+    // idempotentes).
+    const unsubscribeCancellations = subscribeToPushCallCancellations(
+      (cancellation) => {
+        dismissIncomingCall(cancellation.callId, cancellation.status);
+      },
+    );
     void getInitialPushCall().then((delivery) => {
       if (delivery) {
         handlePushDelivery(delivery);
       }
     });
-    return unsubscribe;
-  }, [showIncomingCall, handlePushDelivery]);
+    return () => {
+      unsubscribe();
+      unsubscribeCancellations();
+    };
+  }, [showIncomingCall, handlePushDelivery, dismissIncomingCall]);
 
   // O app voltou ao primeiro plano depois de o morador tocar em
   // "Atender" na notificação com o app em segundo plano: nesse
@@ -685,15 +759,18 @@ export function App() {
     setAcceptQueued(false);
     setCallError(null);
     setCallEndMessage(null);
+    setCallNotice(null);
     setGateResult(null);
     setGateError(null);
     setAccepting(true);
+    acceptingRef.current = true;
     const permitted = await requestCallPermissions();
     if (!permitted) {
       setCallError(
         'A chamada precisa da permissão da câmara e do microfone. Ative nas definições do aparelho e tente de novo.',
       );
       setAccepting(false);
+      acceptingRef.current = false;
       return;
     }
     let stream: MediaStream;
@@ -704,6 +781,7 @@ export function App() {
         'Não foi possível usar a câmara e o microfone. Verifique as permissões e tente de novo.',
       );
       setAccepting(false);
+      acceptingRef.current = false;
       return;
     }
     localStreamRef.current = stream;
@@ -716,9 +794,27 @@ export function App() {
       { callId: call.callId },
       (ack: CallAck) => {
         setAccepting(false);
+        acceptingRef.current = false;
         if (!ack.ok) {
-          setCallError(ack.error ?? 'Não foi possível atender a chamada.');
           cleanupCallMedia();
+          if (ack.code === 'already-answered') {
+            // Outro morador atendeu primeiro: fechar a tela de
+            // toque com um aviso breve, sem ficar preso a ligar.
+            resolvedCallIdsRef.current.add(call.callId);
+            void cancelIncomingCallNotification(call.callId);
+            setIncomingCall(null);
+            setCallNotice('A chamada foi atendida por outro morador.');
+            setScreen('home');
+            return;
+          }
+          if (ack.code === 'already-ended') {
+            resolvedCallIdsRef.current.add(call.callId);
+            void cancelIncomingCallNotification(call.callId);
+            setIncomingCall(null);
+            setScreen('home');
+            return;
+          }
+          setCallError(ack.error ?? 'Não foi possível atender a chamada.');
           return;
         }
         activeCallRef.current = call;
@@ -849,10 +945,17 @@ export function App() {
   }
 
   return (
-    <HomeScreen
-      token={token}
-      signalingConnected={signalingConnected}
-      onLogout={handleLogout}
-    />
+    <View style={styles.homeRoot}>
+      <HomeScreen
+        token={token}
+        signalingConnected={signalingConnected}
+        onLogout={handleLogout}
+      />
+      {callNotice ? (
+        <View style={styles.callNotice} pointerEvents="none">
+          <Text style={styles.callNoticeText}>{callNotice}</Text>
+        </View>
+      ) : null}
+    </View>
   );
 }

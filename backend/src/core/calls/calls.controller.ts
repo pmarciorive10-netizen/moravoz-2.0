@@ -70,7 +70,7 @@ export class CallsController {
   async createCall(
     @Req() request: GuestRequestLike,
     @Body() body: unknown,
-  ): Promise<CallCreated> {
+  ): Promise<Omit<CallCreated, 'candidateUserIds'>> {
     this.guestRateLimiter.check(clientIp(request));
     const { token, visitorName, residentUserId, unitId } = body as {
       token?: unknown;
@@ -89,9 +89,13 @@ export class CallsController {
       unitId,
     );
     this.callsGateway.notifyIncomingCall(created);
-    // Push FCM ao morador-alvo (acorda o app fechado/em segundo plano).
-    // Sem esperar: o envio nunca atrasa nem falha esta resposta.
+    // Push FCM a quem recebe o toque (acorda o app fechado/em
+    // segundo plano). Sem esperar: o envio nunca atrasa nem falha
+    // esta resposta.
     void this.pushService.sendIncomingCall(created);
-    return created;
+    // Os ids de quem está a tocar são internos: nunca vão para o
+    // visitante.
+    const { candidateUserIds: _candidateUserIds, ...publicCall } = created;
+    return publicCall;
   }
 }

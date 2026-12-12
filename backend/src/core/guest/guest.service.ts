@@ -89,11 +89,22 @@ export interface PendingVisitView {
   readonly createdAt: string;
 }
 
-/** Morador da unidade de um convite (o que o visitante escolhe). */
-export interface UnitResident {
-  readonly userId: string;
-  readonly fullName: string;
-  readonly role: string;
+/**
+ * Papéis que recebem o toque de uma chamada para a unidade (passo 5:
+ * a chamada toca em todos os moradores da unidade). Só quem pode
+ * abrir o portão como morador da unidade — `resident_owner` e
+ * `resident`. Dependentes NÃO tocam (não abrem o portão); síndico,
+ * porteiro e administrador também não (a chamada é da unidade, não
+ * da gestão). A mesma lista é usada no push
+ * (`PushService`) e na autorização de atender/recusar
+ * (`CallService`) — manter as três em sincronia.
+ */
+export const RING_CANDIDATE_ROLES = ['resident_owner', 'resident'] as const;
+
+/** Disponibilidade da unidade para receber uma chamada (sem nomes). */
+export interface UnitCallAvailability {
+  /** `true` quando há pelo menos um morador que pode atender. */
+  readonly available: boolean;
 }
 
 interface InvitationLookupRow {
@@ -145,38 +156,26 @@ interface ActiveUnitRow {
 }
 
 /**
- * Quem pode atender uma chamada da unidade: vínculos ativos com a
- * unidade, com o utilizador ativo. Moradores primeiro (proprietário,
- * morador, dependente), depois gestão vinculada à unidade; dentro de
- * cada papel, por nome. O visitante só vê nome e papel.
+ * Quem recebe o toque de uma chamada para a unidade: vínculos
+ * ativos com a unidade nos papéis de morador que abrem o portão
+ * (`RING_CANDIDATE_ROLES`), com o utilizador ativo. Devolve só os
+ * ids — o visitante nunca vê nomes de moradores (passo 5: sem
+ * escolha de morador, a chamada toca em todos).
  */
-const UNIT_RESIDENTS_SQL = `
-  -- guest:list-unit-residents
-  SELECT m.user_id AS user_id,
-         u.full_name AS full_name,
-         m.role AS role
+const RING_CANDIDATES_SQL = `
+  -- guest:ring-candidates
+  SELECT DISTINCT m.user_id AS user_id
     FROM moravoz_core.organization_memberships m
     JOIN moravoz_core.users u ON u.id = m.user_id
    WHERE m.tenant_id = $1
      AND m.unit_id = $2
      AND m.status = 'active'
      AND u.status = 'active'
-   ORDER BY CASE m.role
-              WHEN 'resident_owner' THEN 0
-              WHEN 'resident' THEN 1
-              WHEN 'dependent' THEN 2
-              WHEN 'syndic' THEN 3
-              WHEN 'org_admin' THEN 4
-              WHEN 'doorman' THEN 5
-              ELSE 6
-            END,
-            u.full_name
+     AND m.role IN ('resident_owner', 'resident')
 `;
 
-interface UnitResidentRow {
+interface RingCandidateRow {
   readonly user_id: string;
-  readonly full_name: string;
-  readonly role: string;
 }
 
 /**
@@ -318,17 +317,48 @@ export class GuestService {
   }
 
   /**
-   * Lista quem pode atender uma chamada da unidade escolhida de um
-   * convite DA PORTARIA. A unidade tem de pertencer ao condomínio do
-   * convite e estar ativa; num convite de unidade, tem de ser a
-   * unidade do convite. Qualquer outro caso responde o 404 genérico.
+   * Disponibilidade da unidade do convite para receber uma chamada:
+   * há pelo menos um morador da unidade que pode atender
+   * (`RING_CANDIDATE_ROLES`)? A página do visitante usa isto para
+   * mostrar "não há moradores disponíveis" em vez de tocar para
+   * ninguém. Não devolve nomes nem contagens — só o booleano. A
+   * unidade resolve-se com a regra única (`resolveInvitationUnit`):
+   * convite da portaria exige `unitId`; convite de unidade recusa
+   * divergência. Convite inválido responde o 404 genérico.
    */
-  async listUnitResidentsForInvitation(
+  async unitCallAvailability(
     token: string,
-    unitId: string,
-  ): Promise<{ residents: readonly UnitResident[] }> {
+    unitId?: unknown,
+  ): Promise<UnitCallAvailability> {
     const resolved = await this.resolveInvitationUnit(token, unitId);
-    return { residents: await this.listResidentsOfUnit(resolved.tenantId, resolved.unitId) };
+    const candidates = await this.listRingCandidateUserIds(
+      resolved.tenantId,
+      resolved.unitId,
+    );
+    return { available: candidates.length > 0 };
+  }
+
+  /**
+   * Ids dos moradores que recebem o toque de uma chamada para a
+   * unidade (vínculo ativo na unidade, papel `resident_owner` ou
+   * `resident`, utilizador ativo). Uso interno do fluxo de chamada
+   * — nunca exposto ao visitante.
+   */
+  async listRingCandidateUserIds(
+    tenantId: string,
+    unitId: string,
+  ): Promise<readonly string[]> {
+    return this.databaseAccessService.withGuestPublicOperation(
+      async (executor: QueryExecutor) => {
+        const result = await executor.query(RING_CANDIDATES_SQL, [
+          tenantId,
+          unitId,
+        ]);
+        return (result.rows as unknown as readonly RingCandidateRow[]).map(
+          (row) => row.user_id,
+        );
+      },
+    );
   }
   async findInvitationByToken(token: string): Promise<InvitationPublicView> {
     const row = await this.lookupInvitation(token);
@@ -339,30 +369,6 @@ export class GuestService {
       throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
     }
     return toInvitationPublicView(row);
-  }
-
-  /**
-   * Lista quem pode atender uma chamada da unidade do convite — os
-   * moradores vinculados à unidade (qualquer papel vinculado à
-   * unidade: morador, proprietário, dependente, síndico). Só o nome
-   * e o papel: nada de e-mail, telefone ou dados de outros vínculos.
-   * O visitante escolhe um deles e a chamada toca só para ele.
-   * Convite da portaria (sem unidade) responde 404 genérico: o
-   * visitante escolhe primeiro a unidade
-   * (`listUnitResidentsForInvitation`).
-   */
-  async listUnitResidents(
-    token: string,
-  ): Promise<{ residents: readonly UnitResident[] }> {
-    const row = await this.lookupInvitation(token);
-    if (
-      !row ||
-      !isInvitationUsable({ status: row.status, expiresAt: row.expires_at }) ||
-      row.unit_id === null
-    ) {
-      throw new NotFoundException(GENERIC_INVITATION_FAILURE_MESSAGE);
-    }
-    return { residents: await this.listResidentsOfUnit(row.tenant_id, row.unit_id) };
   }
 
   /**
@@ -477,25 +483,6 @@ export class GuestService {
           id: unit.id,
           code: unit.code,
           block: unit.block_label,
-        }));
-      },
-    );
-  }
-
-  private async listResidentsOfUnit(
-    tenantId: string,
-    unitId: string,
-  ): Promise<readonly UnitResident[]> {
-    return this.databaseAccessService.withGuestPublicOperation(
-      async (executor: QueryExecutor) => {
-        const result = await executor.query(UNIT_RESIDENTS_SQL, [
-          tenantId,
-          unitId,
-        ]);
-        return (result.rows as unknown as readonly UnitResidentRow[]).map((resident) => ({
-          userId: resident.user_id,
-          fullName: resident.full_name,
-          role: resident.role,
         }));
       },
     );

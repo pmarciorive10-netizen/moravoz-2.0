@@ -135,8 +135,16 @@ export interface IncomingCallEvent {
   readonly visitorName: string;
   readonly unitCode: string;
   readonly organizationName: string;
-  /** Morador-alvo da chamada dirigida (nulo = chamada para a unidade). */
+  /** Morador-alvo da chamada dirigida legada (nulo = chamada para a unidade). */
   readonly targetUserId: string | null;
+  /** Unidade chamada (só no evento do socket; o push não o traz). */
+  readonly targetUnitId?: string | null;
+  /**
+   * Quem está a tocar (só no evento do socket): todos os moradores
+   * da unidade que podem atender. O servidor já só emite para
+   * eles; o app confirma antes de mostrar o toque.
+   */
+  readonly targetUserIds?: readonly string[];
   readonly createdAt: string;
 }
 
@@ -165,6 +173,14 @@ export interface IncomingCallResolvedEvent {
 export interface CallAck {
   readonly ok: boolean;
   readonly error?: string;
+  /**
+   * `already-answered`: outro morador atendeu primeiro (passo 5) —
+   * o app fecha a tela de toque com um aviso breve em vez de ficar
+   * preso a ligar. `already-ended`: a chamada já terminou.
+   */
+  readonly code?: 'already-answered' | 'already-ended';
+  /** Recusa registada; a chamada continua a tocar nos outros. */
+  readonly stillRinging?: boolean;
 }
 
 /** Liga o morador ao gateway de sinalização com o JWT da sessão. */

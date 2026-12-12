@@ -408,6 +408,26 @@ export const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: theme.background,
   },
+  // Aviso breve sobre a tela inicial (ex.: outro morador atendeu a
+  // chamada primeiro — passo 5). Desaparece sozinho.
+  callNotice: {
+    position: 'absolute',
+    top: 12 + STATUS_BAR_HEIGHT,
+    left: 16,
+    right: 16,
+    zIndex: 10,
+    backgroundColor: '#0B2A3A',
+    borderColor: theme.accent,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  callNoticeText: {
+    color: theme.text,
+    fontSize: 15,
+    textAlign: 'center',
+  },
   homeHeader: {
     backgroundColor: theme.background,
     flexDirection: 'row',

@@ -6,6 +6,7 @@ import {
   NotFoundException,
   Param,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -17,7 +18,7 @@ import {
   GuestService,
   type InvitationPublicView,
   type PendingVisitView,
-  type UnitResident,
+  type UnitCallAvailability,
   type VisitRequestCreated,
 } from './guest.service';
 
@@ -49,20 +50,17 @@ function clientIp(request: GuestRequestLike): string {
  * responde sempre 404 com a mesma mensagem genérica — sem revelar o
  * motivo nem o hash do token.
  *
- * `GET /guest/invitations/:token/residents` (público): lista quem pode
- * atender uma chamada da unidade do convite (só nome e papel), para o
- * visitante escolher o morador. Mesmo 404 genérico quando o convite
+ * `GET /guest/invitations/:token/availability?unitId=` (público): a
+ * unidade tem algum morador que pode atender uma chamada? Só o
+ * booleano — desde o passo 5 o visitante não escolhe morador nem vê
+ * nomes; a chamada toca em todos os moradores da unidade. Convite
+ * da portaria exige `unitId`; mesmo 404 genérico quando o convite
  * não serve.
  *
  * `GET /guest/invitations/:token/units` (público): unidades ativas do
  * condomínio de um convite DA PORTARIA, para o visitante escolher a
  * unidade. Convite de unidade ou inválido responde o mesmo 404
  * genérico.
- *
- * `GET /guest/invitations/:token/units/:unitId/residents` (público):
- * moradores da unidade escolhida de um convite da portaria (ou da
- * unidade do convite, quando o `unitId` é o dela). Mesmo 404 genérico
- * quando o convite ou a unidade não serve.
  *
  * `POST /guest/visits` (público): regista um pedido de visita
  * (`{token, visitorName, unitId?}`) a partir de um convite válido. O pedido
@@ -94,13 +92,14 @@ export class GuestController {
     return this.guestService.findInvitationByToken(token);
   }
 
-  @Get('invitations/:token/residents')
-  async listUnitResidents(
+  @Get('invitations/:token/availability')
+  async unitCallAvailability(
     @Req() request: GuestRequestLike,
     @Param('token') token: string,
-  ): Promise<{ residents: readonly UnitResident[] }> {
+    @Query('unitId') unitId?: string,
+  ): Promise<UnitCallAvailability> {
     this.guestRateLimiter.check(clientIp(request));
-    return this.guestService.listUnitResidents(token);
+    return this.guestService.unitCallAvailability(token, unitId);
   }
 
   @Get('invitations/:token/units')
@@ -112,16 +111,6 @@ export class GuestController {
   }> {
     this.guestRateLimiter.check(clientIp(request));
     return this.guestService.listUnitsForInvitation(token);
-  }
-
-  @Get('invitations/:token/units/:unitId/residents')
-  async listInvitationUnitResidents(
-    @Req() request: GuestRequestLike,
-    @Param('token') token: string,
-    @Param('unitId') unitId: string,
-  ): Promise<{ residents: readonly UnitResident[] }> {
-    this.guestRateLimiter.check(clientIp(request));
-    return this.guestService.listUnitResidentsForInvitation(token, unitId);
   }
 
   @Post('visits')

@@ -26,8 +26,10 @@ export interface IncomingCallPushReport {
 /**
  * Destinatários da notificação guardada: só o morador-alvo quando a
  * chamada é dirigida; quando não é (chamada para a unidade, sem
- * `targetUserId`), todos os utilizadores com vínculo ativo na unidade
- * chamada — os mesmos que recebem o push. O registo é idempotente:
+ * `targetUserId`), todos os moradores da unidade que recebem o
+ * toque (passo 5: vínculo ativo, papel `resident_owner`/`resident`,
+ * utilizador ativo — dependentes e gestão não tocam) — os mesmos
+ * que recebem o push. O registo é idempotente:
  * o índice único `(tenant_id, call_id, user_id)` impede duplicar a
  * notificação de uma chamada reenviada. O `ON CONFLICT` é SEM lista
  * de colunas: a inferência (`ON CONFLICT (colunas)`) exige SELECT na
@@ -48,10 +50,13 @@ const RECORD_NOTIFICATION_SQL = `
       UNION
       SELECT m.user_id
         FROM moravoz_core.organization_memberships m
+        JOIN moravoz_core.users u ON u.id = m.user_id
        WHERE m.tenant_id = $1
          AND $2::uuid IS NULL
          AND m.unit_id = $3
          AND m.status = 'active'
+         AND u.status = 'active'
+         AND m.role IN ('resident_owner', 'resident')
     ) r
   ON CONFLICT DO NOTHING
 `;
@@ -59,22 +64,28 @@ const RECORD_NOTIFICATION_SQL = `
 /**
  * Tokens FCM para os quais a chamada é dirigida: só o morador-alvo
  * quando a chamada é dirigida; quando não é (chamada para a unidade,
- * sem `targetUserId`), todos os utilizadores com vínculo ativo na
- * unidade chamada — os mesmos que veem o toque por Socket.IO na sala
- * do condomínio.
+ * sem `targetUserId`), todos os moradores da unidade que recebem o
+ * toque (passo 5) — os mesmos que recebem o `incoming-call` por
+ * Socket.IO nas suas salas de utilizador. `$4` exclui um utilizador
+ * (quem atendeu, no push que apaga o toque dos outros); `null` não
+ * exclui ninguém.
  */
 const TOKENS_FOR_CALL_SQL = `
   SELECT DISTINCT p.token AS token
     FROM moravoz_core.push_tokens p
    WHERE p.tenant_id = $1
+     AND ($4::uuid IS NULL OR p.user_id <> $4)
      AND (
        ($2::uuid IS NOT NULL AND p.user_id = $2)
        OR ($2::uuid IS NULL AND p.user_id IN (
          SELECT m.user_id
            FROM moravoz_core.organization_memberships m
+           JOIN moravoz_core.users u ON u.id = m.user_id
           WHERE m.tenant_id = $1
             AND m.unit_id = $3
             AND m.status = 'active'
+            AND u.status = 'active'
+            AND m.role IN ('resident_owner', 'resident')
        ))
      )
 `;
@@ -275,11 +286,82 @@ export class PushService {
     }
   }
 
+  /**
+   * Apaga o toque nos moradores que ainda estavam a tocar quando a
+   * chamada resolveu (passo 5): um atendeu (`answered`, sem enviar
+   * a quem atendeu), o visitante cancelou (`canceled`) ou o toque
+   * expirou (`missed`). Envia a mensagem `incoming-call-canceled`
+   * aos mesmos destinatários do toque, menos `excludeUserId`.
+   * Fail-safe como o envio da chamada: nunca lança.
+   */
+  async sendCallResolved(resolved: {
+    readonly callId: string;
+    readonly tenantId: string;
+    readonly targetUnitId: string | null;
+    readonly targetUserId: string | null;
+    readonly status: string;
+    readonly excludeUserId?: string | null;
+  }): Promise<IncomingCallPushReport> {
+    const empty: IncomingCallPushReport = {
+      tokensFound: 0,
+      sent: 0,
+      failed: 0,
+      invalidTokensRemoved: 0,
+    };
+    try {
+      if (resolved.targetUserId === null && resolved.targetUnitId === null) {
+        return empty;
+      }
+      const tokens = await this.findTokensForCall(
+        resolved.tenantId,
+        resolved.targetUserId,
+        resolved.targetUnitId ?? '',
+        resolved.excludeUserId ?? null,
+      );
+      if (tokens.length === 0) {
+        return empty;
+      }
+      const result =
+        await this.firebaseMessagingService.sendCallResolvedMessage(tokens, {
+          callId: resolved.callId,
+          status: resolved.status,
+        });
+      let invalidTokensRemoved = 0;
+      if (result.invalidTokens.length > 0) {
+        invalidTokensRemoved = await this.removeTokens(
+          result.invalidTokens,
+        );
+      }
+      this.logger.info('PushService', 'Push de chamada resolvida enviado', {
+        callId: resolved.callId,
+        status: resolved.status,
+        tokensFound: tokens.length,
+        sent: result.successCount,
+        failed: result.failureCount,
+        invalidTokensRemoved,
+      });
+      return {
+        tokensFound: tokens.length,
+        sent: result.successCount,
+        failed: result.failureCount,
+        invalidTokensRemoved,
+      };
+    } catch {
+      this.logger.warn(
+        'PushService',
+        'Falha ao enviar o push de chamada resolvida (o toque expira sozinho).',
+        { callId: resolved.callId },
+      );
+      return empty;
+    }
+  }
+
   /** Tokens FCM do morador-alvo (ou da unidade) para esta chamada. */
   async findTokensForCall(
     tenantId: string,
     targetUserId: string | null,
     targetUnitId: string,
+    excludeUserId: string | null = null,
   ): Promise<readonly string[]> {
     return this.databaseAccessService.withCallSystemOperation(
       async (executor: QueryExecutor) => {
@@ -287,6 +369,7 @@ export class PushService {
           tenantId,
           targetUserId,
           targetUnitId,
+          excludeUserId,
         ]);
         return (result.rows as unknown as readonly { token: string }[]).map(
           (row) => row.token,

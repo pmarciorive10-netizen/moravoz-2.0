@@ -105,10 +105,13 @@ export class MobileCallsController {
     ) {
       throw new BadRequestException('Chamada inválida.');
     }
-    const ended = await this.callsGateway.declineCallAsResident(
+    const outcome = await this.callsGateway.declineCallAsResident(
       rawToken,
       callId,
     );
-    return { declined: ended !== null };
+    // `declined: true` também quando a chamada continua a tocar nos
+    // outros moradores da unidade (passo 5): a recusa deste morador
+    // foi registada. `false` só quando já tinha resolvido.
+    return { declined: outcome.ended !== null || outcome.stillRinging };
   }
 }

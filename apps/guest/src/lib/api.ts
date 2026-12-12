@@ -46,13 +46,6 @@ export function invitationUnitLabel(unit: InvitationUnit): string {
   return unit.block ? `${unit.code} — Bloco ${unit.block}` : unit.code;
 }
 
-/** Morador da unidade de um convite (GET /guest/invitations/:token/residents). */
-export interface UnitResident {
-  readonly userId: string;
-  readonly fullName: string;
-  readonly role: string;
-}
-
 /** Pedido de visita criado (POST /guest/visits). */
 export interface VisitRequestCreated {
   readonly visitRequestId: string;
@@ -122,24 +115,6 @@ export async function getInvitation(token: string): Promise<InvitationView> {
   return body as InvitationView;
 }
 
-/** GET /guest/invitations/:token/residents. Quem pode atender a chamada da unidade. */
-export async function getUnitResidents(
-  token: string,
-): Promise<readonly UnitResident[]> {
-  const res = await fetch(
-    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/residents`,
-  );
-  const body = await readJsonSafe(res);
-  if (!res.ok) {
-    throw new ApiError(
-      res.status,
-      body,
-      `Moradores indisponíveis (HTTP ${res.status}).`,
-    );
-  }
-  return (body as { residents: readonly UnitResident[] }).residents;
-}
-
 /**
  * GET /guest/invitations/:token/units. Unidades do convite ao nível
  * do imóvel — só para convites com `requiresUnitChoice`; os outros
@@ -162,27 +137,34 @@ export async function getInvitationUnits(
   return (body as { units: readonly InvitationUnit[] }).units;
 }
 
+/** Disponibilidade da unidade para receber uma chamada (sem nomes). */
+export interface UnitCallAvailability {
+  readonly available: boolean;
+}
+
 /**
- * GET /guest/invitations/:token/units/:unitId/residents. Quem pode
- * atender a chamada da unidade escolhida no convite ao nível do
- * imóvel — a mesma forma de GET .../residents.
+ * GET /guest/invitations/:token/availability?unitId=. A unidade tem
+ * algum morador que pode atender? Desde o passo 5 o visitante não
+ * escolhe morador nem vê nomes: a chamada toca em todos os
+ * moradores da unidade. Convite ao nível do imóvel exige `unitId`.
  */
-export async function getUnitResidentsForUnit(
+export async function getUnitAvailability(
   token: string,
-  unitId: string,
-): Promise<readonly UnitResident[]> {
+  unitId?: string,
+): Promise<UnitCallAvailability> {
+  const query = unitId ? `?unitId=${encodeURIComponent(unitId)}` : '';
   const res = await fetch(
-    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/units/${encodeURIComponent(unitId)}/residents`,
+    `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/availability${query}`,
   );
   const body = await readJsonSafe(res);
   if (!res.ok) {
     throw new ApiError(
       res.status,
       body,
-      `Moradores indisponíveis (HTTP ${res.status}).`,
+      `Disponibilidade indisponível (HTTP ${res.status}).`,
     );
   }
-  return (body as { residents: readonly UnitResident[] }).residents;
+  return body as UnitCallAvailability;
 }
 
 /**
@@ -273,7 +255,6 @@ export async function openGuestLink(
 export async function createCall(
   token: string,
   visitorName: string,
-  residentUserId?: string,
   unitId?: string,
 ): Promise<CallCreated> {
   const res = await fetch(`${API_BASE_URL}/guest/calls`, {
@@ -282,7 +263,6 @@ export async function createCall(
     body: JSON.stringify({
       token,
       visitorName,
-      residentUserId: residentUserId ?? undefined,
       // Obrigatório no convite ao nível do imóvel; tem de coincidir
       // com a unidade do convite ao nível da unidade.
       unitId: unitId ?? undefined,

@@ -56,6 +56,46 @@ export const PUSH_CALL_CHANNEL_ID = 'moravoz-incoming-calls';
 export const INCOMING_CALL_MESSAGE_TYPE = 'incoming-call';
 
 /**
+ * Tipo da mensagem FCM que apaga o toque quando a chamada resolve
+ * noutro morador (passo 5): um atendeu, o visitante cancelou ou o
+ * toque expirou. O app apaga a notificação da chamada e fecha a
+ * tela de toque se estiver aberta.
+ */
+export const CALL_RESOLVED_MESSAGE_TYPE = 'incoming-call-canceled';
+
+/** Chamada resolvida entregue ao App a partir do push. */
+export interface PushCallCancellation {
+  readonly callId: string;
+  /** `answered`, `canceled` ou `missed`. */
+  readonly status: string;
+}
+
+/**
+ * Converte o `data` de uma mensagem FCM numa chamada resolvida, ou
+ * `null` quando não é uma mensagem de cancelamento.
+ */
+export function parseCallResolvedMessage(
+  data: FirebaseMessagingTypes.RemoteMessage['data'],
+): PushCallCancellation | null {
+  if (!data || typeof data !== 'object') {
+    return null;
+  }
+  const record = data as Record<string, unknown>;
+  if (record['type'] !== CALL_RESOLVED_MESSAGE_TYPE) {
+    return null;
+  }
+  const callId = record['callId'];
+  const status = record['status'];
+  if (typeof callId !== 'string' || !callId) {
+    return null;
+  }
+  return {
+    callId,
+    status: typeof status === 'string' && status ? status : 'canceled',
+  };
+}
+
+/**
  * Ações da notificação de chamada (estilo WhatsApp): "Atender" abre
  * o app e atende assim que o socket ligar; "Recusar" recusa sem
  * abrir o app. Os ids viajam no `pressAction` dos eventos do
@@ -420,6 +460,36 @@ function emitPushCall(delivery: PushCallDelivery): void {
   }
 }
 
+/** Ouvinte de chamadas resolvidas vindas do push (app aberto). */
+export type PushCallCancellationListener = (
+  cancellation: PushCallCancellation,
+) => void;
+
+const pushCancellationListeners = new Set<PushCallCancellationListener>();
+
+function emitPushCancellation(cancellation: PushCallCancellation): void {
+  for (const listener of pushCancellationListeners) {
+    listener(cancellation);
+  }
+}
+
+/**
+ * Subscreve as chamadas resolvidas vindas do push com o app aberto
+ * (outro morador atendeu, o visitante cancelou ou o toque
+ * expirou): o App fecha a tela de toque dessa chamada. Com o app
+ * fechado/em segundo plano, o handler em segundo plano apaga só a
+ * notificação (ver push-background.ts). A subscrição nativa é a
+ * mesma de `subscribeToPushCalls` — subscrever as duas.
+ */
+export function subscribeToPushCallCancellations(
+  listener: PushCallCancellationListener,
+): () => void {
+  pushCancellationListeners.add(listener);
+  return () => {
+    pushCancellationListeners.delete(listener);
+  };
+}
+
 /**
  * Subscreve as chamadas recebidas vindas do push com o app aberto ou
  * em segundo plano (não fechado — esse caso é o
@@ -444,6 +514,12 @@ export function subscribeToPushCalls(
   pushCallListeners.add(listener);
   if (!foregroundUnsubscribe) {
     const unsubscribeMessage = messaging().onMessage((remoteMessage) => {
+      const cancellation = parseCallResolvedMessage(remoteMessage.data);
+      if (cancellation) {
+        void cancelIncomingCallNotification(cancellation.callId);
+        emitPushCancellation(cancellation);
+        return;
+      }
       const call = parseIncomingCallMessage(remoteMessage.data);
       if (call) {
         emitPushCall({ call, autoAccept: false });

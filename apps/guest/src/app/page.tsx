@@ -10,15 +10,13 @@ import {
   createVisitRequest,
   getInvitation,
   getInvitationUnits,
-  getUnitResidents,
-  getUnitResidentsForUnit,
+  getUnitAvailability,
   invitationUnitLabel,
   openWithAccessCode,
   type AccessCodeOpenResult,
   type CallCreated,
   type InvitationUnit,
   type InvitationView,
-  type UnitResident,
 } from '@/lib/api';
 import {
   connectGuestCallSocket,
@@ -29,23 +27,25 @@ import {
 } from '@/lib/calls';
 
 /**
- * Fluxo do visitante (sem nome): código do convite -> escolhe o
- * morador -> confirma e a chamada começa logo. O pedido de visita
+ * Fluxo do visitante (sem nome): código do convite -> escolhe a
+ * unidade (só no QR do condomínio) -> confirma e a chamada começa
+ * logo, tocando em TODOS os moradores da unidade (passo 5: o
+ * visitante não escolhe morador nem vê nomes). O pedido de visita
  * continua a ser registado para o painel do síndico/porteiro, com o
  * nome genérico "Visitante"; a chamada usa o mesmo nome.
  */
 const VISITOR_DISPLAY_NAME = 'Visitante';
 
-type Stage = 'code' | 'loading' | 'units' | 'residents' | 'calling' | 'access-code';
+type Stage = 'code' | 'loading' | 'units' | 'confirm' | 'calling' | 'access-code';
 
 type CallStage = 'idle' | 'ringing' | 'in-call' | 'ended';
 
 function endReasonMessage(endReason: string): string {
   switch (endReason) {
     case 'rejected':
-      return 'O morador recusou a chamada.';
+      return 'A chamada foi recusada.';
     case 'timeout':
-      return 'O morador não atendeu. Tente de novo mais tarde.';
+      return 'Ninguém atendeu. Tente de novo mais tarde.';
     case 'callee_hangup':
       return 'O morador desligou a chamada.';
     case 'caller_hangup':
@@ -94,25 +94,6 @@ function unitLabel(invitation: InvitationView): string {
     : `Unidade ${invitation.unitCode}`;
 }
 
-function roleLabel(role: string): string {
-  switch (role) {
-    case 'resident_owner':
-      return 'Proprietário';
-    case 'resident':
-      return 'Morador';
-    case 'dependent':
-      return 'Dependente';
-    case 'syndic':
-      return 'Síndico';
-    case 'org_admin':
-      return 'Administrador';
-    case 'doorman':
-      return 'Porteiro';
-    default:
-      return 'Morador';
-  }
-}
-
 function GuestPageInner() {
   const searchParams = useSearchParams();
   const [stage, setStage] = useState<Stage>('code');
@@ -125,10 +106,9 @@ function GuestPageInner() {
   const [selectedUnit, setSelectedUnit] = useState<InvitationUnit | null>(
     null,
   );
-  const [residents, setResidents] = useState<readonly UnitResident[]>([]);
-  const [selectedResidentId, setSelectedResidentId] = useState<string | null>(
-    null,
-  );
+  // A unidade tem algum morador que pode atender? `null` enquanto
+  // não se sabe (ainda a verificar).
+  const [unitAvailable, setUnitAvailable] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -222,7 +202,7 @@ function GuestPageInner() {
     return () => window.clearInterval(timer);
   }, [callStage]);
 
-  async function startCall(residentUserId: string) {
+  async function startCall() {
     if (!token || callStage === 'ringing' || callStage === 'in-call') {
       return;
     }
@@ -252,7 +232,6 @@ function GuestPageInner() {
       call = await createCall(
         token,
         VISITOR_DISPLAY_NAME,
-        residentUserId,
         selectedUnit?.id ?? invitation?.unitId ?? undefined,
       );
     } catch (err) {
@@ -260,9 +239,23 @@ function GuestPageInner() {
       if (err instanceof ApiError && err.status === 404) {
         setCallError('Convite inválido ou expirado. Confira o código e tente de novo.');
       } else if (err instanceof ApiError && err.status === 409) {
-        setCallError('Não há ponto de chamada configurado para esta unidade.');
-      } else if (err instanceof ApiError && err.status === 400) {
-        setCallError('Morador inválido para esta unidade. Escolha outro morador.');
+        // Sem moradores disponíveis ou sem ponto de chamada: a
+        // mensagem do servidor distingue os dois casos.
+        const serverMessage =
+          err.body && typeof err.body === 'object'
+            ? (err.body as { message?: unknown }).message
+            : null;
+        setCallError(
+          typeof serverMessage === 'string' && serverMessage
+            ? serverMessage
+            : 'Não foi possível iniciar a chamada nesta unidade.',
+        );
+        if (
+          typeof serverMessage === 'string' &&
+          serverMessage.includes('moradores disponíveis')
+        ) {
+          setUnitAvailable(false);
+        }
       } else {
         setCallError('Não foi possível iniciar a chamada. Verifique a ligação e tente de novo.');
       }
@@ -352,19 +345,18 @@ function GuestPageInner() {
     setCallEndMessage(null);
     setCallError(null);
     setSelectedUnit(null);
-    setResidents([]);
-    setSelectedResidentId(null);
+    setUnitAvailable(null);
     setStage('units');
   }
 
-  /** Voltar à escolha do morador (depois de cancelar ou terminar). */
-  function backToResidents() {
+  /** Voltar à confirmação (depois de cancelar ou terminar). */
+  function backToConfirm() {
     cleanupCall();
     setCallStage('idle');
     setCallInfo(null);
     setCallEndMessage(null);
     setCallError(null);
-    setStage('residents');
+    setStage('confirm');
   }
 
   const validateToken = useCallback(async (value: string) => {
@@ -385,45 +377,39 @@ function GuestPageInner() {
         // o hóspede abre a porta com a senha da estadia.
         setUnits([]);
         setSelectedUnit(null);
-        setResidents([]);
-        setSelectedResidentId(null);
+        setUnitAvailable(null);
         setAccessCode('');
         setAccessCodeOutcome(null);
         setStage('access-code');
         return;
       }
       if (view.requiresUnitChoice) {
-        // QR ao nível do imóvel: primeiro a unidade, só depois os
-        // moradores dessa unidade.
+        // QR ao nível do imóvel: primeiro a unidade, depois a
+        // confirmação da chamada para essa unidade.
         const invitationUnits = await getInvitationUnits(trimmed);
         setUnits(invitationUnits);
         setSelectedUnit(null);
-        setResidents([]);
-        setSelectedResidentId(null);
+        setUnitAvailable(null);
         setStage('units');
         return;
       }
-      // Convite ao nível da unidade: a unidade já é conhecida.
+      // Convite ao nível da unidade: a unidade já é conhecida — só
+      // falta confirmar a chamada (que toca em todos os moradores).
       setUnits([]);
       setSelectedUnit(
         view.unitId && view.unitCode
           ? { id: view.unitId, code: view.unitCode, block: view.unitBlock }
           : null,
       );
-      const unitResidents = await getUnitResidents(trimmed);
-      setResidents(unitResidents);
-      // Com um só morador, já fica selecionado: é só confirmar.
-      const onlyResident =
-        unitResidents.length === 1 ? unitResidents[0] : undefined;
-      setSelectedResidentId(onlyResident ? onlyResident.userId : null);
-      setStage('residents');
+      const availability = await getUnitAvailability(trimmed);
+      setUnitAvailable(availability.available);
+      setStage('confirm');
     } catch (err) {
       setInvitation(null);
       setToken(null);
       setUnits([]);
       setSelectedUnit(null);
-      setResidents([]);
-      setSelectedResidentId(null);
+      setUnitAvailable(null);
       setAccessCode('');
       setAccessCodeOutcome(null);
       if (err instanceof ApiError && err.status === 404) {
@@ -454,7 +440,7 @@ function GuestPageInner() {
     await validateToken(code);
   }
 
-  /** Unidade escolhida no convite ao nível do imóvel: carrega os moradores dela. */
+  /** Unidade escolhida no convite ao nível do imóvel: confirma a chamada para ela. */
   async function selectUnit(unit: InvitationUnit) {
     if (!token) {
       return;
@@ -462,14 +448,10 @@ function GuestPageInner() {
     setError(null);
     setLoading(true);
     try {
-      const unitResidents = await getUnitResidentsForUnit(token, unit.id);
+      const availability = await getUnitAvailability(token, unit.id);
       setSelectedUnit(unit);
-      setResidents(unitResidents);
-      // Com um só morador, já fica selecionado: é só confirmar.
-      const onlyResident =
-        unitResidents.length === 1 ? unitResidents[0] : undefined;
-      setSelectedResidentId(onlyResident ? onlyResident.userId : null);
-      setStage('residents');
+      setUnitAvailable(availability.available);
+      setStage('confirm');
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
@@ -477,7 +459,7 @@ function GuestPageInner() {
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
       } else {
-        setError('Não foi possível carregar os moradores desta unidade. Verifique a ligação e tente de novo.');
+        setError('Não foi possível verificar esta unidade. Verifique a ligação e tente de novo.');
       }
     } finally {
       setLoading(false);
@@ -529,14 +511,17 @@ function GuestPageInner() {
   }
 
   /**
-   * Confirmar o morador: regista o pedido de visita (nome genérico
-   * "Visitante", para o painel do síndico/porteiro) e começa logo a
-   * chamada dirigida a esse morador.
+   * Confirmar a chamada: regista o pedido de visita (nome genérico
+   * "Visitante", para o painel do síndico/porteiro — um pedido
+   * pendente por tentativa de chamada, ao nível da unidade) e
+   * começa logo a chamada, que toca em todos os moradores da
+   * unidade.
    */
-  async function confirmResident(event: FormEvent) {
+  async function confirmCall(event: FormEvent) {
     event.preventDefault();
-    if (!token || !selectedResidentId) {
-      setError('Escolha o morador para ligar.');
+    if (!token) {
+      setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+      setStage('code');
       return;
     }
     setError(null);
@@ -561,12 +546,8 @@ function GuestPageInner() {
     }
     setLoading(false);
     setStage('calling');
-    await startCall(selectedResidentId);
+    await startCall();
   }
-
-  const selectedResident =
-    residents.find((resident) => resident.userId === selectedResidentId) ??
-    null;
 
   // Unidade a mostrar: a escolhida no convite ao nível do imóvel,
   // ou a unidade do convite ao nível da unidade.
@@ -590,7 +571,7 @@ function GuestPageInner() {
         <p className="subtitle">
           {isSeasonalHouse
             ? 'Casa de temporada MoraVoz. Digite a senha da estadia para abrir a porta.'
-            : 'Você foi convidado para um condomínio MoraVoz. Confirme o convite, escolha o morador e ligue.'}
+            : 'Você foi convidado para um condomínio MoraVoz. Confirme o convite e ligue para a unidade.'}
         </p>
 
         {stage === 'loading' ? <p>Verificando o convite…</p> : null}
@@ -742,7 +723,7 @@ function GuestPageInner() {
           </>
         ) : null}
 
-        {stage === 'residents' && invitation ? (
+        {stage === 'confirm' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
               Você foi convidado para o {invitation.organizationName},{' '}
@@ -762,44 +743,23 @@ function GuestPageInner() {
                 <span className="value">{formatDateTime(invitation.expiresAt)}</span>
               </li>
             </ul>
-            {residents.length === 0 ? (
+            {unitAvailable === false ? (
               <div className="alert alert-error" role="alert">
-                Não há moradores disponíveis nesta unidade. Fale com o
-                síndico.
+                Não há moradores disponíveis nesta unidade no momento.
+                Fale com o síndico ou tente de novo mais tarde.
               </div>
             ) : (
-              <form onSubmit={confirmResident}>
-                <p>Para quem quer ligar?</p>
-                <ul className="tenant-list">
-                  {residents.map((resident) => (
-                    <li key={resident.userId}>
-                      <button
-                        type="button"
-                        className={
-                          resident.userId === selectedResidentId
-                            ? 'selected'
-                            : undefined
-                        }
-                        onClick={() =>
-                          setSelectedResidentId(resident.userId)
-                        }
-                      >
-                        <span className="tenant-role">{resident.fullName}</span>
-                        <span className="tenant-id">
-                          {roleLabel(resident.role)}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+              <form onSubmit={confirmCall}>
+                <p>
+                  A chamada toca para os moradores da unidade. Quem
+                  atender fala consigo e pode abrir o portão.
+                </p>
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={loading || !selectedResidentId}
+                  disabled={loading}
                 >
-                  {selectedResident
-                    ? `Ligar para ${selectedResident.fullName}`
-                    : 'Escolha o morador'}
+                  Ligar para a unidade
                 </button>
               </form>
             )}
@@ -828,19 +788,15 @@ function GuestPageInner() {
             {callStage === 'ringing' ? (
               <div className="waiting" role="status">
                 <div className="waiting-avatar" aria-hidden="true">
-                  {initials(selectedResident?.fullName ?? 'Morador')}
+                  {initials(invitation.organizationName)}
                 </div>
-                <p className="waiting-name">
-                  A chamar{' '}
-                  {selectedResident
-                    ? selectedResident.fullName
-                    : 'o morador'}
-                  …
-                </p>
+                <p className="waiting-name">A chamar a unidade…</p>
                 <p className="waiting-org">
                   {invitation.organizationName} — {displayUnitLabel}
                 </p>
-                <p className="waiting-status">A chamar o morador…</p>
+                <p className="waiting-status">
+                  A tocar nos moradores da unidade…
+                </p>
                 <p className="waiting-timer">
                   {formatRingTime(ringSeconds)}
                 </p>
@@ -893,29 +849,25 @@ function GuestPageInner() {
               <>
                 {callEndMessage ? <p>{callEndMessage}</p> : null}
                 <p>
-                  Pode chamar o morador por voz e vídeo. O morador atende
-                  no painel e depois abre o portão — esta página não abre
-                  o portão.
+                  Pode chamar a unidade por voz e vídeo. Um morador
+                  atende no aplicativo e depois abre o portão — esta
+                  página não abre o portão.
                 </p>
                 <div className="actions-row">
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() =>
-                      selectedResidentId
-                        ? void startCall(selectedResidentId)
-                        : undefined
-                    }
-                    disabled={!selectedResidentId}
+                    onClick={() => void startCall()}
+                    disabled={unitAvailable === false}
                   >
                     Ligar de novo
                   </button>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={backToResidents}
+                    onClick={backToConfirm}
                   >
-                    Escolher outro morador
+                    Voltar
                   </button>
                 </div>
               </>

@@ -19,12 +19,25 @@ import {
   CallService,
   type AnsweredCall,
   type CallCreated,
+  type DeclineOutcome,
   type EndedCall,
 } from './call.service';
+import { PushService } from '../push/push.service';
 
-/** Sala Socket.IO dos moradores de um condomínio (recebem o toque). */
+/** Sala Socket.IO dos moradores de um condomínio. */
 function tenantRoom(tenantId: string): string {
   return `tenant:${tenantId}`;
+}
+
+/**
+ * Sala Socket.IO de um morador (passo 5): o toque de uma chamada
+ * para a unidade só é emitido para as salas dos moradores dessa
+ * unidade que podem atender — nunca para o condomínio todo. Um
+ * morador de outra unidade (ou de outro imóvel) não recebe o
+ * toque, nem o nome do visitante.
+ */
+function userRoom(tenantId: string, userId: string): string {
+  return `user:${tenantId}:${userId}`;
 }
 
 /** Sala Socket.IO de uma chamada (visitante + morador que atendeu). */
@@ -60,7 +73,16 @@ interface SocketWithCallData extends Socket {
 interface CallAck {
   readonly ok: boolean;
   readonly error?: string;
+  /**
+   * Código legível por máquina para o app tratar sem depender do
+   * texto: `already-answered` quando outro morador atendeu
+   * primeiro (passo 5), `already-ended` quando a chamada já
+   * terminou. Apps antigos ignoram o campo.
+   */
+  readonly code?: 'already-answered' | 'already-ended';
   readonly call?: AnsweredCall | EndedCall;
+  /** Recusa registada; a chamada continua a tocar nos outros moradores. */
+  readonly stillRinging?: boolean;
 }
 
 /**
@@ -85,11 +107,17 @@ interface CallAck {
  *
  * Eventos (do servidor para os clientes):
  * - `incoming-call {callId, roomId, visitorName, unitCode,
- *   organizationName, targetUserId, createdAt}` — para a sala do condomínio;
- *   com `targetUserId`, a chamada é dirigida a esse morador (só ele
- *   mostra o toque); nulo = chamada para a unidade, como antes;
+ *   organizationName, targetUserId, targetUnitId, targetUserIds,
+ *   createdAt}` — só para as salas dos moradores que recebem o
+ *   toque (passo 5: todos os moradores da unidade que podem
+ *   atender; `targetUserId` preenchido = chamada dirigida legada a
+ *   um morador). Moradores de outras unidades nunca recebem o
+ *   evento;
  * - `incoming-call-resolved {callId, status}` — o toque deixou de
- *   estar pendente (atendido, recusado ou perdido);
+ *   estar pendente (atendido por um dos moradores, recusado por
+ *   todos, cancelado ou perdido); emitido para as mesmas salas,
+ *   acompanhado do push `incoming-call-canceled` para apagar a
+ *   notificação de quem estava com o app fechado;
  * - `call-answered {callId, roomId, answeredBy}` — para a sala da chamada;
  * - `call-signal {callId, type, data}` — sinalização relayada;
  * - `call-ended {callId, endReason}` — para a sala da chamada.
@@ -108,7 +136,13 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly ringTimers = new Map<string, NodeJS.Timeout>();
   private readonly ringCallInfo = new Map<
     string,
-    { tenantId: string; roomId: string }
+    {
+      tenantId: string;
+      roomId: string;
+      candidateUserIds: readonly string[];
+      targetUnitId: string;
+      targetUserId: string | null;
+    }
   >();
 
   constructor(
@@ -116,26 +150,41 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly authTokenService: AuthTokenService,
     private readonly authSessionService: AuthSessionService,
     private readonly logger: SanitizedLoggerService,
+    private readonly pushService: PushService,
   ) {}
 
-  /** Anuncia uma chamada nova aos moradores do condomínio e arma o toque. */
+  /**
+   * Anuncia uma chamada nova a quem recebe o toque e arma o
+   * temporizador. O evento vai só para as salas dos candidatos
+   * (`candidateUserIds`): os moradores da unidade que podem
+   * atender. Apps antigos (antes do passo 5) não entram na sala de
+   * utilizador, por isso com o app aberto já não recebem o toque
+   * por socket — o push continua a tocar-lhes com o app fechado ou
+   * em segundo plano, com o mesmo payload de antes.
+   */
   notifyIncomingCall(call: CallCreated): void {
-    this.server
-      .to(tenantRoom(call.tenantId))
-      .emit('incoming-call', {
-        callId: call.callId,
-        roomId: call.roomId,
-        visitorName: call.visitorName,
-        unitCode: call.unitCode,
-        organizationName: call.organizationName,
-        // Chamada dirigida: só o morador-alvo mostra o toque
-        // (o app filtra por este id; nulo = chamada para a unidade).
-        targetUserId: call.targetUserId,
-        createdAt: call.createdAt,
-      });
+    const rooms = call.candidateUserIds.map((userId) =>
+      userRoom(call.tenantId, userId),
+    );
+    this.server.to(rooms).emit('incoming-call', {
+      callId: call.callId,
+      roomId: call.roomId,
+      visitorName: call.visitorName,
+      unitCode: call.unitCode,
+      organizationName: call.organizationName,
+      // Chamada dirigida legada: só o morador-alvo. Nulo = chamada
+      // para a unidade (toca em `targetUserIds`).
+      targetUserId: call.targetUserId,
+      targetUnitId: call.targetUnitId,
+      targetUserIds: [...call.candidateUserIds],
+      createdAt: call.createdAt,
+    });
     this.ringCallInfo.set(call.callId, {
       tenantId: call.tenantId,
       roomId: call.roomId,
+      candidateUserIds: call.candidateUserIds,
+      targetUnitId: call.targetUnitId,
+      targetUserId: call.targetUserId,
     });
     const timer = setTimeout(() => {
       void this.expireRing(call.callId);
@@ -207,6 +256,14 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         callId,
         deviceLabel,
       );
+      // Avisar quem ainda estava a tocar ANTES de limpar o registo
+      // do toque: os outros moradores param de tocar (socket) e a
+      // notificação deles é apagada (push). Quem atendeu não recebe
+      // o push de cancelamento.
+      this.notifyResolved(answered.callId, answered.tenantId, 'answered', {
+        excludeUserId: data.userId,
+        sendPush: true,
+      });
       this.clearRingTimer(callId);
       await socket.join(callRoom(answered.roomId));
       socket.data = {
@@ -219,15 +276,18 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
         roomId: answered.roomId,
         answeredBy: { userId: data.userId, role: data.role },
       });
-      this.server
-        .to(tenantRoom(answered.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: answered.callId,
-          status: 'answered',
-        });
       return { ok: true, call: answered };
     } catch (error) {
-      return { ok: false, error: toClientMessage(error) };
+      const message = toClientMessage(error);
+      return {
+        ok: false,
+        error: message,
+        ...(message.includes('já foi atendida')
+          ? { code: 'already-answered' as const }
+          : message.includes('já terminou')
+            ? { code: 'already-ended' as const }
+            : {}),
+      };
     }
   }
 
@@ -246,48 +306,63 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       return { ok: false, error: 'Chamada inválida.' };
     }
     try {
-      const ended = await this.declineCallAsResident(data.rawToken, callId);
-      if (!ended) {
-        return { ok: false, error: 'A chamada já terminou.' };
+      const outcome = await this.declineCallAsResident(
+        data.rawToken,
+        callId,
+      );
+      if (outcome.stillRinging) {
+        // Recusa registada: a chamada continua a tocar nos outros
+        // moradores da unidade.
+        return { ok: true, stillRinging: true };
       }
-      return { ok: true, call: ended };
+      if (!outcome.ended) {
+        return {
+          ok: false,
+          error: 'A chamada já terminou.',
+          code: 'already-ended',
+        };
+      }
+      return { ok: true, call: outcome.ended };
     } catch (error) {
       return { ok: false, error: toClientMessage(error) };
     }
   }
 
   /**
-   * Recusa uma chamada pelo morador (`ringing` -> `canceled`,
-   * `end_reason: 'rejected'`; se já estiver atendida, desliga-a).
-   * Partilhado pelo socket (`call-decline`) e pelo REST
+   * Recusa uma chamada pelo morador (passo 5). Partilhado pelo
+   * socket (`call-decline`) e pelo REST
    * (`POST /mobile/calls/:callId/decline`, usado pelo botão Recusar
-   * da notificação com o app fechado): encerra no banco, limpa o
-   * temporizador de toque e avisa o visitante (`call-ended`) e os
-   * moradores do condomínio (`incoming-call-resolved`). Devolve a
-   * chamada encerrada, ou `null` quando já estava num estado
-   * terminal. Lança `NotFoundException` quando a chamada não existe
-   * no condomínio do morador.
+   * da notificação com o app fechado). Com vários moradores a
+   * tocar, a recusa só pára o toque de quem recusou — a chamada
+   * continua nos outros e nada é emitido; quando todos recusaram
+   * (ou só havia um), a chamada termina recusada, o visitante é
+   * avisado (`call-ended`), quem estava a tocar recebe
+   * `incoming-call-resolved` e o push apaga as notificações.
+   * Lança `NotFoundException` quando a chamada não existe no
+   * condomínio do morador e `ForbiddenException` quando quem
+   * recusa não estava a tocar.
    */
   async declineCallAsResident(
     rawToken: string,
     callId: string,
-  ): Promise<EndedCall | null> {
-    const ended = await this.callService.endCallAsResident(rawToken, callId);
-    if (!ended) {
-      return null;
+  ): Promise<DeclineOutcome> {
+    const outcome = await this.callService.declineCall(rawToken, callId);
+    if (!outcome.ended) {
+      return outcome;
     }
+    const ended = outcome.ended;
+    this.notifyResolved(ended.callId, ended.tenantId, ended.status, {
+      candidateUserIds: outcome.candidateUserIds,
+      targetUnitId: ended.targetUnitId,
+      targetUserId: ended.targetUserId,
+      sendPush: true,
+    });
     this.clearRingTimer(callId);
     this.server.to(callRoom(ended.roomId)).emit('call-ended', {
       callId: ended.callId,
       endReason: ended.endReason,
     });
-    this.server
-      .to(tenantRoom(ended.tenantId))
-      .emit('incoming-call-resolved', {
-        callId: ended.callId,
-        status: ended.status,
-      });
-    return ended;
+    return outcome;
   }
 
   @SubscribeMessage('call-hangup')
@@ -313,19 +388,15 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
           ? await this.callService.endCallById(callId, 'guest')
           : await this.callService.endCallAsResident(data.rawToken, callId);
       if (!ended) {
-        return { ok: false, error: 'A chamada já terminou.' };
+        // Morador desligou a tocar com outros ainda a tocar, ou a
+        // chamada já tinha terminado.
+        return {
+          ok: false,
+          error: 'A chamada já terminou.',
+          code: 'already-ended',
+        };
       }
-      this.clearRingTimer(callId);
-      this.server.to(callRoom(ended.roomId)).emit('call-ended', {
-        callId: ended.callId,
-        endReason: ended.endReason,
-      });
-      this.server
-        .to(tenantRoom(ended.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: ended.callId,
-          status: ended.status,
-        });
+      this.notifyEnded(ended);
       return { ok: true, call: ended };
     } catch (error) {
       return { ok: false, error: toClientMessage(error) };
@@ -395,6 +466,9 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       rawToken,
     };
     await socket.join(tenantRoom(session.tenantId));
+    // Sala do próprio morador: é para ela que o toque da unidade é
+    // emitido (passo 5).
+    await socket.join(userRoom(session.tenantId, session.userId));
     this.logger.info('CallsGateway', 'Morador ligado à sinalização', {
       tenantId: session.tenantId,
       role: session.role,
@@ -437,7 +511,14 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       data.rawToken,
       callId,
     );
-    if (!call || (call.status !== 'ringing' && call.status !== 'answered')) {
+    // Só quem atendeu entra na sala de mídia: um morador que perdeu
+    // a corrida do atendimento (ou de outra unidade) nunca junta a
+    // ligação WebRTC, mesmo conhecendo o id da chamada.
+    if (
+      !call ||
+      call.status !== 'answered' ||
+      call.answeredByUserId !== data.userId
+    ) {
       return null;
     }
     if (!socket.rooms.has(callRoom(call.roomId))) {
@@ -447,25 +528,83 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   private async expireRing(callId: string): Promise<void> {
-    this.clearRingTimer(callId);
     try {
       const missed = await this.callService.markMissed(callId);
       if (!missed) {
+        this.clearRingTimer(callId);
         return;
       }
-      this.server.to(callRoom(missed.roomId)).emit('call-ended', {
-        callId: missed.callId,
-        endReason: 'timeout',
-      });
-      this.server
-        .to(tenantRoom(missed.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: missed.callId,
-          status: 'missed',
-        });
+      this.notifyEnded(missed);
     } catch {
+      this.clearRingTimer(callId);
       // O toque já foi resolvido por outro caminho; nada a fazer.
     }
+  }
+
+  /**
+   * Avisa quem estava a tocar que a chamada resolveu: evento
+   * `incoming-call-resolved` para as salas dos candidatos e,
+   * quando pedido, o push que apaga a notificação de quem estava
+   * com o app fechado. Sem candidatos conhecidos (reinício do
+   * servidor a meio do toque), o evento cai para a sala do
+   * condomínio como antes — o push continua a ser dirigido pelo
+   * banco. Chamar ANTES de `clearRingTimer`, que apaga o registo
+   * dos candidatos.
+   */
+  private notifyResolved(
+    callId: string,
+    tenantId: string,
+    status: string,
+    options: {
+      candidateUserIds?: readonly string[];
+      targetUnitId?: string | null;
+      targetUserId?: string | null;
+      excludeUserId?: string | null;
+      sendPush?: boolean;
+    } = {},
+  ): void {
+    const info = this.ringCallInfo.get(callId);
+    const candidateUserIds =
+      options.candidateUserIds ?? info?.candidateUserIds;
+    const rooms =
+      candidateUserIds && candidateUserIds.length > 0
+        ? candidateUserIds.map((userId) => userRoom(tenantId, userId))
+        : [tenantRoom(tenantId)];
+    this.server.to(rooms).emit('incoming-call-resolved', {
+      callId,
+      status,
+    });
+    if (options.sendPush) {
+      void this.pushService.sendCallResolved({
+        callId,
+        tenantId,
+        targetUnitId: options.targetUnitId ?? info?.targetUnitId ?? null,
+        targetUserId: options.targetUserId ?? info?.targetUserId ?? null,
+        status,
+        excludeUserId: options.excludeUserId ?? null,
+      });
+    }
+  }
+
+  /**
+   * Chamada terminada (cancelada a tocar, perdida ou conversa
+   * encerrada): avisa a sala da chamada, quem estava a tocar e
+   * limpa o temporizador. O push que apaga notificações só vai
+   * quando a chamada terminou ainda a tocar (`canceled`/`missed`)
+   * — numa conversa encerrada, os outros moradores já foram
+   * dispensados quando alguém atendeu.
+   */
+  private notifyEnded(ended: EndedCall): void {
+    this.notifyResolved(ended.callId, ended.tenantId, ended.status, {
+      targetUnitId: ended.targetUnitId,
+      targetUserId: ended.targetUserId,
+      sendPush: ended.status !== 'ended',
+    });
+    this.clearRingTimer(ended.callId);
+    this.server.to(callRoom(ended.roomId)).emit('call-ended', {
+      callId: ended.callId,
+      endReason: ended.endReason,
+    });
   }
 
   private clearRingTimer(callId: string): void {
@@ -486,17 +625,7 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (!ended) {
         return;
       }
-      this.clearRingTimer(data.callId);
-      this.server.to(callRoom(ended.roomId)).emit('call-ended', {
-        callId: ended.callId,
-        endReason: ended.endReason,
-      });
-      this.server
-        .to(tenantRoom(ended.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: ended.callId,
-          status: ended.status,
-        });
+      this.notifyEnded(ended);
     } catch {
       // Desligamento sem rede: a chamada expira pelo temporizador de toque
       // ou fica para o outro participante desligar.
@@ -517,17 +646,7 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (!ended) {
         return;
       }
-      this.clearRingTimer(data.answeredCallId);
-      this.server.to(callRoom(ended.roomId)).emit('call-ended', {
-        callId: ended.callId,
-        endReason: ended.endReason,
-      });
-      this.server
-        .to(tenantRoom(ended.tenantId))
-        .emit('incoming-call-resolved', {
-          callId: ended.callId,
-          status: ended.status,
-        });
+      this.notifyEnded(ended);
     } catch {
       // A chamada já tinha terminado por outro caminho.
     }

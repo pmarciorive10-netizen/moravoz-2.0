@@ -24,8 +24,10 @@ import notifee, { EventType } from '@notifee/react-native';
 import {
   NOTIFICATION_ACTION_ANSWER,
   NOTIFICATION_ACTION_DECLINE,
+  cancelIncomingCallNotification,
   declineCallFromNotification,
   displayIncomingCallNotification,
+  parseCallResolvedMessage,
   parseIncomingCallMessage,
   parseNotifeeCallData,
   storePendingAutoAccept,
@@ -34,6 +36,13 @@ import {
 /** Regista o handler de mensagens FCM em segundo plano (uma só vez). */
 export function registerPushBackgroundHandler(): void {
   messaging().setBackgroundMessageHandler(async (remoteMessage) => {
+    // Chamada resolvida noutro morador (passo 5): apagar a
+    // notificação que estava a tocar neste aparelho.
+    const cancellation = parseCallResolvedMessage(remoteMessage.data);
+    if (cancellation) {
+      await cancelIncomingCallNotification(cancellation.callId);
+      return;
+    }
     const call = parseIncomingCallMessage(remoteMessage.data);
     if (call) {
       await displayIncomingCallNotification(call);

@@ -46,6 +46,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       ended_at: new Date('2026-12-05T16:02:15.000Z'),
       // 125 s de conversa (o banco calcula; o stub devolve o valor).
       duration_seconds: 125,
+      target_user_id: null,
       unit_code: '101',
       unit_block: 'A',
     },
@@ -58,6 +59,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       answered_at: null,
       ended_at: new Date('2026-12-05T15:31:00.000Z'),
       duration_seconds: null,
+      target_user_id: USER,
       unit_code: '101',
       unit_block: 'A',
     },
@@ -70,6 +72,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       answered_at: null,
       ended_at: '2026-12-05T15:00:20.000Z',
       duration_seconds: null,
+      target_user_id: null,
       unit_code: '101',
       unit_block: null,
     },
@@ -111,6 +114,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: 'A',
       startedAt: '2026-12-05T16:00:00.000Z',
       durationSeconds: 125,
+      rangUnit: true,
     },
     {
       callId: 'call-missed',
@@ -121,6 +125,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: 'A',
       startedAt: '2026-12-05T15:30:00.000Z',
       durationSeconds: null,
+      rangUnit: false,
     },
     {
       callId: 'call-canceled',
@@ -131,6 +136,7 @@ test('CallService.listCallHistory: mapeia resultado, duração e ordem (só term
       unitBlock: null,
       startedAt: '2026-12-05T15:00:00.000Z',
       durationSeconds: null,
+      rangUnit: true,
     },
   ]);
 });
