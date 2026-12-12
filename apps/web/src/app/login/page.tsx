@@ -6,7 +6,10 @@ import type { FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ApiError,
+  ApiTimeoutError,
+  SERVER_WAKING_AFTER_MS,
   login,
+  warmUpBackend,
   type LoginMembershipChoice,
   type MembershipRole,
   type TenantSelectionBody,
@@ -30,12 +33,19 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  // Espera longa (>5 s): quase de certeza o backend gratuito a
+  // acordar do sono. Avisa-se em vez de deixar a página muda a
+  // parecer travada (ou senha errada).
+  const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [choices, setChoices] = useState<readonly LoginMembershipChoice[]>(
     [],
   );
 
   useEffect(() => {
+    // Acorda o backend já, enquanto a pessoa escreve email/senha:
+    // quando tocar em Entrar, o servidor já está a caminho.
+    warmUpBackend();
     if (readToken()) {
       router.replace('/painel');
     }
@@ -44,6 +54,11 @@ export default function LoginPage() {
   async function submit(selectedTenantId?: string, selectedRole?: MembershipRole) {
     setError(null);
     setLoading(true);
+    setWaking(false);
+    const wakingTimer = window.setTimeout(
+      () => setWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
     try {
       const result = await login(email, password, selectedTenantId, selectedRole);
       if (isTenantSelection(result)) {
@@ -55,7 +70,13 @@ export default function LoginPage() {
       setChoices([]);
       router.push('/painel');
     } catch (err) {
-      if (err instanceof ApiError) {
+      if (err instanceof ApiTimeoutError) {
+        // Sem resposta em 90 s: problema de ligação/servidor, nunca
+        // de credenciais — a senha nem chegou a ser verificada.
+        setError(
+          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+        );
+      } else if (err instanceof ApiError) {
         if (err.status === 401) {
           setError('Email ou senha inválidos.');
         } else if (err.status === 429) {
@@ -71,6 +92,8 @@ export default function LoginPage() {
         setError('Não foi possível falar com o servidor. Tente novamente.');
       }
     } finally {
+      window.clearTimeout(wakingTimer);
+      setWaking(false);
       setLoading(false);
     }
   }
@@ -106,6 +129,13 @@ export default function LoginPage() {
         {error ? (
           <div className="alert alert-error" role="alert">
             {error}
+          </div>
+        ) : null}
+
+        {loading && waking ? (
+          <div className="alert alert-info" role="status">
+            O servidor está acordando… Isso pode levar até um minuto.
+            Não feche esta página.
           </div>
         ) : null}
 

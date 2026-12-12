@@ -95,6 +95,83 @@ export class ApiError extends Error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Servidor a acordar (plano gratuito dorme após ~15 min sem uso)
+// ---------------------------------------------------------------------------
+//
+// A primeira chamada depois do sono demora ~1 min a responder. Sem
+// feedback, a página do visitante parecia travada. Duas peças:
+// `warmUpBackend()` acorda o servidor logo que a página abre, e as
+// chamadas de abertura/confirmação têm timeout generoso com erro
+// próprio (`ApiTimeoutError`), nunca confundido com convite inválido.
+
+/** Espera a partir da qual a UI avisa que o servidor está a acordar. */
+export const SERVER_WAKING_AFTER_MS = 5_000;
+
+/** Timeout das chamadas de abertura: cobre o acordar (~1 min) com margem. */
+export const SERVER_REQUEST_TIMEOUT_MS = 90_000;
+
+/**
+ * O servidor não respondeu dentro do timeout. É um erro de ligação,
+ * NÃO de credenciais: quem chama mostra "tente novamente", nunca
+ * "convite inválido" (isso é só o 404 real do servidor).
+ */
+export class ApiTimeoutError extends Error {
+  constructor() {
+    super('O servidor demorou demais para responder.');
+    this.name = 'ApiTimeoutError';
+  }
+}
+
+let lastWarmUpAt = 0;
+
+/**
+ * GET /health sem credenciais, fire-and-forget: começa a acordar o
+ * backend enquanto o visitante lê a página. No máximo uma
+ * vez por minuto (montagens repetidas não fazem spam) e qualquer
+ * falha é ignorada — a chamada a seguir trata do erro a sério.
+ */
+export function warmUpBackend(): void {
+  const now = Date.now();
+  if (now - lastWarmUpAt < 60_000) {
+    return;
+  }
+  lastWarmUpAt = now;
+  try {
+    void fetch(`${API_BASE_URL}/health`, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+    }).catch(() => undefined);
+  } catch {
+    // Ambiente sem fetch (SSR/testes): acordar é só uma otimização.
+  }
+}
+
+/** `fetch` com timeout: ao expirar, lança `ApiTimeoutError`. */
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiTimeoutError();
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function readJsonSafe(res: Response): Promise<unknown> {
   try {
     return await res.json();
@@ -105,8 +182,10 @@ async function readJsonSafe(res: Response): Promise<unknown> {
 
 /** GET /guest/invitations/:token. Convite inválido/expirado responde 404. */
 export async function getInvitation(token: string): Promise<InvitationView> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}`,
+    {},
+    SERVER_REQUEST_TIMEOUT_MS,
   );
   const body = await readJsonSafe(res);
   if (!res.ok) {
@@ -123,8 +202,10 @@ export async function getInvitation(token: string): Promise<InvitationView> {
 export async function getInvitationUnits(
   token: string,
 ): Promise<readonly InvitationUnit[]> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/units`,
+    {},
+    SERVER_REQUEST_TIMEOUT_MS,
   );
   const body = await readJsonSafe(res);
   if (!res.ok) {
@@ -153,8 +234,10 @@ export async function getUnitAvailability(
   unitId?: string,
 ): Promise<UnitCallAvailability> {
   const query = unitId ? `?unitId=${encodeURIComponent(unitId)}` : '';
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${API_BASE_URL}/guest/invitations/${encodeURIComponent(token)}/availability${query}`,
+    {},
+    SERVER_REQUEST_TIMEOUT_MS,
   );
   const body = await readJsonSafe(res);
   if (!res.ok) {

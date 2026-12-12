@@ -10,7 +10,7 @@
 // (já filtrada por esse papel) e a tela deixa escolher antes de
 // repetir o login com o `tenantId` e o mesmo papel. O token fica
 // guardado no aparelho (AsyncStorage) até expirar.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Image,
   Pressable,
@@ -21,7 +21,10 @@ import {
 } from 'react-native';
 import {
   ApiError,
+  ApiTimeoutError,
+  SERVER_WAKING_AFTER_MS,
   login,
+  warmUpBackend,
   type LoginMembershipChoice,
   type MembershipRole,
   type TenantSelectionBody,
@@ -90,11 +93,28 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   // ao escolher um condomínio, repete-se o login com esse mesmo papel.
   const [choicesRole, setChoicesRole] = useState<MembershipRole | null>(null);
   const [loading, setLoading] = useState(false);
+  // Espera longa (>5 s): quase de certeza o backend gratuito a
+  // acordar do sono. Avisa-se em vez de deixar a tela muda a
+  // parecer travada (ou senha errada).
+  const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Acorda o backend já, enquanto a pessoa escreve email/senha:
+    // quando tocar em Entrar, o servidor já está a caminho.
+    warmUpBackend();
+  }, []);
 
   async function doLogin(tenantId?: string) {
     setError(null);
     setLoading(true);
+    setWaking(false);
+    // O temporizador cobre a cadeia de papéis inteira (não cada
+    // tentativa): o acordar acontece na primeira chamada.
+    const wakingTimer = setTimeout(
+      () => setWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
     try {
       // Com condomínio já escolhido, só há um papel possível — o que
       // gerou a lista do 409. Sem escolha, percorre a cadeia de
@@ -125,7 +145,13 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         }
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+      if (err instanceof ApiTimeoutError) {
+        // Sem resposta em 90 s: problema de ligação/servidor, nunca
+        // de credenciais — a senha nem chegou a ser verificada.
+        setError(
+          'O servidor demorou demais para responder. Verifique a ligação e tente de novo.',
+        );
+      } else if (err instanceof ApiError && err.status === 401) {
         setError('Email ou senha inválidos.');
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
@@ -133,6 +159,8 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         setError('Não foi possível entrar. Verifique a ligação e tente de novo.');
       }
     } finally {
+      clearTimeout(wakingTimer);
+      setWaking(false);
       setLoading(false);
     }
   }
@@ -154,6 +182,14 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         {error ? (
           <View style={styles.errorBox}>
             <Text style={styles.errorText}>{error}</Text>
+          </View>
+        ) : null}
+        {loading && waking ? (
+          <View style={styles.infoBox}>
+            <Text style={styles.infoText}>
+              O servidor está acordando… Isso pode levar até um minuto.
+              Não feche o aplicativo.
+            </Text>
           </View>
         ) : null}
         <Text style={styles.loginLabel}>Email</Text>

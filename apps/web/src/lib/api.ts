@@ -107,6 +107,83 @@ export class ApiError extends Error {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Servidor a acordar (plano gratuito dorme após ~15 min sem uso)
+// ---------------------------------------------------------------------------
+//
+// A primeira chamada depois do sono demora ~1 min a responder. Sem
+// feedback, o login parecia travado — e parecia senha errada. Duas
+// peças: `warmUpBackend()` acorda o servidor logo que a página abre
+// (enquanto a pessoa escreve), e o login tem timeout generoso com
+// erro próprio (`ApiTimeoutError`), nunca confundido com 401.
+
+/** Espera a partir da qual a UI avisa que o servidor está a acordar. */
+export const SERVER_WAKING_AFTER_MS = 5_000;
+
+/** Timeout do login: cobre o acordar (~1 min) com margem. */
+export const LOGIN_TIMEOUT_MS = 90_000;
+
+/**
+ * O servidor não respondeu dentro do timeout. É um erro de ligação,
+ * NÃO de credenciais: quem chama mostra "tente novamente", nunca
+ * "email ou senha inválidos" (isso é só o 401 real do servidor).
+ */
+export class ApiTimeoutError extends Error {
+  constructor() {
+    super('O servidor demorou demais para responder.');
+    this.name = 'ApiTimeoutError';
+  }
+}
+
+let lastWarmUpAt = 0;
+
+/**
+ * GET /health sem credenciais, fire-and-forget: começa a acordar o
+ * backend enquanto a pessoa escreve o email/senha. No máximo uma
+ * vez por minuto (montagens repetidas não fazem spam) e qualquer
+ * falha é ignorada — o login a seguir trata do erro a sério.
+ */
+export function warmUpBackend(): void {
+  const now = Date.now();
+  if (now - lastWarmUpAt < 60_000) {
+    return;
+  }
+  lastWarmUpAt = now;
+  try {
+    void fetch(`${API_BASE_URL}/health`, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+    }).catch(() => undefined);
+  } catch {
+    // Ambiente sem fetch (SSR/testes): acordar é só uma otimização.
+  }
+}
+
+/** `fetch` com timeout: ao expirar, lança `ApiTimeoutError`. */
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiTimeoutError();
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function readJsonSafe(res: Response): Promise<unknown> {
   try {
     return await res.json();
@@ -259,16 +336,20 @@ export async function login(
   tenantId?: string,
   role?: MembershipRole,
 ): Promise<LoginSuccessBody | TenantSelectionBody> {
-  const res = await fetch(`${API_BASE_URL}/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email,
-      password,
-      tenantId: tenantId ?? undefined,
-      role: role ?? undefined,
-    }),
-  });
+  const res = await fetchWithTimeout(
+    `${API_BASE_URL}/auth/login`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        password,
+        tenantId: tenantId ?? undefined,
+        role: role ?? undefined,
+      }),
+    },
+    LOGIN_TIMEOUT_MS,
+  );
   const body = await readJsonSafe(res);
   if (res.status === 409 && isTenantSelectionBody(body)) {
     return body;

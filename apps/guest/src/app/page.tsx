@@ -6,6 +6,8 @@ import { useSearchParams } from 'next/navigation';
 import type { Socket } from 'socket.io-client';
 import {
   ApiError,
+  ApiTimeoutError,
+  SERVER_WAKING_AFTER_MS,
   createCall,
   createVisitRequest,
   getInvitation,
@@ -13,6 +15,7 @@ import {
   getUnitAvailability,
   invitationUnitLabel,
   openWithAccessCode,
+  warmUpBackend,
   type AccessCodeOpenResult,
   type CallCreated,
   type InvitationUnit,
@@ -110,6 +113,10 @@ function GuestPageInner() {
   // não se sabe (ainda a verificar).
   const [unitAvailable, setUnitAvailable] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(false);
+  // Espera longa (>5 s) na abertura: quase de certeza o backend
+  // gratuito a acordar do sono. Avisa-se em vez de deixar a página
+  // muda a parecer travada para quem acabou de ler o QR.
+  const [waking, setWaking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Casa de temporada: a senha da estadia vive só no estado do
@@ -367,7 +374,12 @@ function GuestPageInner() {
     }
     setError(null);
     setLoading(true);
+    setWaking(false);
     setStage('loading');
+    const wakingTimer = window.setTimeout(
+      () => setWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
     try {
       const view = await getInvitation(trimmed);
       setInvitation(view);
@@ -412,7 +424,13 @@ function GuestPageInner() {
       setUnitAvailable(null);
       setAccessCode('');
       setAccessCodeOutcome(null);
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiTimeoutError) {
+        // Sem resposta em 90 s: ligação/servidor, nunca convite
+        // inválido — o convite nem chegou a ser verificado.
+        setError(
+          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+        );
+      } else if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
       } else if (err instanceof ApiError && err.status === 429) {
         setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
@@ -421,11 +439,17 @@ function GuestPageInner() {
       }
       setStage('code');
     } finally {
+      window.clearTimeout(wakingTimer);
+      setWaking(false);
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    // Acorda o backend já na abertura (quem digita o código à mão
+    // ganha o tempo de escrita; quem vem do QR valida logo a seguir,
+    // e o ping é no máximo um por minuto).
+    warmUpBackend();
     const convite = searchParams.get('convite');
     if (convite) {
       setCode(convite);
@@ -447,13 +471,22 @@ function GuestPageInner() {
     }
     setError(null);
     setLoading(true);
+    setWaking(false);
+    const wakingTimer = window.setTimeout(
+      () => setWaking(true),
+      SERVER_WAKING_AFTER_MS,
+    );
     try {
       const availability = await getUnitAvailability(token, unit.id);
       setSelectedUnit(unit);
       setUnitAvailable(availability.available);
       setStage('confirm');
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
+      if (err instanceof ApiTimeoutError) {
+        setError(
+          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+        );
+      } else if (err instanceof ApiError && err.status === 404) {
         setError('Convite inválido ou expirado. Confira o código e tente de novo.');
         setStage('code');
       } else if (err instanceof ApiError && err.status === 429) {
@@ -462,6 +495,8 @@ function GuestPageInner() {
         setError('Não foi possível verificar esta unidade. Verifique a ligação e tente de novo.');
       }
     } finally {
+      window.clearTimeout(wakingTimer);
+      setWaking(false);
       setLoading(false);
     }
   }
@@ -574,7 +609,20 @@ function GuestPageInner() {
             : 'Você foi convidado para um condomínio MoraVoz. Confirme o convite e ligue para a unidade.'}
         </p>
 
-        {stage === 'loading' ? <p>Verificando o convite…</p> : null}
+        {stage === 'loading' ? (
+          <p>
+            {waking
+              ? 'O servidor está acordando… Isso pode levar até um minuto. Não feche esta página.'
+              : 'Verificando o convite…'}
+          </p>
+        ) : null}
+
+        {stage !== 'loading' && loading && waking ? (
+          <div className="alert alert-info" role="status">
+            O servidor está acordando… Isso pode levar até um minuto.
+            Não feche esta página.
+          </div>
+        ) : null}
 
         {error ? (
           <div className="alert alert-error" role="alert">
