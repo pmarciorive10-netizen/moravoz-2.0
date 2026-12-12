@@ -354,3 +354,23 @@ conta existente).
 - Módulos Sonoff com Tasmota/MQTT: o tipo de acionamento já cobre o
   comportamento; o `device_type` ainda só prevê ESP32/ponte/controlador
   — registar um Sonoff hoje seria como `access_controller`.
+
+## Auditoria das ações do administrador do imóvel (migration 0021)
+
+Decisão do Marcio (12/12/2026): as ações de gestão do administrador
+do imóvel ficam no mesmo `admin_audit_log` das ações do dono. A
+migration 0021 adiciona `tenant_id` (NULL nas linhas do dono),
+alarga `actor_role` para `org_admin`/`syndic`/`technician`/
+`resident_owner` (este gere senhas de acesso no app), adiciona as
+ações `member_invited`, `member_invite_revoked`, `member_removed`
+e `qr_point_default_device_changed` (QR, senhas e edição do imóvel
+reutilizam `qr_invitation_created`, `access_code_*` e
+`organization_updated`) e abre RLS/GRANTs para `moravoz_app` só
+nas linhas do tenant da transação — o administrador vê a
+atividade recente do seu imóvel (`GET /tenant/audit-log`, secção
+«Atividade recente» em `/painel/gestao`) e nunca a de outro; o
+Relatório do dono mostra tudo, com imóvel e papel do ator. Cada
+registo é escrito na mesma transação da ação
+(`backend/src/core/audit/audit-log.ts`): ou os dois acontecem, ou
+nenhum. Aplicada só na branch de testes; produção recebe-a com o
+pacote do passo 5, após aprovação do Marcio.

@@ -10,6 +10,11 @@ import { AuthSessionService } from '../auth/auth-session.service';
 import type { VerifiedAuthSession } from '../auth/auth.types';
 import type { QueryExecutor } from '../database/database.types';
 import { hashInvitationToken } from '../guest/guest-token';
+import {
+  insertTenantAudit,
+  type TenantAuditActorRole,
+  type TenantAuditLogEntry,
+} from '../audit/audit-log';
 import type {
   OrganizationType,
   OrganizationView,
@@ -81,13 +86,12 @@ import {
  *   não tem no painel; o formulário web de módulos não tem campos
  *   Tuya, e os módulos hoje são registados pelo dono/instalador.
  *   Fica com o dono.
- * - Auditoria: as escritas deste painel (gerar QR, mudar o módulo
- *   padrão, remover morador, editar dados do imóvel) NÃO vão para
- *   `moravoz_core.admin_audit_log`, porque o
- *   `CHECK` de `actor_role` da migration 0010 só aceita
- *   `'global_admin'`. Registar ações de tenant exige uma migration
- *   nova, que o passo 3 não pode criar sem autorização — fica como
- *   lacuna conhecida para uma decisão futura do Marcio.
+ * Auditoria (migration 0021, decisão do Marcio 12/12/2026): as
+ * escritas deste painel (gerar QR, mudar o módulo padrão, remover
+ * morador, editar dados do imóvel) vão para
+ * `moravoz_core.admin_audit_log` com tenant, ator e papel, na
+ * mesma transação da ação — e a atividade recente do imóvel lê-se
+ * em `listAuditLog`, isolada pelo RLS ao tenant da sessão.
  *
  * Os convites de moradores e os códigos de acesso NÃO têm
  * endpoints novos aqui: o painel web reutiliza os endpoints de
@@ -256,9 +260,8 @@ export class TenantPanelService {
    * imóvel e o técnico atribuído (a mesma superfície de gestão dos
    * passos 4–5 — o Marcio pode restringir depois); morador recebe
    * 403 e o dono 401 neste painel, pela sessão. Devolve o resumo
-   * atualizado, na mesma forma de `getOrganization`. Sem entrada
-   * de auditoria (lacuna conhecida do `actor_role`, ver o
-   * comentário da classe).
+   * atualizado, na mesma forma de `getOrganization`. A edição
+   * fica registada na auditoria (só quando algo muda de facto).
    */
   async updateOrganization(
     rawToken: string,
@@ -292,6 +295,35 @@ export class TenantPanelService {
           throw new NotFoundException('Imóvel não encontrado.');
         }
         const org = await this.requireActiveOrganization(executor, tenantId);
+        const changes: string[] = [];
+        if (org.name !== current.name) {
+          changes.push(`Nome: ${current.name} → ${org.name}`);
+        }
+        if (org.address !== current.address) {
+          changes.push(
+            org.address ? `Endereço: ${org.address}` : 'Endereço removido',
+          );
+        }
+        if (org.entrance_photo_url !== current.entrance_photo_url) {
+          changes.push(
+            org.entrance_photo_url
+              ? 'Foto da entrada alterada'
+              : 'Foto da entrada removida',
+          );
+        }
+        if (changes.length > 0) {
+          await insertTenantAudit(executor, {
+            tenantId,
+            actorUserId: session.userId,
+            actorRole: session.role as TenantAuditActorRole,
+            category: 'edit',
+            action: 'organization_updated',
+            entityType: 'organization',
+            entityId: tenantId,
+            entityName: org.name,
+            details: changes.join('; '),
+          });
+        }
         return mapOrganizationRow(org);
       },
     );
@@ -410,6 +442,20 @@ export class TenantPanelService {
             RETURNING id`,
           [tenantId, member.user_id, member.role],
         );
+        const org = await this.requireActiveOrganization(executor, tenantId);
+        await insertTenantAudit(executor, {
+          tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'remove',
+          action: 'member_removed',
+          entityType: 'member',
+          entityId: member.membership_id,
+          entityName: member.full_name,
+          details:
+            `${org.name} · ${member.full_name} (${member.email}) — ` +
+            `${member.role}${member.unit_code ? ` · unidade ${member.unit_code}` : ''}`,
+        });
         return view;
       },
     );
@@ -470,7 +516,28 @@ export class TenantPanelService {
         if (!updated.rows[0]) {
           throw new NotFoundException('Ponto de chamada não encontrado.');
         }
-        return this.readQrCallPoint(executor, tenantId, point.id);
+        const after = await this.readQrCallPoint(executor, tenantId, point.id);
+        if (point.defaultGateDeviceId !== deviceId) {
+          const org = await this.requireActiveOrganization(
+            executor,
+            tenantId,
+          );
+          await insertTenantAudit(executor, {
+            tenantId,
+            actorUserId: session.userId,
+            actorRole: session.role as TenantAuditActorRole,
+            category: 'edit',
+            action: 'qr_point_default_device_changed',
+            entityType: 'qr_call_point',
+            entityId: point.id,
+            entityName: point.label,
+            details:
+              `${org.name} · ${point.label} · módulo padrão: ` +
+              `${point.defaultGateDeviceName ?? 'mais antigo'} → ` +
+              `${after.defaultGateDeviceName ?? 'mais antigo'}`,
+          });
+        }
+        return after;
       },
     );
   }
@@ -539,13 +606,25 @@ export class TenantPanelService {
         );
         if (org.organization_type === 'seasonal_house') {
           const unitId = await this.ensureSingleUnit(executor, tenantId);
-          return this.issueFixedSeasonalInvitation(
+          const seasonal = await this.issueFixedSeasonalInvitation(
             executor,
             tenantId,
             unitId,
             session.userId,
             membershipId,
           );
+          await insertTenantAudit(executor, {
+            tenantId,
+            actorUserId: session.userId,
+            actorRole: session.role as TenantAuditActorRole,
+            category: 'add',
+            action: 'qr_invitation_created',
+            entityType: 'organization',
+            entityId: tenantId,
+            entityName: org.name,
+            details: `QR fixo da casa de temporada gerado (${org.name}); o anterior deixou de funcionar`,
+          });
+          return seasonal;
         }
         let unitId: string | null;
         let unitCode: string | null = null;
@@ -591,6 +670,20 @@ export class TenantPanelService {
           org.name,
           unitCode,
         );
+        await insertTenantAudit(executor, {
+          tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'add',
+          action: 'qr_invitation_created',
+          entityType: 'organization',
+          entityId: tenantId,
+          entityName: org.name,
+          details:
+            unitId === null
+              ? `Convite QR da portaria gerado (${org.name}); o anterior deixou de funcionar`
+              : `Convite QR da unidade ${unitCode ?? ''} gerado (${org.name}); o anterior deixou de funcionar`,
+        });
         return invitation;
       },
     );
@@ -633,6 +726,70 @@ export class TenantPanelService {
           );
         }
         return { saved: true as const };
+      },
+    );
+  }
+
+  /**
+   * Atividade recente do imóvel: as linhas de auditoria DESTE
+   * tenant (ações do administrador/síndico/técnico e senhas do
+   * morador-proprietário), mais recentes primeiro. O tenant vem
+   * da sessão e o RLS (migration 0021) só deixa ver linhas do
+   * tenant da transação — outro imóvel nunca aparece aqui, e as
+   * linhas do dono (tenant_id NULL) também não.
+   */
+  async listAuditLog(
+    rawToken: string,
+    limit: unknown,
+  ): Promise<readonly TenantAuditLogEntry[]> {
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const parsed =
+          limit === undefined || limit === null || limit === ''
+            ? 50
+            : Number(limit);
+        const safeLimit =
+          Number.isInteger(parsed) && parsed >= 1
+            ? Math.min(parsed, 200)
+            : 50;
+        const result = await executor.query<{
+          id: string;
+          category: string;
+          action: string;
+          entity_type: string;
+          entity_id: string | null;
+          entity_name: string;
+          details: string | null;
+          actor_user_id: string;
+          actor_name: string;
+          actor_role: string;
+          created_at: string | Date;
+        }>(
+          `-- tenant-panel:list-audit-log
+           SELECT id, category, action, entity_type, entity_id,
+                  entity_name, details, actor_user_id, actor_name,
+                  actor_role, created_at
+             FROM moravoz_core.admin_audit_log
+            WHERE tenant_id = $1
+            ORDER BY created_at DESC, id DESC
+            LIMIT $2`,
+          [tenantId, safeLimit],
+        );
+        return result.rows.map((row) => ({
+          id: row.id,
+          category: row.category as TenantAuditLogEntry['category'],
+          action: row.action,
+          entityType: row.entity_type,
+          entityId: row.entity_id,
+          entityName: row.entity_name,
+          details: row.details,
+          actorUserId: row.actor_user_id,
+          actorName: row.actor_name,
+          actorRole: row.actor_role,
+          createdAt: toIso(row.created_at),
+        }));
       },
     );
   }

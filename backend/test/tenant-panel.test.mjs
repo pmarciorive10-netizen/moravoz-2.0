@@ -153,6 +153,7 @@ function makeStore() {
       { id: INV_B, tenant_id: TENANT_B, unit_id: null, invited_email: 'bruno@moravoz.local', invited_full_name: 'Bruno Administrador', target_role: 'resident_owner', status: 'approved', activation_token_hash: 'hash-b', invited_by_user_id: ADMIN_B, invited_by_membership_id: MEMBERSHIP_B_ADMIN, expires_at: '2031-12-01T00:00:00.000Z', is_fixed_qr_invitation: true, is_fixed_seasonal_invitation: false, qr_image_data_url: null, created_at: createdAt, revoked_by_user_id: null, revoked_by_membership_id: null, revoked_at: null },
       { id: INV_SEASONAL, tenant_id: TENANT_SEASONAL, unit_id: UNIT_SEASONAL, invited_email: 'sonia@moravoz.local', invited_full_name: 'Sónia Temporada', target_role: 'resident_owner', status: 'approved', activation_token_hash: 'hash-s', invited_by_user_id: ADMIN_SEASONAL, invited_by_membership_id: MEMBERSHIP_SEASONAL_ADMIN, expires_at: '2031-12-01T00:00:00.000Z', is_fixed_qr_invitation: false, is_fixed_seasonal_invitation: true, qr_image_data_url: null, created_at: createdAt, revoked_by_user_id: null, revoked_by_membership_id: null, revoked_at: null },
     ],
+    auditLog: [],
   };
 }
 
@@ -564,6 +565,41 @@ function createFakeAppPool(store) {
       }
       row.qr_image_data_url = params[1];
       return { rows: [{ id: row.id }], rowCount: 1 };
+    }
+    // -- audit:actor-name
+    if (text.includes('audit:actor-name')) {
+      const user = store.users.find((u) => u.id === params[0]);
+      return {
+        rows: user ? [{ full_name: user.full_name }] : [],
+        rowCount: user ? 1 : 0,
+      };
+    }
+    // -- audit:insert-tenant-audit-log
+    if (text.includes('audit:insert-tenant-audit-log')) {
+      const [tenantId, actorUserId, actorName, actorRole, category, action, entityType, entityId, entityName, details] = params;
+      store.auditLog.push({
+        id: nextId(),
+        tenant_id: tenantId,
+        actor_user_id: actorUserId,
+        actor_name: actorName,
+        actor_role: actorRole,
+        category,
+        action,
+        entity_type: entityType,
+        entity_id: entityId,
+        entity_name: entityName,
+        details,
+        created_at: nowIso(),
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    // -- tenant-panel:list-audit-log
+    if (text.includes('tenant-panel:list-audit-log')) {
+      const rows = store.auditLog
+        .filter((a) => a.tenant_id === params[0])
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .slice(0, params[1]);
+      return { rows, rowCount: rows.length };
     }
     return null;
   }
@@ -1521,4 +1557,84 @@ test('41. O controlador PATCH /tenant/organization edita o imóvel do token (e s
     store.organizations.find((o) => o.id === TENANT_A).name,
     'Condomínio A',
   );
+});
+
+// ---------------------------------------------------------------------------
+// Auditoria das ações do administrador (migration 0021)
+// ---------------------------------------------------------------------------
+
+test('42. Editar o imóvel regista organization_updated com ator, papel e tenant; sem mudança não regista', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await tenantPanelService.updateOrganization(token, { name: 'Condomínio A' });
+  assert.equal(store.auditLog.length, 0, 'sem mudança, sem registo');
+  await tenantPanelService.updateOrganization(token, {
+    name: 'Condomínio A Novo',
+  });
+  assert.equal(store.auditLog.length, 1);
+  const [row] = store.auditLog;
+  assert.equal(row.tenant_id, TENANT_A);
+  assert.equal(row.actor_user_id, ADMIN_A);
+  assert.equal(row.actor_name, 'Ana Administradora');
+  assert.equal(row.actor_role, 'org_admin');
+  assert.equal(row.category, 'edit');
+  assert.equal(row.action, 'organization_updated');
+  assert.equal(row.entity_type, 'organization');
+  assert.equal(row.entity_id, TENANT_A);
+  assert.match(row.details, /Nome: Condomínio A → Condomínio A Novo/);
+});
+
+test('43. Remover morador regista member_removed; repetir (idempotente) não duplica', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, SYNDIC_A, TENANT_A, 'syndic', null);
+  await tenantPanelService.removeMember(token, MEMBERSHIP_A_RESIDENT);
+  await tenantPanelService.removeMember(token, MEMBERSHIP_A_RESIDENT);
+  const rows = store.auditLog.filter((a) => a.action === 'member_removed');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].actor_role, 'syndic');
+  assert.equal(rows[0].actor_name, 'Sérgio Síndico');
+  assert.equal(rows[0].entity_type, 'member');
+  assert.equal(rows[0].entity_id, MEMBERSHIP_A_RESIDENT);
+  assert.equal(rows[0].entity_name, 'Maria Moradora');
+  assert.match(rows[0].details, /maria@moravoz\.local/);
+  assert.match(rows[0].details, /unidade 101/);
+});
+
+test('44. Gerar QR e mudar módulo padrão registam; mesmo módulo não regista', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const token = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  await tenantPanelService.createQrInvitation(token, {});
+  await tenantPanelService.setQrCallPointDefaultDevice(
+    token,
+    POINT_A_ENTRANCE,
+    { deviceId: DEV_A1 },
+  );
+  await tenantPanelService.setQrCallPointDefaultDevice(
+    token,
+    POINT_A_ENTRANCE,
+    { deviceId: DEV_A1 },
+  );
+  const actions = store.auditLog.map((a) => a.action);
+  assert.deepEqual(actions, [
+    'qr_invitation_created',
+    'qr_point_default_device_changed',
+  ]);
+  assert.equal(store.auditLog[1].entity_type, 'qr_call_point');
+  assert.match(store.auditLog[1].details, /mais antigo → Portão A1/);
+});
+
+test('45. Atividade recente só mostra linhas do próprio imóvel (isolamento)', async () => {
+  const { tokenService, tenantPanelService, store } = makeStack();
+  const tokenA = tenantToken(tokenService, ADMIN_A, TENANT_A, 'org_admin', null);
+  const tokenB = tenantToken(tokenService, ADMIN_B, TENANT_B, 'org_admin', null);
+  await tenantPanelService.updateOrganization(tokenA, { name: 'A Editado' });
+  await tenantPanelService.updateOrganization(tokenB, { name: 'B Editado' });
+  const eventsA = await tenantPanelService.listAuditLog(tokenA, undefined);
+  const eventsB = await tenantPanelService.listAuditLog(tokenB, undefined);
+  assert.equal(eventsA.length, 1);
+  assert.equal(eventsA[0].entityName, 'A Editado');
+  assert.equal(eventsA[0].actorName, 'Ana Administradora');
+  assert.equal(eventsB.length, 1);
+  assert.equal(eventsB[0].entityName, 'B Editado');
+  assert.equal(store.auditLog.length, 2);
 });

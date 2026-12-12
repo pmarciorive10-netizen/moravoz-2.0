@@ -238,13 +238,23 @@ export interface AdminAuditLogEntry {
   readonly id: string;
   readonly category: AuditCategory;
   readonly action: string;
-  readonly entityType: 'organization' | 'gate_device' | 'access_code';
+  readonly entityType:
+    | 'organization'
+    | 'gate_device'
+    | 'access_code'
+    | 'member'
+    | 'invitation'
+    | 'qr_call_point';
   readonly entityId: string | null;
   readonly entityName: string;
   readonly details: string | null;
   readonly actorUserId: string;
   readonly actorName: string;
+  /** 'global_admin' (dono) ou papel de tenant (migration 0021). */
   readonly actorRole: string;
+  /** Imóvel da ação de tenant; `null` nas ações do dono. */
+  readonly tenantId: string | null;
+  readonly tenantName: string | null;
   readonly createdAt: string;
 }
 

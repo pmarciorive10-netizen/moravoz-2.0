@@ -16,6 +16,10 @@ import { hashPassword } from '../auth/password-hash';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
 import { EmailService } from '../email/email.service';
+import {
+  insertTenantAudit,
+  type TenantAuditActorRole,
+} from '../audit/audit-log';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import { PublicAuthRateLimiter } from './invitation-rate-limiter';
 import {
@@ -349,6 +353,22 @@ export class InvitationService {
           input,
           invitedBy: session.userId,
         });
+        await insertTenantAudit(executor, {
+          tenantId: session.tenantId,
+          actorUserId: session.userId,
+          actorRole: inviter.role as TenantAuditActorRole,
+          category: 'add',
+          action: 'member_invited',
+          entityType: 'invitation',
+          entityId: created.view.id,
+          entityName: created.view.fullName,
+          details:
+            `${created.organizationName} · ${created.view.fullName} ` +
+            `(${created.view.email}) — ${created.view.role}` +
+            (created.view.unitCode
+              ? ` · unidade ${created.view.unitCode}`
+              : ''),
+        });
         const emailResult = await this.sendInvitationEmail({
           toEmail: input.email,
           toFullName: input.fullName,
@@ -390,12 +410,32 @@ export class InvitationService {
     const session = this.requireTenantSession(rawToken);
     return this.databaseAccessService.withInvitationOperation(
       async (executor) => {
-        await this.requireTenantInviter(
+        const inviter = await this.requireTenantInviter(
           executor,
           session.tenantId,
           session.userId,
         );
-        await this.revokeInvitationTx(executor, session.tenantId, invitationId);
+        const revoked = await this.revokeInvitationTx(
+          executor,
+          session.tenantId,
+          invitationId,
+        );
+        if (revoked.revokedNow) {
+          await insertTenantAudit(executor, {
+            tenantId: session.tenantId,
+            actorUserId: session.userId,
+            actorRole: inviter.role as TenantAuditActorRole,
+            category: 'remove',
+            action: 'member_invite_revoked',
+            entityType: 'invitation',
+            entityId: revoked.id,
+            entityName: revoked.fullName,
+            details:
+              `${revoked.organizationName} · ${revoked.fullName} ` +
+              `(${revoked.email}) — ${revoked.role}` +
+              (revoked.unitCode ? ` · unidade ${revoked.unitCode}` : ''),
+          });
+        }
         return { revoked: true as const };
       },
     );
@@ -1345,27 +1385,58 @@ export class InvitationService {
     executor: QueryExecutor,
     tenantId: string,
     invitationId: string,
-  ): Promise<void> {
+  ): Promise<{
+    id: string;
+    revokedNow: boolean;
+    fullName: string;
+    email: string;
+    role: string;
+    unitCode: string | null;
+    organizationName: string;
+  }> {
     if (!STANDARD_UUID_REGEX.test(invitationId)) {
       throw new NotFoundException('Convite não encontrado.');
     }
-    const found = await executor.query(
+    const found = await executor.query<{
+      id: string;
+      status: string;
+      full_name: string;
+      email: string;
+      role: string;
+      unit_code: string | null;
+      organization_name: string;
+    }>(
       `-- invite:invitation-by-id
-       SELECT id, status
-         FROM moravoz_core.user_invitations
-        WHERE tenant_id = $1 AND id = $2`,
+       SELECT i.id, i.status, i.full_name, i.email, i.role,
+              u.code AS unit_code, o.name AS organization_name
+         FROM moravoz_core.user_invitations i
+         JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+         LEFT JOIN moravoz_core.units u
+           ON u.tenant_id = i.tenant_id AND u.id = i.unit_id
+        WHERE i.tenant_id = $1 AND i.id = $2`,
       [tenantId, invitationId],
     );
-    if (!found.rows[0]) {
+    const row = found.rows[0];
+    if (!row) {
       throw new NotFoundException('Convite não encontrado.');
     }
-    await executor.query(
+    const updated = await executor.query(
       `-- invite:revoke-invitation
        UPDATE moravoz_core.user_invitations
           SET status = 'revoked'
-        WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`,
+        WHERE tenant_id = $1 AND id = $2 AND status = 'pending'
+        RETURNING id`,
       [tenantId, invitationId],
     );
+    return {
+      id: row.id,
+      revokedNow: updated.rows.length === 1,
+      fullName: row.full_name,
+      email: row.email,
+      role: row.role,
+      unitCode: row.unit_code,
+      organizationName: row.organization_name,
+    };
   }
 }
 

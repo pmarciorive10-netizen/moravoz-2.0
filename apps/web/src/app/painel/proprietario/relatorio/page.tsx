@@ -1,18 +1,15 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { listAuditLog, type AuditCategory, type AuditLogEvent } from '@/lib/api';
+import {
+  AUDIT_ACTION_LABELS,
+  auditActorRoleLabel,
+  listAuditLog,
+  type AuditCategory,
+  type AuditLogEvent,
+} from '@/lib/api';
 import { readToken } from '@/lib/auth';
 import { apiErrorMessage, formatDateTime } from '@/components/owner/owner-helpers';
-
-const ACTION_LABELS: Record<string, string> = {
-  organization_created: 'Imóvel adicionado',
-  organization_updated: 'Imóvel alterado',
-  organization_removed: 'Imóvel removido',
-  gate_device_created: 'Módulo adicionado',
-  gate_device_updated: 'Módulo alterado',
-  gate_device_removed: 'Módulo removido',
-};
 
 const FILTERS: readonly { value: AuditCategory | 'all'; label: string }[] = [
   { value: 'all', label: 'Todos' },
@@ -53,9 +50,9 @@ export default function RelatorioPage() {
         <div>
           <h2>Relatório de eventos</h2>
           <p>
-            Tudo o que aconteceu na página do administrador: o que mudou, o
-            que foi adicionado ou removido, quem fez e quando. Este registo é
-            permanente.
+            Tudo o que aconteceu na gestão: as suas ações e as do
+            administrador de cada imóvel — o que mudou, o que foi adicionado
+            ou removido, quem fez e quando. Este registo é permanente.
           </p>
         </div>
       </div>
@@ -106,9 +103,10 @@ export default function RelatorioPage() {
             </span>
             <div>
               <div className="owner-p-name">
-                {ACTION_LABELS[event.action] ?? event.action}
+                {AUDIT_ACTION_LABELS[event.action] ?? event.action}
               </div>
               <div className="owner-p-mail">
+                {event.tenantName ? `${event.tenantName} · ` : ''}
                 {event.entityName}
                 {event.details ? ` · ${event.details}` : ''}
               </div>
@@ -119,7 +117,7 @@ export default function RelatorioPage() {
               </span>
               <span className="owner-ev-who-txt">
                 <b>{event.actorName}</b>
-                <i>Administrador global</i>
+                <i>{auditActorRoleLabel(event.actorRole)}</i>
               </span>
             </span>
             <div className="owner-p-unit">

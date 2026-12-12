@@ -128,6 +128,8 @@ interface AuditLogRow {
   readonly actor_user_id: string;
   readonly actor_name: string;
   readonly actor_role: string;
+  readonly tenant_id: string | null;
+  readonly tenant_name: string | null;
   readonly created_at: string | Date;
 }
 
@@ -260,6 +262,8 @@ function mapAuditLogRow(row: AuditLogRow): AdminAuditLogEntry {
     actorUserId: row.actor_user_id,
     actorName: row.actor_name,
     actorRole: row.actor_role,
+    tenantId: row.tenant_id ?? null,
+    tenantName: row.tenant_name ?? null,
     createdAt: toIso(row.created_at),
   };
 }
@@ -1432,11 +1436,14 @@ export class AdminService {
           : 50;
       const result = await executor.query<AuditLogRow>(
         `-- admin:list-audit-log
-         SELECT id, category, action, entity_type, entity_id, entity_name,
-                details, actor_user_id, actor_name, actor_role, created_at
-           FROM moravoz_core.admin_audit_log
-          WHERE ($1::text IS NULL OR category = $1)
-          ORDER BY created_at DESC, id DESC
+         SELECT a.id, a.category, a.action, a.entity_type, a.entity_id,
+                a.entity_name, a.details, a.actor_user_id, a.actor_name,
+                a.actor_role, a.tenant_id, o.name AS tenant_name,
+                a.created_at
+           FROM moravoz_core.admin_audit_log a
+           LEFT JOIN moravoz_core.organizations o ON o.id = a.tenant_id
+          WHERE ($1::text IS NULL OR a.category = $1)
+          ORDER BY a.created_at DESC, a.id DESC
           LIMIT $2`,
         [categoryFilter, safeLimit],
       );

@@ -202,6 +202,19 @@ function handleAccessCodeQuery(store, nextId, nowIso, text, params) {
       .map((c) => ({ id: c.id, code_hash: c.code_hash }));
     return { rows, rowCount: rows.length };
   }
+  if (text.includes('audit:actor-name')) {
+    const user = store.users.find((u) => u.id === params[0]);
+    return { rows: user ? [{ full_name: user.full_name }] : [], rowCount: user ? 1 : 0 };
+  }
+  if (text.includes('audit:insert-tenant-audit-log')) {
+    const [tenant_id, actor_user_id, actor_name, actor_role, category, action, entity_type, entity_id, entity_name, details] = params;
+    (store.audit ??= []).push({
+      id: nextId(), tenant_id, actor_user_id, actor_name, actor_role,
+      category, action, entity_type, entity_id, entity_name, details,
+      created_at: nowIso(),
+    });
+    return { rows: [], rowCount: 1 };
+  }
   // A auditoria vem ANTES de `access-code:insert`: o marcador
   // `access-code:insert-audit-log` contém `access-code:insert`.
   if (text.includes('access-code:actor-name')) {
@@ -836,6 +849,7 @@ function createFakeAppPool(store) {
 }
 
 async function makeStack(users, store, rateLimiter) {
+  store.users = users;
   const keyPair = makeTestKeyPair();
   const config = validateBackendEnv(createBaseTestEnv(keyPair));
   const configService = new AppConfigService(config);
@@ -1323,6 +1337,16 @@ test('8. Gestão no app: resident_owner gere; dependent, resident e doorman rece
   assert.deepEqual(await accessCodeService.listAccessCodesForMobile(ownerA), [
     { ...listedA[0], status: 'revoked' },
   ]);
+  // Auditoria de tenant (0021): criar e revogar no app registam
+  // com ator resident_owner e o tenant da casa.
+  const tenantAudit = store.audit.filter((a) => a.tenant_id === TENANT_A);
+  assert.deepEqual(
+    tenantAudit.map((a) => a.action),
+    ['access_code_created', 'access_code_revoked'],
+  );
+  assert.equal(tenantAudit[0].actor_role, 'resident_owner');
+  assert.equal(tenantAudit[0].actor_name, 'João Dono da Casa');
+  assert.equal(tenantAudit[0].entity_id, created.id);
   // Segunda revogação: 404.
   await assert.rejects(
     () => accessCodeService.revokeAccessCodeForMobile(ownerA, created.id),

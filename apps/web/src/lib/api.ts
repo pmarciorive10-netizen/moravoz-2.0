@@ -669,14 +669,60 @@ export interface AuditLogEvent {
   readonly id: string;
   readonly category: AuditCategory;
   readonly action: string;
-  readonly entityType: 'organization' | 'gate_device';
+  readonly entityType:
+    | 'organization'
+    | 'gate_device'
+    | 'access_code'
+    | 'member'
+    | 'invitation'
+    | 'qr_call_point';
   readonly entityId: string | null;
   readonly entityName: string;
   readonly details: string | null;
   readonly actorUserId: string;
   readonly actorName: string;
+  /** 'global_admin' (dono) ou papel de tenant (migration 0021). */
   readonly actorRole: string;
+  /** Imóvel da ação de tenant; `null` nas ações do dono. */
+  readonly tenantId: string | null;
+  readonly tenantName: string | null;
   readonly createdAt: string;
+}
+
+/** Rótulos das ações de auditoria (Relatório do dono e atividade do imóvel). */
+export const AUDIT_ACTION_LABELS: Record<string, string> = {
+  organization_created: 'Imóvel adicionado',
+  organization_updated: 'Imóvel alterado',
+  organization_removed: 'Imóvel removido',
+  gate_device_created: 'Módulo adicionado',
+  gate_device_updated: 'Módulo alterado',
+  gate_device_removed: 'Módulo removido',
+  access_code_created: 'Código de acesso criado',
+  access_code_revoked: 'Código de acesso revogado',
+  unit_created: 'Unidade adicionada',
+  qr_invitation_created: 'QR fixo gerado',
+  member_invited: 'Morador convidado',
+  member_invite_revoked: 'Convite revogado',
+  member_removed: 'Morador removido',
+  qr_point_default_device_changed: 'Módulo padrão alterado',
+};
+
+/** Rótulo do papel de quem fez a ação de auditoria. */
+export function auditActorRoleLabel(role: string): string {
+  switch (role) {
+    case 'global_admin':
+      return 'Administrador global';
+    case 'org_admin':
+      return 'Administrador do imóvel';
+    case 'syndic':
+      return 'Síndico';
+    case 'technician':
+      return 'Técnico';
+    case 'resident_owner':
+      return 'Morador-proprietário';
+    default:
+      return role;
+  }
 }
 
 export interface AdminSummary {
@@ -1458,6 +1504,32 @@ export async function getTenantOrganization(
 }
 
 /** GET /tenant/members (vínculos do imóvel da sessão). */
+export interface TenantAuditLogEvent {
+  readonly id: string;
+  readonly category: AuditCategory;
+  readonly action: string;
+  readonly entityType: string;
+  readonly entityId: string | null;
+  readonly entityName: string;
+  readonly details: string | null;
+  readonly actorUserId: string;
+  readonly actorName: string;
+  readonly actorRole: string;
+  readonly createdAt: string;
+}
+
+/** GET /tenant/audit-log (atividade recente do imóvel da sessão). */
+export async function listTenantAuditLog(
+  token: string,
+  limit = 50,
+): Promise<readonly TenantAuditLogEvent[]> {
+  return tenantRequest<readonly TenantAuditLogEvent[]>(
+    token,
+    `/tenant/audit-log?limit=${limit}`,
+    'GET',
+  );
+}
+
 export async function listTenantMembers(
   token: string,
 ): Promise<readonly TenantMember[]> {

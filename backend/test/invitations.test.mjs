@@ -128,6 +128,19 @@ async function seedWorld(store) {
  * (`insert-membership` vs `insert-membership-active`) vêm depois.
  */
 function handleInviteQuery(store, nextId, nowIso, text, params) {
+  if (text.includes('audit:actor-name')) {
+    const user = store.users.find((u) => u.id === params[0]);
+    return { rows: user ? [{ full_name: user.full_name }] : [], rowCount: user ? 1 : 0 };
+  }
+  if (text.includes('audit:insert-tenant-audit-log')) {
+    const [tenant_id, actor_user_id, actor_name, actor_role, category, action, entity_type, entity_id, entity_name, details] = params;
+    (store.audit ??= []).push({
+      id: nextId(), tenant_id, actor_user_id, actor_name, actor_role,
+      category, action, entity_type, entity_id, entity_name, details,
+      created_at: nowIso(),
+    });
+    return { rows: [], rowCount: 1 };
+  }
   if (text.includes('invite:insert-membership-active')) {
     const [tenant_id, user_id, unit_id, role] = params;
     const exists = store.memberships.some(
@@ -292,13 +305,27 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
   if (text.includes('invite:invitation-by-id')) {
     const [tenantId, id] = params;
     const found = store.invitations.find((i) => i.tenant_id === tenantId && i.id === id);
-    return { rows: found ? [{ id: found.id, status: found.status }] : [], rowCount: found ? 1 : 0 };
+    if (!found) return { rows: [], rowCount: 0 };
+    const unit = found.unit_id ? store.units.find((u) => u.id === found.unit_id) : null;
+    const org = store.organizations.find((o) => o.id === tenantId);
+    return {
+      rows: [{
+        id: found.id, status: found.status, full_name: found.full_name,
+        email: found.email, role: found.role,
+        unit_code: unit ? unit.code : null,
+        organization_name: org ? org.name : '',
+      }],
+      rowCount: 1,
+    };
   }
   if (text.includes('invite:revoke-invitation')) {
     const [tenantId, id] = params;
     const found = store.invitations.find((i) => i.tenant_id === tenantId && i.id === id);
-    if (found && found.status === 'pending') found.status = 'revoked';
-    return { rows: [], rowCount: found ? 1 : 0 };
+    if (found && found.status === 'pending') {
+      found.status = 'revoked';
+      return { rows: [{ id: found.id }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
   }
   if (text.includes('invite:lookup-by-hash')) {
     const [tokenHash] = params;
@@ -833,6 +860,14 @@ test('síndico convida morador do próprio condomínio; morador não convida; s�
   );
   assert.equal(created.organizationId, TENANT_A);
   assert.equal(created.emailSent, true);
+  // Auditoria de tenant (0021): convite do síndico fica registado.
+  const inviteAudit = (stack.store.audit ?? []).filter(
+    (a) => a.action === 'member_invited',
+  );
+  assert.equal(inviteAudit.length, 1);
+  assert.equal(inviteAudit[0].tenant_id, TENANT_A);
+  assert.equal(inviteAudit[0].actor_role, 'syndic');
+  assert.equal(inviteAudit[0].entity_name, 'Vizinho Novo');
 
   const residentToken = tenantToken(stack.tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
   await assert.rejects(

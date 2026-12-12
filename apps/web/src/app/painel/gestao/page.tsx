@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import QRCode from 'qrcode';
 import {
   ACCESS_CODE_KIND_LABELS,
+  AUDIT_ACTION_LABELS,
+  auditActorRoleLabel,
   ORGANIZATION_TYPE_LABELS,
   accessCodeStatusLabel,
   createMobileAccessCode,
@@ -17,6 +19,7 @@ import {
   invitationStatusLabel,
   listMobileAccessCodes,
   listMobileInvitations,
+  listTenantAuditLog,
   listTenantGateDevices,
   listTenantMembers,
   listTenantQrPoints,
@@ -38,6 +41,7 @@ import {
   type QrInvitationStatus,
   type SessionView,
   type TenantGateDevice,
+  type TenantAuditLogEvent,
   type TenantMember,
   type TenantQrCallPoint,
   type UnitView,
@@ -419,6 +423,12 @@ export default function TenantPanelPage() {
   // a devolve de novo; sai da memória ao criar outro código ou sair.
   const [revealedCode, setRevealedCode] = useState<CreatedAccessCode | null>(null);
 
+  // Atividade recente do imóvel (auditoria das ações de gestão).
+  const [auditEvents, setAuditEvents] = useState<
+    readonly TenantAuditLogEvent[]
+  >([]);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
   const loadAll = useCallback(async () => {
     const token = readToken();
     if (!token) {
@@ -472,6 +482,13 @@ export default function TenantPanelPage() {
         setInvitations(await listMobileInvitations(token));
       } catch (err: unknown) {
         setInvitationsError(apiErrorMessage(err, 'Não foi possível listar os convites.'));
+      }
+      try {
+        setAuditEvents(await listTenantAuditLog(token));
+      } catch (err: unknown) {
+        setAuditError(
+          apiErrorMessage(err, 'Não foi possível carregar a atividade recente.'),
+        );
       }
       if (organization.type === 'seasonal_house') {
         try {
@@ -1466,6 +1483,38 @@ export default function TenantPanelPage() {
                 </form>
               </>
             ) : null}
+
+            <h2>Atividade recente</h2>
+            <p>
+              As últimas ações de gestão neste imóvel — convites,
+              remoções, QR, códigos e edições — com quem fez e
+              quando. O registo é permanente.
+            </p>
+            {auditError ? (
+              <div className="alert alert-error" role="alert">
+                {auditError}
+              </div>
+            ) : auditEvents.length === 0 ? (
+              <p className="subtitle">Ainda não há atividade registada.</p>
+            ) : (
+              <ul className="session-list">
+                {auditEvents.map((event) => (
+                  <li key={event.id}>
+                    <span className="label">
+                      {AUDIT_ACTION_LABELS[event.action] ?? event.action}
+                    </span>
+                    <span className="value">
+                      {event.entityName}
+                      {event.details ? ` · ${event.details}` : ''}
+                      {' · '}
+                      {event.actorName} (
+                      {auditActorRoleLabel(event.actorRole)}) ·{' '}
+                      {formatDateTime(event.createdAt)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         ) : null}
       </div>

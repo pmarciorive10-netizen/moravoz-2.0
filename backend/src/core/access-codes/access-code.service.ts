@@ -23,6 +23,10 @@ import {
 } from '../guest/guest.service';
 import { AccessCodeRateLimiter } from './access-code-rate-limiter';
 import {
+  insertTenantAudit,
+  type TenantAuditActorRole,
+} from '../audit/audit-log';
+import {
   validateCreateAccessCodeInput,
   type AccessCodeCreatedView,
   type AccessCodeKind,
@@ -353,7 +357,7 @@ export class AccessCodeService {
           session,
           input.unitId,
         );
-        return this.insertAccessCode(executor, {
+        const created = await this.insertAccessCode(executor, {
           tenantId: session.tenantId,
           unit,
           label: input.label,
@@ -362,6 +366,25 @@ export class AccessCodeService {
           validUntil: input.validUntil,
           createdBy: session.userId,
         });
+        const org = await this.requireActiveOrganization(
+          executor,
+          session.tenantId,
+        );
+        await insertTenantAudit(executor, {
+          tenantId: session.tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'add',
+          action: 'access_code_created',
+          entityType: 'access_code',
+          entityId: created.id,
+          entityName: created.label,
+          details:
+            `${org.name} · ${unit.code} · ` +
+            `${created.kind === 'guest' ? 'Hóspede' : 'Visitante'} · ` +
+            `válida de ${created.validFrom} a ${created.validUntil}`,
+        });
+        return created;
       },
     );
   }
@@ -374,7 +397,26 @@ export class AccessCodeService {
       rawToken,
       async (executor, session) => {
         this.requireManageRole(session);
-        await this.revokeAccessCode(executor, session.tenantId, codeId);
+        const revoked = await this.revokeAccessCode(
+          executor,
+          session.tenantId,
+          codeId,
+        );
+        const org = await this.requireActiveOrganization(
+          executor,
+          session.tenantId,
+        );
+        await insertTenantAudit(executor, {
+          tenantId: session.tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'remove',
+          action: 'access_code_revoked',
+          entityType: 'access_code',
+          entityId: revoked.id,
+          entityName: revoked.label,
+          details: `${org.name} · ${revoked.unitCode} · ${revoked.label}`,
+        });
         return { revoked: true as const };
       },
     );
@@ -602,8 +644,8 @@ export class AccessCodeService {
   /**
    * Regista a ação no Relatório, na mesma transação da escrita que a
    * causou (mesmo padrão de `AdminService.insertAudit`, só para as
-   * ações de senhas do dono). A auditoria de senhas do app não passa
-   * por aqui: `admin_audit_log` só aceita o âmbito `global_admin`.
+   * ações de senhas do dono). As senhas geridas no app registam-se
+   * pelo ajudante de tenant (`insertTenantAudit`, migration 0021).
    */
   private async insertOwnerAudit(
     executor: QueryExecutor,

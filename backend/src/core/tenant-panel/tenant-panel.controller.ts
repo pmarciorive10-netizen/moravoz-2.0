@@ -7,6 +7,7 @@ import {
   HttpStatus,
   Param,
   Patch,
+  Query,
   Post,
   Req,
   UseGuards,
@@ -14,6 +15,7 @@ import {
 import type { AuthenticatedRequest } from '../auth/auth.guard';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { TenantPanelService } from './tenant-panel.service';
+import type { TenantAuditLogEntry } from '../audit/audit-log';
 import type {
   QrCallPointView,
   RemoveMemberResult,
@@ -92,6 +94,22 @@ export class TenantPanelController {
     return this.tenantPanelService.removeMember(
       request.authToken as string,
       membershipId,
+    );
+  }
+
+  /**
+   * Atividade recente do imóvel (auditoria das ações de gestão
+   * deste tenant — migration 0021). Isolada pelo RLS ao imóvel
+   * da sessão.
+   */
+  @Get('audit-log')
+  listAuditLog(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+  ): Promise<readonly TenantAuditLogEntry[]> {
+    return this.tenantPanelService.listAuditLog(
+      request.authToken as string,
+      limit,
     );
   }
 

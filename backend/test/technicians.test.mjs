@@ -273,6 +273,19 @@ function createFakePools(store) {
         rowCount: user ? 1 : 0,
       };
     }
+    if (text.includes('audit:actor-name')) {
+      const user = store.users.find((u) => u.id === params[0]);
+      return { rows: user ? [{ full_name: user.full_name }] : [], rowCount: user ? 1 : 0 };
+    }
+    if (text.includes('audit:insert-tenant-audit-log')) {
+      const [tenant_id, actor_user_id, actor_name, actor_role, category, action, entity_type, entity_id, entity_name, details] = params;
+      store.audit.push({
+        id: nextId(), tenant_id, actor_user_id, actor_name, actor_role,
+        category, action, entity_type, entity_id, entity_name, details,
+        created_at: nowIso(),
+      });
+      return { rows: [], rowCount: 1 };
+    }
     if (text.includes('admin:insert-audit-log')) {
       // TechnicianService: (actor, actorName, category, orgId, orgName, details)
       // com action/entity literais no SQL.
