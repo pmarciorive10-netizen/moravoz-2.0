@@ -104,12 +104,23 @@ test('endTransitionFor: matriz de encerramento (ringing/answered x visitante/mor
   assert.equal(endTransitionFor('missed', 'guest'), null);
 });
 
-test('canOpenGate: só resident_owner, resident, syndic e doorman', () => {
+test('canOpenGate: papéis base em qualquer imóvel; org_admin só em casa de temporada', () => {
   for (const role of ['resident_owner', 'resident', 'syndic', 'doorman']) {
     assert.equal(canOpenGate(role), true);
+    assert.equal(canOpenGate(role, 'condominium'), true);
+    assert.equal(canOpenGate(role, 'seasonal_house'), true);
   }
-  for (const role of ['org_admin', 'technician', 'dependent']) {
+  // Decisão de Marcio (2026-12-13): o gestor da casa de temporada
+  // ganha o botão Abrir Portão; o org_admin de condomínio/residência
+  // continua sem permissão, e sem tipo provado também é negado.
+  assert.equal(canOpenGate('org_admin', 'seasonal_house'), true);
+  assert.equal(canOpenGate('org_admin', 'condominium'), false);
+  assert.equal(canOpenGate('org_admin', 'residence'), false);
+  assert.equal(canOpenGate('org_admin'), false);
+  assert.equal(canOpenGate('org_admin', null), false);
+  for (const role of ['technician', 'dependent']) {
     assert.equal(canOpenGate(role), false);
+    assert.equal(canOpenGate(role, 'seasonal_house'), false);
   }
 });
 
@@ -537,4 +548,120 @@ test('GateService.openGate: morador sem chamada regista resident_app (não web_a
   assert.equal(result.status, 'device_offline');
   assert.equal(inserts.length, 1);
   assert.equal(inserts[0][3], 'resident_app');
+});
+
+// --- Gestor da casa de temporada (decisão de Marcio, 2026-12-13) ---
+
+function seasonalManagerService({ organizationType, membershipRows, deviceRows }) {
+  const session = {
+    tenantId: TENANT,
+    userId: USER,
+    role: 'org_admin',
+    unitId: null,
+  };
+  const inserts = [];
+  const authStub = {
+    withNeonValidatedSession: async (_token, operation) =>
+      operation(
+        fakeExecutor(async (text, params) => {
+          if (text.includes('FROM moravoz_core.organizations')) {
+            return { rows: [{ organization_type: organizationType }] };
+          }
+          if (text.includes('FROM moravoz_core.organization_memberships')) {
+            return { rows: membershipRows };
+          }
+          if (text.includes('FROM moravoz_core.gate_devices')) {
+            return { rows: deviceRows };
+          }
+          if (text.includes('INSERT INTO moravoz_core.gate_access_logs')) {
+            inserts.push(params);
+            return { rows: [] };
+          }
+          throw new Error(`SQL inesperado: ${text}`);
+        }),
+        session,
+      ),
+  };
+  const publisherStub = {
+    publishGateCommand: async () => ({
+      published: false,
+      reason: 'mqtt_not_configured',
+    }),
+  };
+  return {
+    service: new GateService({}, authStub, publisherStub),
+    inserts,
+  };
+}
+
+const SEASONAL_DEVICE = {
+  id: 'dev-1',
+  name: 'Portão da casa',
+  device_code: 'portao-casa-temporada',
+  relay_channel: 1,
+  pulse_duration_ms: 1000,
+  status: 'active',
+};
+
+test('GateService.openGate: gestor de casa de temporada abre o próprio portão', async () => {
+  const { service, inserts } = seasonalManagerService({
+    organizationType: 'seasonal_house',
+    membershipRows: [{ id: 'mem-gestor' }],
+    deviceRows: [SEASONAL_DEVICE],
+  });
+  const result = await service.openGate('jwt-de-teste', {});
+  // Sem broker, o resultado continua honesto: device_offline.
+  assert.equal(result.status, 'device_offline');
+  assert.equal(result.gateDeviceId, 'dev-1');
+  assert.equal(inserts.length, 1);
+  // Origem do aplicativo e ator identificado pelo vínculo do gestor.
+  assert.equal(inserts[0][3], 'resident_app');
+  assert.equal(inserts[0][4], USER);
+  assert.equal(inserts[0][5], 'mem-gestor');
+});
+
+test('GateService.openGate: org_admin de condomínio ou residência continua 403', async () => {
+  for (const organizationType of ['condominium', 'residence']) {
+    const { service, inserts } = seasonalManagerService({
+      organizationType,
+      membershipRows: [{ id: 'mem-admin' }],
+      deviceRows: [SEASONAL_DEVICE],
+    });
+    await assert.rejects(
+      () => service.openGate('jwt-de-teste', {}),
+      (error) => error instanceof ForbiddenException,
+    );
+    assert.equal(inserts.length, 0);
+  }
+});
+
+test('GateService.openGate: gestor seasonal não abre módulo de outro imóvel (404)', async () => {
+  // A procura do módulo explícito é dentro do tenant da sessão: um
+  // id de outro imóvel não devolve linha e responde 404, sem revelar.
+  const { service, inserts } = seasonalManagerService({
+    organizationType: 'seasonal_house',
+    membershipRows: [{ id: 'mem-gestor' }],
+    deviceRows: [],
+  });
+  await assert.rejects(
+    () =>
+      service.openGate('jwt-de-teste', {
+        gateDeviceId: '99999999-8888-4777-8666-555555555555',
+      }),
+    (error) => error instanceof NotFoundException,
+  );
+  assert.equal(inserts.length, 0);
+});
+
+test('GateService.openGate: gestor seasonal revogado é negado (sem vínculo ativo)', async () => {
+  const { service, inserts } = seasonalManagerService({
+    organizationType: 'seasonal_house',
+    membershipRows: [],
+    deviceRows: [SEASONAL_DEVICE],
+  });
+  await assert.rejects(
+    () => service.openGate('jwt-de-teste', {}),
+    (error) => error instanceof NotFoundException,
+  );
+  assert.equal(inserts.length, 0);
 });

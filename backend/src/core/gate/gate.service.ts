@@ -28,7 +28,7 @@ import {
   type GateOnlineState,
 } from './tuya-presence.service';
 
-/** Papéis que podem pedir a abertura do portão. */
+/** Papéis que podem pedir a abertura do portão em qualquer imóvel. */
 export const GATE_OPEN_ROLES: readonly MembershipRole[] = [
   'resident_owner',
   'resident',
@@ -36,8 +36,29 @@ export const GATE_OPEN_ROLES: readonly MembershipRole[] = [
   'doorman',
 ] as const;
 
-export function canOpenGate(role: MembershipRole): boolean {
-  return (GATE_OPEN_ROLES as readonly string[]).includes(role);
+/**
+ * Quem pode abrir o portão (`POST /gate/open`).
+ *
+ * Regra base: `GATE_OPEN_ROLES`. Exceção decidida por Marcio em
+ * 2026-12-13 ("coloca o botão Abrir Portão para o gestor"): o
+ * `org_admin` pode abrir SOMENTE quando o imóvel é uma casa de
+ * temporada (`seasonal_house`) — ele é o gestor da casa, já gere as
+ * senhas dos hóspedes e pode precisar abrir para uma entrega ou
+ * emergência sem estar no local. O `org_admin` de condomínio ou
+ * residência continua SEM permissão: a decisão foi no contexto da
+ * casa de temporada e não se alarga em silêncio. Sem o tipo do
+ * imóvel (`organizationType` ausente/`null`), `org_admin` é negado
+ * — quem chama tem de provar o tipo a partir da base, nunca do
+ * cliente.
+ */
+export function canOpenGate(
+  role: MembershipRole,
+  organizationType?: string | null,
+): boolean {
+  if ((GATE_OPEN_ROLES as readonly string[]).includes(role)) {
+    return true;
+  }
+  return role === 'org_admin' && organizationType === 'seasonal_house';
 }
 
 /** Origens de comando aceites pela auditoria (`gate_access_logs`). */
@@ -208,7 +229,8 @@ interface CallGateRow {
  * Abertura do portão (estágio `command_dispatch` da auditoria).
  *
  * - Só papéis com permissão (`resident_owner`, `resident`, `syndic`,
- *   `doorman`) e com vínculo ativo no condomínio; os outros recebem
+ *   `doorman` — e o `org_admin` apenas em casa de temporada, ver
+ *   `canOpenGate`) e com vínculo ativo no imóvel; os outros recebem
  *   403. A sessão é validada no banco pelo caminho compatível com o
  *   Neon (`AuthSessionService.withNeonValidatedSession`).
  * - Quando o pedido vem de uma chamada (`callSessionId`), a chamada
@@ -269,7 +291,27 @@ export class GateService {
     return this.authSessionService.withNeonValidatedSession(
       rawToken,
       async (executor, session: VerifiedAuthSession) => {
-        if (!canOpenGate(session.role)) {
+        // O gestor (`org_admin`) só abre em casa de temporada: o
+        // tipo do imóvel vem da base (tenant da sessão), nunca do
+        // pedido. Para os papéis base nem se consulta.
+        let organizationType: string | null = null;
+        if (session.role === 'org_admin') {
+          const orgResult = await executor.query(
+            `-- gate:organization-type
+             SELECT organization_type
+               FROM moravoz_core.organizations
+              WHERE id = $1`,
+            [session.tenantId],
+          );
+          const orgRow = orgResult.rows[0] as
+            | { organization_type?: unknown }
+            | undefined;
+          organizationType =
+            typeof orgRow?.organization_type === 'string'
+              ? orgRow.organization_type
+              : null;
+        }
+        if (!canOpenGate(session.role, organizationType)) {
           throw new ForbiddenException(
             'O seu papel não permite abrir o portão.',
           );
@@ -291,11 +333,18 @@ export class GateService {
         // REJEITA `web_admin` com papel de morador quando o pulso tem
         // sucesso — sem isto, o botão do portão no app do morador devolvia
         // 500 sempre que o portão abria de facto (2026-12-09, Casa LL).
+        // O gestor da casa de temporada (`org_admin`, só chega aqui
+        // em `seasonal_house`) abre pelo botão do aplicativo — o
+        // painel web não tem botão de portão para ele — por isso a
+        // origem é `resident_app` (o trigger da auditoria aceita
+        // `org_admin` nessa origem desde a 0002). O ator continua
+        // identificado pelo vínculo na auditoria.
         const triggerSource = callSessionId
           ? 'call_session'
           : session.role === 'resident' ||
               session.role === 'resident_owner' ||
-              session.role === 'dependent'
+              session.role === 'dependent' ||
+              session.role === 'org_admin'
             ? 'resident_app'
             : 'web_admin';
         return this.dispatchCommand(executor, {

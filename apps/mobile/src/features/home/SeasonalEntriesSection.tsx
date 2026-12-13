@@ -27,7 +27,10 @@ import { formatDateTimePtBr } from './seasonal-helpers';
 const SOURCE_LABELS: Record<string, string> = {
   guest_access_code: 'Senha de acesso no QR do portão',
   guest_link: 'Link de convidado',
-  resident_app: 'Aplicativo do morador',
+  // Inclui o botão Abrir Portão do gestor (org_admin em
+  // seasonal_house, 2026-12-13): nesta lista, quem abriu pelo
+  // aplicativo é o gestor — o rótulo não finge que foi um morador.
+  resident_app: 'Aplicativo (gestor)',
   web_admin: 'Painel web de gestão',
   call_session: 'Chamada pelo QR',
   qr_assisted: 'QR assistido',

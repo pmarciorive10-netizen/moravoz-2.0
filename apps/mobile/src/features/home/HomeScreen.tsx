@@ -20,11 +20,14 @@
 // Gestor da casa de temporada (organizationType='seasonal_house'
 // no /auth/me): variante própria neste mesmo ecrã — hero da casa,
 // resumo de senhas (ativa agora/próxima estadia), ações rápidas
-// (Nova senha/Senhas/QR do portão/Entradas), cartão Portão só com
-// estado real (sem botão Abrir: o hóspede entra com a senha no QR)
-// e abas Início/Entradas/Mais. Sem Visitas Recentes, sem cartão
-// Visitante e sem avisos de chamada — ele não recebe chamadas. A
-// interface do morador (residência/condomínio) não muda.
+// (Nova senha/Senhas/QR do portão/Entradas), cartão Portão com
+// estado real e botão Abrir Portão (decisão de Marcio,
+// 2026-12-13: o hóspede entra com a senha no QR, mas o gestor
+// também pode abrir daqui; o backend só aceita org_admin em
+// seasonal_house) e abas Início/Entradas/Mais. Sem Visitas
+// Recentes, sem cartão Visitante e sem avisos de chamada — ele não
+// recebe chamadas. A interface do morador (residência/condomínio)
+// não muda.
 //
 // A foto de destaque vem de GET /auth/me (organizationEntrancePhotoUrl
 // e, se só ele existir, organizationLogoUrl): é a imagem cadastrada
@@ -912,7 +915,7 @@ export function HomeScreen({
         setGateError(
           device
             ? `Não foi possível abrir ${device.name}: o módulo pode já não estar ativo.`
-            : 'Não foi possível abrir o portão: nenhum dispositivo configurado para este condomínio.',
+            : 'Não foi possível abrir o portão: nenhum dispositivo configurado neste imóvel.',
         );
       } else if (err instanceof ApiError && err.status === 404 && device) {
         setGateError(
@@ -1089,6 +1092,15 @@ export function HomeScreen({
   // entra com a senha no QR do portão.
   const isSeasonalHouse = session?.organizationType === 'seasonal_house';
   const visibleTabs = isSeasonalHouse ? SEASONAL_TABS : TABS;
+
+  // Botão Abrir Portão do gestor (decisão de Marcio, 2026-12-13):
+  // só o org_admin da casa de temporada — espelha a regra do
+  // backend (`canOpenGate(role, organizationType)`), que continua
+  // a ser a autoridade e volta a validar papel, tipo do imóvel e
+  // vínculo ativo. O org_admin de condomínio/residência não vê
+  // botão nenhum aqui (a interface dele é a de morador/gestão web).
+  const canOpenSeasonalGate =
+    isSeasonalHouse && session?.role === 'org_admin';
 
   const refreshSeasonalCodes = useCallback(async () => {
     try {
@@ -1541,8 +1553,36 @@ export function HomeScreen({
                         O hóspede abre o portão escaneando o QR no
                         portão e digitando a senha de acesso — sem
                         chamada. Como gestor, você não recebe chamadas
-                        desta casa.
+                        desta casa, mas pode abrir o portão daqui
+                        quando precisar.
                       </Text>
+                      {canOpenSeasonalGate && gateStatus !== 'none' ? (
+                        <>
+                          <GradientButton
+                            label={
+                              gateLoading ? 'Enviando…' : 'Abrir Portão'
+                            }
+                            onPress={onOpenGatePress}
+                            disabled={gateLoading}
+                          />
+                          {gateResult ? (
+                            <View style={styles.infoBox}>
+                              <Text style={styles.infoText}>
+                                {chosenGateName
+                                  ? `${gateResult.deviceName ?? chosenGateName}: ${gateResult.message}`
+                                  : gateResult.message}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {gateError ? (
+                            <View style={styles.errorBox}>
+                              <Text style={styles.errorText}>
+                                {gateError}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </>
+                      ) : null}
                       {gateStatus === 'none' ? (
                         <View style={styles.warningBox}>
                           <Text style={styles.warningText}>
