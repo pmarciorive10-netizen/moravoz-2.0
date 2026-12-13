@@ -10,8 +10,9 @@ export const metadata: Metadata = {
 
 /**
  * Política de Privacidade (página pública). O texto descreve as
- * práticas reais da plataforma hoje — inclusive retenção por tempo
- * indeterminado da foto do visitante e dos registros de acesso.
+ * práticas reais da plataforma hoje — inclusive a retenção de 25
+ * dias da foto do visitante e os registros de acesso mantidos por
+ * tempo indeterminado.
  * Qualquer mudança de prática (retenção, novo fornecedor, novo uso)
  * precisa atualizar esta página.
  */
@@ -140,12 +141,15 @@ export default function PrivacidadePage() {
 
         <h2>4. Por quanto tempo guardamos</h2>
         <p>
-          Sendo direto: hoje, a foto do visitante guardada junto ao
-          registro da chamada e os registros de acesso, de chamadas e
-          de aberturas do portão são mantidos por tempo indeterminado,
-          sem prazo automático de exclusão. Eles fazem parte do
-          histórico de segurança do imóvel e, por desenho, não podem
-          ser apagados pelos usuários do painel ou do aplicativo.
+          A foto do visitante guardada junto ao registro da chamada é
+          mantida por <strong>25 dias</strong> e depois apagada
+          automaticamente; o registro da chamada (data, hora, unidade
+          e quem atendeu) permanece. Sendo direto sobre o resto: os
+          registros de acesso, de chamadas e de aberturas do portão
+          são mantidos por tempo indeterminado, sem prazo automático
+          de exclusão. Eles fazem parte do histórico de segurança do
+          imóvel e, por desenho, não podem ser apagados pelos
+          usuários do painel ou do aplicativo.
         </p>
         <p>
           Os dados da conta (nome, email e vínculos) são mantidos
