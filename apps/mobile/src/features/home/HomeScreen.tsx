@@ -17,6 +17,15 @@
 // queda/volta do módulo sem reiniciar o app. A chamada em si abre
 // nas telas de toque e de chamada; este ecrã não atende chamadas.
 //
+// Gestor da casa de temporada (organizationType='seasonal_house'
+// no /auth/me): variante própria neste mesmo ecrã — hero da casa,
+// resumo de senhas (ativa agora/próxima estadia), ações rápidas
+// (Nova senha/Senhas/QR do portão/Entradas), cartão Portão só com
+// estado real (sem botão Abrir: o hóspede entra com a senha no QR)
+// e abas Início/Entradas/Mais. Sem Visitas Recentes, sem cartão
+// Visitante e sem avisos de chamada — ele não recebe chamadas. A
+// interface do morador (residência/condomínio) não muda.
+//
 // A foto de destaque vem de GET /auth/me (organizationEntrancePhotoUrl
 // e, se só ele existir, organizationLogoUrl): é a imagem cadastrada
 // do imóvel, nunca uma imagem genérica fixa no código; sem imagem,
@@ -41,6 +50,7 @@ import {
   ApiTimeoutError,
   SERVER_WAKING_AFTER_MS,
   getSession,
+  listAccessCodes,
   listCallHistory,
   listGateDevices,
   listNotifications,
@@ -48,6 +58,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   openGate,
+  type AccessCodeView,
   type CallHistoryEntry,
   type GateDeviceView,
   type GateOpenResult,
@@ -72,6 +83,13 @@ import { Icon, type IconName } from '../../app/icons';
 import { MORAVOZ_LOGO_ICON_URI } from '../../assets/brand-images';
 import { GuestLinksSection } from './GuestLinksSection';
 import { AccessCodesSection } from './AccessCodesSection';
+import { SeasonalQrSection } from './SeasonalQrSection';
+import { SeasonalEntriesSection } from './SeasonalEntriesSection';
+import {
+  currentAccessCode,
+  formatDateTimePtBr,
+  nextAccessCode,
+} from './seasonal-helpers';
 import {
   AccountForm,
   AccountMenu,
@@ -120,7 +138,7 @@ const ACCESS_CODE_MANAGE_ROLES = [
   'technician',
 ];
 
-type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'mais';
+type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'entradas' | 'mais';
 
 const TABS: readonly {
   readonly id: HomeTab;
@@ -130,6 +148,19 @@ const TABS: readonly {
   { id: 'inicio', label: 'Início', icon: 'home' },
   { id: 'historico', label: 'Histórico', icon: 'history' },
   { id: 'notificacoes', label: 'Notificações', icon: 'bell' },
+  { id: 'mais', label: 'Mais', icon: 'more' },
+];
+
+// Abas do gestor da casa de temporada: ele não recebe chamadas,
+// por isso não há Histórico de chamadas nem Notificações — há as
+// Entradas pelo portão. A aba Mais/conta é a mesma do morador.
+const SEASONAL_TABS: readonly {
+  readonly id: HomeTab;
+  readonly label: string;
+  readonly icon: IconName;
+}[] = [
+  { id: 'inicio', label: 'Início', icon: 'home' },
+  { id: 'entradas', label: 'Entradas', icon: 'history' },
   { id: 'mais', label: 'Mais', icon: 'more' },
 ];
 
@@ -461,6 +492,22 @@ export function HomeScreen({
   // Tela de códigos de acesso (casa de temporada), mesmo padrão da
   // tela de convidados: sobrepõe a aba Início e volta com "Voltar".
   const [accessCodesOpen, setAccessCodesOpen] = useState(false);
+  // Aberta pela ação rápida "Nova senha" (foco no formulário).
+  const [accessCodesFocusCreate, setAccessCodesFocusCreate] =
+    useState(false);
+  // Tela do QR do portão (casa de temporada), mesmo padrão.
+  const [seasonalQrOpen, setSeasonalQrOpen] = useState(false);
+  // Senhas da casa para o cartão de resumo da tela inicial
+  // seasonal: null enquanto não carregaram.
+  const [seasonalCodes, setSeasonalCodes] = useState<
+    readonly AccessCodeView[] | null
+  >(null);
+  const [seasonalCodesError, setSeasonalCodesError] = useState<
+    string | null
+  >(null);
+  // Puxar-para-atualizar da aba Entradas.
+  const [entriesReloadKey, setEntriesReloadKey] = useState(0);
+  const [entriesRefreshing, setEntriesRefreshing] = useState(false);
   // Formulário de conta aberto a partir da aba Mais (editar nome /
   // trocar senha): sobrepõe o conteúdo da aba como a tela de
   // convidados e volta com "Voltar" ou o botão voltar do Android.
@@ -595,16 +642,31 @@ export function HomeScreen({
         // Visitas, histórico, notificações e módulos carregam em
         // paralelo, uma só vez; cada um falha sem deitar o outro
         // abaixo (401 em qualquer deles é sessão morta -> login).
+        // Gestor da casa de temporada não recebe chamadas: visitas,
+        // histórico e notificações nem se pedem (as abas dele são
+        // Início/Entradas/Mais). Os módulos do portão pedem-se na
+        // mesma, para o cartão Portão mostrar o estado real.
+        const seasonalSession =
+          view.organizationType === 'seasonal_house';
         const [
           visitsOutcome,
           devicesOutcome,
           callsOutcome,
           notificationsOutcome,
         ] = await Promise.allSettled([
-          listPendingVisits(token),
+          seasonalSession
+            ? Promise.resolve([] as readonly PendingVisit[])
+            : listPendingVisits(token),
           listGateDevices(token),
-          listCallHistory(token),
-          listNotifications(token),
+          seasonalSession
+            ? Promise.resolve([] as readonly CallHistoryEntry[])
+            : listCallHistory(token),
+          seasonalSession
+            ? Promise.resolve({
+                notifications: [] as readonly MobileNotification[],
+                unreadCount: 0,
+              })
+            : listNotifications(token),
         ]);
         if (cancelled) {
           return;
@@ -767,6 +829,7 @@ export function HomeScreen({
       activeTab !== 'inicio' ||
       guestLinksOpen ||
       accessCodesOpen ||
+      seasonalQrOpen ||
       !appForeground ||
       !devicesLoaded
     ) {
@@ -780,6 +843,7 @@ export function HomeScreen({
     activeTab,
     guestLinksOpen,
     accessCodesOpen,
+    seasonalQrOpen,
     appForeground,
     devicesLoaded,
     refreshGateDevices,
@@ -795,7 +859,7 @@ export function HomeScreen({
         // Voltou das configurações do aparelho: o aviso de
         // notificações limpa sozinho se a permissão foi concedida.
         void checkNotificationPermission();
-        if (activeTab === 'inicio' && !guestLinksOpen && !accessCodesOpen) {
+        if (activeTab === 'inicio' && !guestLinksOpen && !accessCodesOpen && !seasonalQrOpen) {
           void refreshGateDevices();
         }
       }
@@ -805,12 +869,13 @@ export function HomeScreen({
     activeTab,
     guestLinksOpen,
     accessCodesOpen,
+    seasonalQrOpen,
     refreshGateDevices,
     checkNotificationPermission,
   ]);
 
   useEffect(() => {
-    if (!guestLinksOpen && !accessCodesOpen) {
+    if (!guestLinksOpen && !accessCodesOpen && !seasonalQrOpen) {
       return;
     }
     const subscription = BackHandler.addEventListener(
@@ -818,11 +883,12 @@ export function HomeScreen({
       () => {
         setGuestLinksOpen(false);
         setAccessCodesOpen(false);
+        setSeasonalQrOpen(false);
         return true;
       },
     );
     return () => subscription.remove();
-  }, [guestLinksOpen, accessCodesOpen]);
+  }, [guestLinksOpen, accessCodesOpen, seasonalQrOpen]);
 
   async function openGateNow(device?: GateDeviceView) {
     setGateError(null);
@@ -1017,6 +1083,49 @@ export function HomeScreen({
     (session.organizationType == null ||
       session.organizationType === 'seasonal_house');
 
+  // Interface do gestor da casa de temporada (organizationType do
+  // /auth/me): tela inicial própria, abas Início/Entradas/Mais e
+  // sem avisos de chamada — ele não recebe chamadas, o hóspede
+  // entra com a senha no QR do portão.
+  const isSeasonalHouse = session?.organizationType === 'seasonal_house';
+  const visibleTabs = isSeasonalHouse ? SEASONAL_TABS : TABS;
+
+  const refreshSeasonalCodes = useCallback(async () => {
+    try {
+      const listed = await listAccessCodes(token);
+      setSeasonalCodes(listed);
+      setSeasonalCodesError(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await clearSession();
+        onLogout();
+        return;
+      }
+      setSeasonalCodes((current) => current ?? []);
+      setSeasonalCodesError(
+        'Não foi possível carregar as senhas de acesso.',
+      );
+    }
+  }, [token, onLogout]);
+
+  useEffect(() => {
+    if (isSeasonalHouse) {
+      void refreshSeasonalCodes();
+    }
+  }, [isSeasonalHouse, refreshSeasonalCodes]);
+
+  // Se a sessão passar a seasonal com uma aba de morador aberta
+  // (troca de vínculo), volta ao Início — Histórico/Notificações
+  // não existem para o gestor.
+  useEffect(() => {
+    if (
+      isSeasonalHouse &&
+      (activeTab === 'historico' || activeTab === 'notificacoes')
+    ) {
+      setActiveTab('inicio');
+    }
+  }, [isSeasonalHouse, activeTab]);
+
   // Estado do selo do Portão, sempre a partir da lista real de
   // módulos: online se algum estiver online; sem sinal se nenhum
   // estiver online mas algum estiver desconhecido (o backend não
@@ -1037,6 +1146,16 @@ export function HomeScreen({
             : 'offline';
 
   const gateLastSeenLabel = formatGateLastSeen(devices);
+
+  // Resumo de senhas da tela inicial seasonal, derivado da lista
+  // real: senha ativa agora (a expirar primeiro) ou próxima
+  // estadia agendada; sem nenhuma das duas, diz-se isso mesmo.
+  const seasonalCurrentCode =
+    seasonalCodes === null ? null : currentAccessCode(seasonalCodes);
+  const seasonalNextCode =
+    seasonalCodes === null || seasonalCurrentCode !== null
+      ? null
+      : nextAccessCode(seasonalCodes);
 
   const firstName = firstNameOf(session?.fullName ?? null);
 
@@ -1065,13 +1184,27 @@ export function HomeScreen({
       <View style={styles.heroStatusPill}>
         <View
           style={
-            signalingConnected
-              ? styles.heroStatusDot
-              : styles.heroStatusDotOff
+            isSeasonalHouse
+              ? gateStatus === 'online'
+                ? styles.heroStatusDot
+                : styles.heroStatusDotOff
+              : signalingConnected
+                ? styles.heroStatusDot
+                : styles.heroStatusDotOff
           }
         />
         <Text style={styles.heroStatusText}>
-          {signalingConnected ? 'Sistema Online' : 'Conectando ao servidor…'}
+          {isSeasonalHouse
+            ? gateStatus === 'online'
+              ? 'Portão online'
+              : gateStatus === 'offline'
+                ? 'Portão offline'
+                : gateStatus === 'none'
+                  ? 'Sem módulo de portão'
+                  : 'Casa de temporada'
+            : signalingConnected
+              ? 'Sistema Online'
+              : 'Conectando ao servidor…'}
         </Text>
       </View>
     </>
@@ -1110,10 +1243,27 @@ export function HomeScreen({
         style={styles.homeBody}
         contentContainerStyle={styles.homeBodyContent}
         refreshControl={
-          activeTab === 'inicio' && !guestLinksOpen && !accessCodesOpen ? (
+          activeTab === 'inicio' &&
+          !guestLinksOpen &&
+          !accessCodesOpen &&
+          !seasonalQrOpen ? (
             <RefreshControl
               refreshing={devicesRefreshing}
-              onRefresh={() => void refreshGateDevices(true)}
+              onRefresh={() => {
+                void refreshGateDevices(true);
+                if (isSeasonalHouse) {
+                  void refreshSeasonalCodes();
+                }
+              }}
+              tintColor={theme.secondary}
+              colors={[theme.secondary]}
+            />
+          ) : activeTab === 'entradas' && isSeasonalHouse ? (
+            <RefreshControl
+              refreshing={entriesRefreshing}
+              onRefresh={() =>
+                setEntriesReloadKey((current) => current + 1)
+              }
               tintColor={theme.secondary}
               colors={[theme.secondary]}
             />
@@ -1134,11 +1284,37 @@ export function HomeScreen({
           <>
             <Pressable
               style={styles.buttonSecondary}
-              onPress={() => setAccessCodesOpen(false)}
+              onPress={() => {
+                setAccessCodesOpen(false);
+                setAccessCodesFocusCreate(false);
+                if (isSeasonalHouse) {
+                  // O resumo da tela inicial reflete criar/editar/
+                  // revogar feitos aqui dentro.
+                  void refreshSeasonalCodes();
+                }
+              }}
             >
               <Text style={styles.buttonSecondaryText}>← Voltar</Text>
             </Pressable>
-            <AccessCodesSection token={token} unitId={session.unitId} />
+            <AccessCodesSection
+              token={token}
+              unitId={session.unitId}
+              organizationName={session.organizationName ?? null}
+              autoFocusCreate={accessCodesFocusCreate}
+            />
+          </>
+        ) : seasonalQrOpen && session ? (
+          <>
+            <Pressable
+              style={styles.buttonSecondary}
+              onPress={() => setSeasonalQrOpen(false)}
+            >
+              <Text style={styles.buttonSecondaryText}>← Voltar</Text>
+            </Pressable>
+            <SeasonalQrSection
+              token={token}
+              organizationName={session.organizationName ?? null}
+            />
           </>
         ) : accountFormView && session ? (
           <AccountForm
@@ -1180,7 +1356,7 @@ export function HomeScreen({
           <>
         {activeTab === 'inicio' ? (
           <>
-            {fullScreenIntentBlocked ? (
+            {session && !isSeasonalHouse && fullScreenIntentBlocked ? (
               <View style={styles.warningBox}>
                 <Text style={styles.warningText}>
                   Para a chamada abrir em tela cheia com o app fechado e
@@ -1198,7 +1374,9 @@ export function HomeScreen({
                 </Pressable>
               </View>
             ) : null}
-            {!notificationPermissionGranted &&
+            {session &&
+            !isSeasonalHouse &&
+            !notificationPermissionGranted &&
             !notificationWarningDismissed ? (
               <View style={styles.warningBox}>
                 <Text style={styles.warningText}>
@@ -1288,7 +1466,9 @@ export function HomeScreen({
                     <View style={styles.homeCardTitleBlock}>
                       <Text style={styles.homeGateTitle}>Portão</Text>
                       <Text style={styles.homeGateSubtitle}>
-                        Controle de acesso
+                        {isSeasonalHouse
+                          ? 'Entrada com senha no QR'
+                          : 'Controle de acesso'}
                       </Text>
                       {gateLastSeenLabel ? (
                         <Text style={styles.homeGateLastSeen}>
@@ -1333,7 +1513,7 @@ export function HomeScreen({
                       <Text style={styles.errorText}>{devicesError}</Text>
                     </View>
                   ) : null}
-                  {canOpenGate ? (
+                  {canOpenGate && !isSeasonalHouse ? (
                     <>
                       <GradientButton
                         label={gateLoading ? 'Enviando…' : 'Abrir Portão'}
@@ -1355,6 +1535,33 @@ export function HomeScreen({
                         </View>
                       ) : null}
                     </>
+                  ) : isSeasonalHouse ? (
+                    <>
+                      <Text style={styles.bodyText}>
+                        O hóspede abre o portão escaneando o QR no
+                        portão e digitando a senha de acesso — sem
+                        chamada. Como gestor, você não recebe chamadas
+                        desta casa.
+                      </Text>
+                      {gateStatus === 'none' ? (
+                        <View style={styles.warningBox}>
+                          <Text style={styles.warningText}>
+                            Nenhum módulo de portão está configurado
+                            nesta casa: a senha sozinha não abre o
+                            portão até o módulo ser instalado e
+                            configurado.
+                          </Text>
+                        </View>
+                      ) : gateStatus === 'offline' ? (
+                        <View style={styles.warningBox}>
+                          <Text style={styles.warningText}>
+                            O módulo do portão está offline: enquanto
+                            ele não voltar, a senha do hóspede não abre
+                            o portão.
+                          </Text>
+                        </View>
+                      ) : null}
+                    </>
                   ) : (
                     <Text style={styles.bodyText}>
                       O seu papel não permite abrir o portão.
@@ -1362,7 +1569,131 @@ export function HomeScreen({
                   )}
                 </View>
 
-                {canUseGuestLinks ? (
+                {isSeasonalHouse ? (
+                  <>
+                    <View style={[styles.card, { marginTop: 16 }]}>
+                      <View style={styles.homeGateHeader}>
+                        <View style={styles.homeCardIconTileVisitor}>
+                          <Icon name="key" size={26} color="#FFFFFF" />
+                        </View>
+                        <View style={styles.homeCardTitleBlock}>
+                          <Text style={styles.homeGateTitle}>
+                            {seasonalCurrentCode
+                              ? 'Senha ativa agora'
+                              : seasonalNextCode
+                                ? 'Próxima estadia'
+                                : 'Senhas de acesso'}
+                          </Text>
+                          <Text style={styles.homeGateSubtitle}>
+                            {seasonalCodes === null &&
+                            !seasonalCodesError
+                              ? 'Carregando as senhas…'
+                              : seasonalCurrentCode
+                                ? `${seasonalCurrentCode.label} · válida até ${formatDateTimePtBr(seasonalCurrentCode.validUntil)}`
+                                : seasonalNextCode
+                                  ? `${seasonalNextCode.label} · a partir de ${formatDateTimePtBr(seasonalNextCode.validFrom)}`
+                                  : 'Nenhuma senha ativa no momento.'}
+                          </Text>
+                        </View>
+                      </View>
+                      {seasonalCodesError ? (
+                        <>
+                          <View style={styles.errorBox}>
+                            <Text style={styles.errorText}>
+                              {seasonalCodesError}
+                            </Text>
+                          </View>
+                          <Pressable
+                            style={styles.buttonSecondary}
+                            onPress={() => void refreshSeasonalCodes()}
+                          >
+                            <Text style={styles.buttonSecondaryText}>
+                              Tentar novamente
+                            </Text>
+                          </Pressable>
+                        </>
+                      ) : seasonalCodes !== null &&
+                        !seasonalCurrentCode &&
+                        !seasonalNextCode ? (
+                        <Text style={styles.bodyText}>
+                          Crie uma senha para o próximo hóspede entrar
+                          pelo QR do portão.
+                        </Text>
+                      ) : null}
+                    </View>
+
+                    <View style={styles.seasonalQuickGrid}>
+                      <Pressable
+                        style={styles.seasonalQuickAction}
+                        onPress={() => {
+                          setAccessCodesFocusCreate(true);
+                          setAccessCodesOpen(true);
+                        }}
+                        accessibilityLabel="Nova senha"
+                      >
+                        <View style={styles.homeCardIconTile}>
+                          <Icon name="key" size={24} color="#FFFFFF" />
+                        </View>
+                        <Text style={styles.seasonalQuickLabel}>
+                          Nova senha
+                        </Text>
+                        <Text style={styles.seasonalQuickHint}>
+                          Para o próximo hóspede
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.seasonalQuickAction}
+                        onPress={() => {
+                          setAccessCodesFocusCreate(false);
+                          setAccessCodesOpen(true);
+                        }}
+                        accessibilityLabel="Senhas de acesso"
+                      >
+                        <View style={styles.homeCardIconTileVisitor}>
+                          <Icon name="user" size={24} color="#FFFFFF" />
+                        </View>
+                        <Text style={styles.seasonalQuickLabel}>
+                          Senhas de acesso
+                        </Text>
+                        <Text style={styles.seasonalQuickHint}>
+                          Ver, editar e revogar
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.seasonalQuickAction}
+                        onPress={() => setSeasonalQrOpen(true)}
+                        accessibilityLabel="QR do portão"
+                      >
+                        <View style={styles.homeCardIconTile}>
+                          <Icon name="qr" size={24} color="#FFFFFF" />
+                        </View>
+                        <Text style={styles.seasonalQuickLabel}>
+                          QR do portão
+                        </Text>
+                        <Text style={styles.seasonalQuickHint}>
+                          O QR fixo da casa
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        style={styles.seasonalQuickAction}
+                        onPress={() => setActiveTab('entradas')}
+                        accessibilityLabel="Entradas"
+                      >
+                        <View style={styles.homeCardIconTileVisitor}>
+                          <Icon name="history" size={24} color="#FFFFFF" />
+                        </View>
+                        <Text style={styles.seasonalQuickLabel}>
+                          Entradas
+                        </Text>
+                        <Text style={styles.seasonalQuickHint}>
+                          Aberturas do portão
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </>
+                ) : null}
+
+                {!isSeasonalHouse && canUseGuestLinks ? (
                   <View style={[styles.card, { marginTop: 16 }]}>
                     <View style={styles.homeGateHeader}>
                       <View style={styles.homeCardIconTileVisitor}>
@@ -1383,7 +1714,7 @@ export function HomeScreen({
                   </View>
                 ) : null}
 
-                {canManageAccessCodes ? (
+                {!isSeasonalHouse && canManageAccessCodes ? (
                   <View style={[styles.card, { marginTop: 16 }]}>
                     <View style={styles.homeGateHeader}>
                       <View style={styles.homeCardIconTileVisitor}>
@@ -1406,6 +1737,8 @@ export function HomeScreen({
                   </View>
                 ) : null}
 
+                {!isSeasonalHouse ? (
+                  <>
                 <View style={styles.homeSectionHeader}>
                   <Text style={styles.homeSectionTitle}>
                     Visitas Recentes
@@ -1435,6 +1768,8 @@ export function HomeScreen({
                       ))}
                   </View>
                 )}
+                  </>
+                ) : null}
               </>
             ) : null}
           </>
@@ -1558,6 +1893,14 @@ export function HomeScreen({
           </>
         ) : null}
 
+        {activeTab === 'entradas' && isSeasonalHouse ? (
+          <SeasonalEntriesSection
+            token={token}
+            reloadKey={entriesReloadKey}
+            onLoadingChange={setEntriesRefreshing}
+          />
+        ) : null}
+
         {activeTab === 'mais' ? (
           <>
             <Text style={styles.homeSectionTitle}>Mais</Text>
@@ -1588,7 +1931,7 @@ export function HomeScreen({
                     ) : null}
                   </View>
                 </View>
-                {fullScreenIntentBlocked ? (
+                {!isSeasonalHouse && fullScreenIntentBlocked ? (
                   <Pressable
                     style={styles.buttonSecondary}
                     onPress={() => openFullScreenIntentSettings()}
@@ -1651,7 +1994,7 @@ export function HomeScreen({
       </ScrollView>
 
       <View style={styles.homeTabBar}>
-        {TABS.map((tab) => {
+        {visibleTabs.map((tab) => {
           const active = tab.id === activeTab;
           return (
             <Pressable
@@ -1660,13 +2003,19 @@ export function HomeScreen({
               onPress={() => {
                 setGuestLinksOpen(false);
                 setAccessCodesOpen(false);
+                setAccessCodesFocusCreate(false);
+                setSeasonalQrOpen(false);
                 setAccountFormView(null);
                 if (tab.id === 'notificacoes') {
                   void refreshNotifications();
                 }
                 if (tab.id === 'inicio') {
                   void refreshGateDevices();
-                  void checkNotificationPermission();
+                  if (isSeasonalHouse) {
+                    void refreshSeasonalCodes();
+                  } else {
+                    void checkNotificationPermission();
+                  }
                 }
                 setActiveTab(tab.id);
               }}

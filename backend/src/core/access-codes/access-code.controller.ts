@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -6,7 +7,9 @@ import {
   HttpCode,
   NotFoundException,
   Param,
+  Patch,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -21,7 +24,30 @@ import {
 import type {
   AccessCodeCreatedView,
   AccessCodeView,
+  SeasonalEntryView,
 } from './access-code.types';
+
+/** Limite por omissão do histórico de entradas. */
+const DEFAULT_ENTRIES_LIMIT = 30;
+/** Limite máximo aceite no histórico de entradas. */
+const MAX_ENTRIES_LIMIT = 100;
+
+/**
+ * Valida o `?limit=` das entradas: inteiro entre 1 e 100; por
+ * omissão 30 (mesmo padrão do histórico de chamadas/notificações).
+ */
+function parseEntriesLimit(limitRaw: string | undefined): number {
+  if (limitRaw === undefined || limitRaw === '') {
+    return DEFAULT_ENTRIES_LIMIT;
+  }
+  const parsed = Number(limitRaw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_ENTRIES_LIMIT) {
+    throw new BadRequestException(
+      'O limite do histórico precisa ser um número inteiro entre 1 e 100.',
+    );
+  }
+  return parsed;
+}
 
 interface GuestRequestLike {
   readonly ip?: string;
@@ -58,14 +84,23 @@ function clientIp(request: GuestRequestLike): string {
  * aconteceu quando `result` é `dispatched` (sem hardware, é
  * `device_offline` e o portão não abriu).
  *
- * `GET|POST /admin/organizations/:id/access-codes` e
- * `DELETE /admin/organizations/:id/access-codes/:codeId` (dono
+ * `GET|POST /admin/organizations/:id/access-codes`,
+ * `PATCH|DELETE /admin/organizations/:id/access-codes/:codeId` (dono
  * global, guard JWT + sessão do dono): gerir as senhas de um imóvel.
  * A senha em claro só é devolvida na criação (201).
  *
- * `GET|POST /mobile/access-codes` e `DELETE /mobile/access-codes/:codeId`
- * (sessão de tenant, papéis `resident_owner`, `org_admin`, `syndic`):
- * gerir as senhas do próprio imóvel no app.
+ * `GET|POST /mobile/access-codes`,
+ * `PATCH|DELETE /mobile/access-codes/:codeId` e
+ * `GET /mobile/seasonal/entries?limit=` (sessão de tenant, papéis
+ * `resident_owner`, `org_admin`, `syndic`, `technician`): gerir as
+ * senhas do próprio imóvel no app e ver as aberturas recentes do
+ * portão (só do próprio tenant; a senha concreta não está guardada
+ * no log de aberturas — ver `SeasonalEntryView`).
+ *
+ * O `PATCH` edita `{label?, kind?, validFrom?, validUntil?}` (pelo
+ * menos um campo) e devolve a `AccessCodeView` atualizada, sem a
+ * senha em claro; senha revogada é 409, de outro tenant é 404,
+ * janela final inválida é 400.
  *
  * Sem token, as rotas guardadas respondem 401; token do dono numa
  * rota de tenant (ou vice-versa) responde 401.
@@ -126,6 +161,22 @@ export class AccessCodeController {
     );
   }
 
+  @Patch('admin/organizations/:id/access-codes/:codeId')
+  @UseGuards(JwtAuthGuard)
+  async updateAccessCodeForOwner(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('codeId') codeId: string,
+    @Body() body: unknown,
+  ): Promise<AccessCodeView> {
+    return this.accessCodeService.updateAccessCodeForOwner(
+      requireToken(request),
+      id,
+      codeId,
+      body,
+    );
+  }
+
   @Delete('admin/organizations/:id/access-codes/:codeId')
   @UseGuards(JwtAuthGuard)
   async revokeAccessCodeForOwner(
@@ -163,6 +214,35 @@ export class AccessCodeController {
       requireToken(request),
       body,
     );
+  }
+
+  @Patch('mobile/access-codes/:codeId')
+  @UseGuards(JwtAuthGuard)
+  async updateAccessCodeForMobile(
+    @Req() request: AuthenticatedRequest,
+    @Param('codeId') codeId: string,
+    @Body() body: unknown,
+  ): Promise<AccessCodeView> {
+    return this.accessCodeService.updateAccessCodeForMobile(
+      requireToken(request),
+      codeId,
+      body,
+    );
+  }
+
+  @Get('mobile/seasonal/entries')
+  @UseGuards(JwtAuthGuard)
+  async listSeasonalEntriesForMobile(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limitRaw?: string,
+  ): Promise<{ entries: readonly SeasonalEntryView[] }> {
+    const rawToken = requireToken(request);
+    const limit = parseEntriesLimit(limitRaw);
+    const entries = await this.accessCodeService.listSeasonalEntriesForMobile(
+      rawToken,
+      limit,
+    );
+    return { entries };
   }
 
   @Delete('mobile/access-codes/:codeId')

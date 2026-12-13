@@ -28,9 +28,13 @@ import {
 } from '../audit/audit-log';
 import {
   validateCreateAccessCodeInput,
+  validateUpdateAccessCodeInput,
   type AccessCodeCreatedView,
   type AccessCodeKind,
   type AccessCodeView,
+  type SeasonalEntrySource,
+  type SeasonalEntryView,
+  type UpdateAccessCodeInput,
 } from './access-code.types';
 
 /** Mensagem genérica para senha errada, expirada ou revogada (sem enumeração). */
@@ -87,8 +91,64 @@ interface UnitRow {
   readonly code: string;
 }
 
+interface SeasonalEntryRow {
+  readonly id: string;
+  readonly executed_at: Date | string;
+  readonly trigger_source: string;
+  readonly result: string;
+  readonly result_code: string | null;
+  readonly gate_device_id: string;
+  readonly gate_device_name: string | null;
+  readonly gate_device_code: string | null;
+  readonly triggered_by_user_id: string | null;
+  readonly actor_name: string | null;
+  readonly call_session_id: string | null;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Detalhe de auditoria de uma edição de senha. Sem migration nova o
+ * CHECK de `admin_audit_log.action` (0021) não aceita
+ * `access_code_updated`, por isso a edição regista-se na categoria
+ * `edit` reutilizando `access_code_created`, com os detalhes a
+ * dizerem «Senha editada: …» — o mesmo padrão de dobrar o evento
+ * no vocabulário existente que o teste de portão usa
+ * (`gate_device_updated` + «Teste de portão: …»). A correção
+ * definitiva é uma migration que adicione `access_code_updated`
+ * (e o rótulo no Relatório web); até lá, categoria+detalhes são a
+ * verdade e o rótulo da ação fica imperfeito.
+ */
+function describeAccessCodeEdit(
+  orgName: string,
+  before: AccessCodeView,
+  after: AccessCodeView,
+): string {
+  const changes: string[] = [];
+  if (before.label !== after.label) {
+    changes.push(`rótulo «${before.label}» → «${after.label}»`);
+  }
+  if (before.kind !== after.kind) {
+    changes.push(
+      `tipo ${before.kind === 'guest' ? 'Hóspede' : 'Visitante'} → ` +
+        `${after.kind === 'guest' ? 'Hóspede' : 'Visitante'}`,
+    );
+  }
+  if (before.validFrom !== after.validFrom) {
+    changes.push(`início ${before.validFrom} → ${after.validFrom}`);
+  }
+  if (before.validUntil !== after.validUntil) {
+    changes.push(`fim ${before.validUntil} → ${after.validUntil}`);
+  }
+  return (
+    `Senha editada: ${orgName} · ${after.unitCode} · ${after.label}` +
+    (changes.length > 0 ? ` · ${changes.join('; ')}` : ' · sem alterações')
+  );
+}
+
 interface AuditInsert {
-  readonly category: 'add' | 'remove';
+  readonly category: 'add' | 'edit' | 'remove';
   readonly action: 'access_code_created' | 'access_code_revoked';
   readonly entityId: string | null;
   readonly entityName: string;
@@ -326,6 +386,38 @@ export class AccessCodeService {
     );
   }
 
+  async updateAccessCodeForOwner(
+    rawToken: string,
+    organizationId: string,
+    codeId: string,
+    body: unknown,
+  ): Promise<AccessCodeView> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor, session) => {
+        const input = validateUpdateAccessCodeInput(body);
+        const org = await this.requireActiveOrganization(
+          executor,
+          organizationId,
+        );
+        const { before, after } = await this.updateAccessCode(
+          executor,
+          organizationId,
+          codeId,
+          input,
+        );
+        await this.insertOwnerAudit(executor, session, {
+          category: 'edit',
+          action: 'access_code_created',
+          entityId: after.id,
+          entityName: after.label,
+          details: describeAccessCodeEdit(org.name, before, after),
+        });
+        return after;
+      },
+    );
+  }
+
   // -------------------------------------------------------------------------
   // Gestão no app (morador-proprietário, org_admin, síndico)
   // -------------------------------------------------------------------------
@@ -418,6 +510,103 @@ export class AccessCodeService {
           details: `${org.name} · ${revoked.unitCode} · ${revoked.label}`,
         });
         return { revoked: true as const };
+      },
+    );
+  }
+
+  async updateAccessCodeForMobile(
+    rawToken: string,
+    codeId: string,
+    body: unknown,
+  ): Promise<AccessCodeView> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session) => {
+        this.requireManageRole(session);
+        // O corpo só é validado DEPOIS da sessão (401/403 primeiro).
+        const input = validateUpdateAccessCodeInput(body);
+        const { before, after } = await this.updateAccessCode(
+          executor,
+          session.tenantId,
+          codeId,
+          input,
+        );
+        const org = await this.requireActiveOrganization(
+          executor,
+          session.tenantId,
+        );
+        await insertTenantAudit(executor, {
+          tenantId: session.tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'edit',
+          action: 'access_code_created',
+          entityType: 'access_code',
+          entityId: after.id,
+          entityName: after.label,
+          details: describeAccessCodeEdit(org.name, before, after),
+        });
+        return after;
+      },
+    );
+  }
+
+  /**
+   * Histórico de entradas do imóvel (`GET /mobile/seasonal/entries`):
+   * aberturas recentes do tenant da sessão em `gate_access_logs`,
+   * mais recentes primeiro. Só o estágio `command_dispatch` (uma
+   * linha por tentativa de abertura; `device_ack`/
+   * `physical_confirmation` do mesmo comando não duplicam a
+   * entrada). Isolamento: filtro por `tenant_id` da sessão + RLS da
+   * tabela (`can_access_tenant`); dados de outro imóvel nunca saem.
+   * A senha/link concreto não está guardado no log — ver
+   * `SeasonalEntryView`.
+   */
+  async listSeasonalEntriesForMobile(
+    rawToken: string,
+    limit: number,
+  ): Promise<readonly SeasonalEntryView[]> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      async (executor, session) => {
+        this.requireManageRole(session);
+        const result = await executor.query<SeasonalEntryRow>(
+          `-- access-code:list-seasonal-entries
+           SELECT g.id AS id,
+                  g.executed_at AS executed_at,
+                  g.trigger_source AS trigger_source,
+                  g.result AS result,
+                  g.result_code AS result_code,
+                  g.gate_device_id AS gate_device_id,
+                  d.name AS gate_device_name,
+                  d.device_code AS gate_device_code,
+                  g.triggered_by_user_id AS triggered_by_user_id,
+                  au.full_name AS actor_name,
+                  g.call_session_id AS call_session_id
+             FROM moravoz_core.gate_access_logs g
+             LEFT JOIN moravoz_core.gate_devices d
+               ON d.tenant_id = g.tenant_id AND d.id = g.gate_device_id
+             LEFT JOIN moravoz_core.users au
+               ON au.id = g.triggered_by_user_id
+            WHERE g.tenant_id = $1
+              AND g.event_stage = 'command_dispatch'
+            ORDER BY g.executed_at DESC, g.id DESC
+            LIMIT $2`,
+          [session.tenantId, limit],
+        );
+        return result.rows.map((row) => ({
+          id: row.id,
+          occurredAt: toIsoString(row.executed_at),
+          source: row.trigger_source as SeasonalEntrySource,
+          result: row.result,
+          resultCode: row.result_code,
+          gateDeviceId: row.gate_device_id,
+          gateDeviceName: row.gate_device_name,
+          gateDeviceCode: row.gate_device_code,
+          actorUserId: row.triggered_by_user_id,
+          actorName: row.actor_name,
+          callSessionId: row.call_session_id,
+        }));
       },
     );
   }
@@ -605,6 +794,77 @@ export class AccessCodeService {
     return {
       ...mapAccessCodeRow({ ...row, unit_code: input.unit.code }),
       code,
+    };
+  }
+
+  /**
+   * Edição de uma senha ativa (rótulo/tipo/janela; a senha em si e o
+   * hash nunca mudam). Senha de outro tenant ou inexistente: 404
+   * (nunca revela existência). Senha revogada: 409. Janela final
+   * inválida depois da fusão com os valores guardados: 400.
+   */
+  private async updateAccessCode(
+    executor: QueryExecutor,
+    tenantId: string,
+    codeId: string,
+    input: UpdateAccessCodeInput,
+  ): Promise<{ before: AccessCodeView; after: AccessCodeView }> {
+    if (!UUID_RE.test(codeId)) {
+      throw new NotFoundException('Senha de acesso não encontrada.');
+    }
+    const current = await executor.query<AccessCodeRow>(
+      `-- access-code:get-for-update
+       ${ACCESS_CODE_SELECT}
+        WHERE ac.tenant_id = $1 AND ac.id = $2`,
+      [tenantId, codeId],
+    );
+    const currentRow = current.rows[0] as AccessCodeRow | undefined;
+    if (!currentRow) {
+      throw new NotFoundException('Senha de acesso não encontrada.');
+    }
+    const before = mapAccessCodeRow(currentRow);
+    if (before.status !== 'active') {
+      throw new ConflictException(
+        'Senha de acesso revogada não pode ser editada.',
+      );
+    }
+    const label = input.label ?? before.label;
+    const kind = input.kind ?? before.kind;
+    const validFrom = input.validFrom ?? new Date(before.validFrom);
+    const validUntil = input.validUntil ?? new Date(before.validUntil);
+    if (validUntil.getTime() <= validFrom.getTime()) {
+      throw new BadRequestException(
+        'A data de fim da validade precisa ser posterior à data de início.',
+      );
+    }
+    const updated = await executor.query<AccessCodeRow>(
+      `-- access-code:update
+       UPDATE moravoz_core.access_codes
+          SET label = $3, kind = $4, valid_from = $5, valid_until = $6
+        WHERE tenant_id = $1 AND id = $2 AND status = 'active'
+        RETURNING id, tenant_id, unit_id, label, kind, status,
+          valid_from, valid_until, created_at, last_used_at, use_count`,
+      [
+        tenantId,
+        codeId,
+        label,
+        kind,
+        validFrom.toISOString(),
+        validUntil.toISOString(),
+      ],
+    );
+    const row = updated.rows[0] as AccessCodeRow | undefined;
+    if (!row) {
+      // Revogada entre a leitura e a escrita (mesma transação, na
+      // prática só por concorrência): conflito, não 404 — a senha
+      // existe neste tenant.
+      throw new ConflictException(
+        'Senha de acesso revogada não pode ser editada.',
+      );
+    }
+    return {
+      before,
+      after: mapAccessCodeRow({ ...row, unit_code: before.unitCode }),
     };
   }
 

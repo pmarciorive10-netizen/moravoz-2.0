@@ -1184,6 +1184,51 @@ export async function createAccessCode(
   });
 }
 
+/** Corpo do PATCH /mobile/access-codes/:codeId (campos opcionais). */
+export interface UpdateAccessCodeBody {
+  readonly label?: string;
+  readonly kind?: AccessCodeKind;
+  readonly validFrom?: string;
+  readonly validUntil?: string;
+}
+
+/**
+ * PATCH /mobile/access-codes/:codeId. Edita/estende uma senha de
+ * acesso (rótulo, tipo e validade) e devolve a visão atualizada —
+ * a senha em si nunca volta (só veio na criação). Senha revogada
+ * -> 409; senha de outro imóvel -> 404 (isolamento multi-tenant:
+ * não se confirma a existência de senhas de outro tenant).
+ */
+export async function updateAccessCode(
+  token: string,
+  codeId: string,
+  body: UpdateAccessCodeBody,
+): Promise<AccessCodeView> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/access-codes/${encodeURIComponent(codeId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify(body),
+      },
+      HOME_FETCH_TIMEOUT_MS,
+    );
+    const responseBody = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        responseBody,
+        `Edição do código falhou (HTTP ${res.status}).`,
+      );
+    }
+    return responseBody as AccessCodeView;
+  });
+}
+
 /** DELETE /mobile/access-codes/:codeId. Revoga um código. */
 export async function revokeAccessCode(
   token: string,
@@ -1207,6 +1252,99 @@ export async function revokeAccessCode(
       );
     }
     return body as { revoked: boolean };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Casa de temporada: entradas pelo portão (GET /mobile/seasonal/entries)
+// e QR fixo do portão (GET /tenant/qr-invitation, só leitura).
+// ---------------------------------------------------------------------------
+
+/**
+ * Uma entrada registada no portão da casa de temporada
+ * (`GET /mobile/seasonal/entries`), mais recentes primeiro.
+ * `source`: guest_access_code | guest_link | resident_app |
+ * web_admin | call_session | qr_assisted | local_emergency |
+ * system_test. `result`: dispatched (comando enviado — NÃO é
+ * abertura física confirmada) | device_offline | rejected |
+ * error (estes três: não abriu). O registo NÃO guarda o rótulo da
+ * senha usada — a tela nunca inventa quem entrou; mostra a origem
+ * traduzida, o módulo e o `actorName` quando existe.
+ */
+export interface SeasonalEntry {
+  readonly id: string;
+  readonly occurredAt: string;
+  readonly source: string;
+  readonly result: string;
+  readonly resultCode: string | null;
+  readonly gateDeviceId: string | null;
+  readonly gateDeviceName: string | null;
+  readonly gateDeviceCode: string | null;
+  readonly actorUserId: string | null;
+  readonly actorName: string | null;
+  readonly callSessionId: string | null;
+}
+
+/**
+ * GET /mobile/seasonal/entries?limit=. Entradas do portão da casa
+ * de temporada da sessão. 403 quando o imóvel não é casa de
+ * temporada ou o papel não gere a casa.
+ */
+export async function listSeasonalEntries(
+  token: string,
+  limit = 30,
+): Promise<readonly SeasonalEntry[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/seasonal/entries?limit=${limit}`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Entradas indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    return (body as { entries: readonly SeasonalEntry[] }).entries;
+  });
+}
+
+/**
+ * Estado do QR fixo do portão (`GET /tenant/qr-invitation`): só a
+ * existência, a validade e a imagem guardada do QR. O link/token
+ * NÃO é recuperável por esta rota — e o app nunca chama o POST que
+ * emite um QR novo, porque isso invalidaria o QR impresso no
+ * portão. Sem imagem guardada (`qrImageDataUrl: null`), a geração
+ * faz-se no painel web.
+ */
+export interface QrInvitationStatus {
+  readonly exists: boolean;
+  readonly expiresAt: string | null;
+  readonly qrImageDataUrl: string | null;
+}
+
+/** GET /tenant/qr-invitation. Só leitura — nunca regenera o QR. */
+export async function getQrInvitation(
+  token: string,
+): Promise<QrInvitationStatus> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/tenant/qr-invitation`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `QR do portão indisponível (HTTP ${res.status}).`,
+      );
+    }
+    return body as QrInvitationStatus;
   });
 }
 

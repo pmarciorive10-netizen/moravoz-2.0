@@ -5,7 +5,15 @@
 // nenhum ícone muda comportamento.
 import { View, type ViewStyle } from 'react-native';
 
-export type IconName = 'home' | 'history' | 'bell' | 'more' | 'gate' | 'user';
+export type IconName =
+  | 'home'
+  | 'history'
+  | 'bell'
+  | 'more'
+  | 'gate'
+  | 'user'
+  | 'key'
+  | 'qr';
 
 interface IconProps {
   readonly name: IconName;
@@ -171,6 +179,119 @@ export function Icon({ name, size = 22, color = '#FFFFFF' }: IconProps) {
           {[0, 1, 2].map((bar) => (
             <View key={bar} style={{ width: 2, backgroundColor: color }} />
           ))}
+        </View>
+      </View>
+    );
+  }
+  if (name === 'key') {
+    // Chave: argola à esquerda, haste com dois dentes à direita
+    // (senhas de acesso da casa de temporada).
+    return (
+      <View
+        style={[
+          { width: s, height: s, flexDirection: 'row' },
+          CENTER,
+        ]}
+      >
+        <View
+          style={{
+            width: s * 0.42,
+            height: s * 0.42,
+            borderRadius: s * 0.21,
+            borderWidth: 2,
+            borderColor: color,
+          }}
+        />
+        <View
+          style={{
+            width: s * 0.44,
+            height: 2,
+            backgroundColor: color,
+            marginLeft: -1,
+          }}
+        >
+          <View
+            style={{
+              position: 'absolute',
+              right: s * 0.12,
+              top: 0,
+              width: 2,
+              height: s * 0.2,
+              backgroundColor: color,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              right: 0,
+              top: 0,
+              width: 2,
+              height: s * 0.28,
+              backgroundColor: color,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'qr') {
+    // QR: três quadrados de canto + pontos, como um código real.
+    const corner = (filled: boolean) => (
+      <View
+        style={{
+          width: s * 0.34,
+          height: s * 0.34,
+          borderWidth: 2,
+          borderColor: color,
+          borderRadius: 2,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}
+      >
+        {filled ? (
+          <View
+            style={{
+              width: s * 0.14,
+              height: s * 0.14,
+              backgroundColor: color,
+            }}
+          />
+        ) : null}
+      </View>
+    );
+    return (
+      <View style={{ width: s, height: s, justifyContent: 'space-between' }}>
+        <View
+          style={{ flexDirection: 'row', justifyContent: 'space-between' }}
+        >
+          {corner(true)}
+          {corner(true)}
+        </View>
+        <View
+          style={{ flexDirection: 'row', justifyContent: 'space-between' }}
+        >
+          {corner(true)}
+          <View
+            style={{
+              width: s * 0.34,
+              height: s * 0.34,
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignContent: 'space-between',
+            }}
+          >
+            {[0, 1, 2, 3].map((dot) => (
+              <View
+                key={dot}
+                style={{
+                  width: s * 0.13,
+                  height: s * 0.13,
+                  backgroundColor: color,
+                }}
+              />
+            ))}
+          </View>
         </View>
       </View>
     );

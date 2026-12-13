@@ -1074,6 +1074,35 @@ export const styles = StyleSheet.create({
     marginTop: 2,
     textAlign: 'center',
   },
+  // Casa de temporada (gestor): ações rápidas em grade 2x2 na tela
+  // inicial — Nova senha / Senhas de acesso / QR do portão /
+  // Entradas. Mesma identidade dos cartões do morador.
+  seasonalQuickGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    marginTop: 16,
+  },
+  seasonalQuickAction: {
+    width: '48.5%',
+    backgroundColor: theme.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: theme.border,
+    padding: 16,
+    marginBottom: 12,
+  },
+  seasonalQuickLabel: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: theme.text,
+    marginTop: 10,
+  },
+  seasonalQuickHint: {
+    fontSize: 12,
+    color: theme.secondaryText,
+    marginTop: 2,
+  },
   // Seletor multi-portão (imóvel com 2+ módulos ativos): folha
   // inferior sobre a tela atual, sem sair da chamada. Cancelar volta
   // sem abrir nada — nunca prende o morador.

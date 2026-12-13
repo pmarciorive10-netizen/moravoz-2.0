@@ -26,7 +26,7 @@ import { GateService } from '../dist/core/gate/gate.service.js';
 import { AccessCodeService } from '../dist/core/access-codes/access-code.service.js';
 import { AccessCodeController } from '../dist/core/access-codes/access-code.controller.js';
 import { AccessCodeRateLimiter } from '../dist/core/access-codes/access-code-rate-limiter.js';
-import { validateCreateAccessCodeInput } from '../dist/core/access-codes/access-code.types.js';
+import { validateCreateAccessCodeInput, validateUpdateAccessCodeInput } from '../dist/core/access-codes/access-code.types.js';
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -286,6 +286,71 @@ function handleAccessCodeQuery(store, nextId, nowIso, text, params) {
       .sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
       .map((u) => ({ id: u.id, code: u.code }));
     return { rows, rowCount: rows.length };
+  }
+  // Antes de `access-code:list`: o marcador das entradas contém-no.
+  if (text.includes('access-code:list-seasonal-entries')) {
+    const [tenantId, limit] = params;
+    const rows = store.gateLogs
+      .filter(
+        (g) => g.tenant_id === tenantId && g.event_stage === 'command_dispatch',
+      )
+      .sort((a, b) =>
+        a.executed_at === b.executed_at
+          ? (a.id < b.id ? 1 : -1)
+          : (a.executed_at < b.executed_at ? 1 : -1),
+      )
+      .slice(0, limit)
+      .map((g) => {
+        const device = store.devices.find(
+          (d) => d.tenant_id === g.tenant_id && d.id === g.gate_device_id,
+        );
+        const actor = (store.users ?? []).find(
+          (u) => u.id === g.triggered_by_user_id,
+        );
+        return {
+          id: g.id,
+          executed_at: g.executed_at,
+          trigger_source: g.trigger_source,
+          result: g.result,
+          result_code: g.result_code ?? null,
+          gate_device_id: g.gate_device_id,
+          gate_device_name: device ? device.name : null,
+          gate_device_code: device ? device.device_code : null,
+          triggered_by_user_id: g.triggered_by_user_id ?? null,
+          actor_name: actor ? actor.full_name : null,
+          call_session_id: g.call_session_id ?? null,
+        };
+      });
+    return { rows, rowCount: rows.length };
+  }
+  if (text.includes('access-code:get-for-update')) {
+    const [tenantId, codeId] = params;
+    const code = store.accessCodes.find(
+      (c) => c.tenant_id === tenantId && c.id === codeId,
+    );
+    if (!code) {
+      return { rows: [], rowCount: 0 };
+    }
+    const unit = store.units.find((u) => u.id === code.unit_id);
+    return {
+      rows: [{ ...code, unit_code: unit ? unit.code : '' }],
+      rowCount: 1,
+    };
+  }
+  if (text.includes('access-code:update')) {
+    const [tenantId, codeId, label, kind, valid_from, valid_until] = params;
+    const code = store.accessCodes.find(
+      (c) => c.tenant_id === tenantId && c.id === codeId && c.status === 'active',
+    );
+    if (!code) {
+      return { rows: [], rowCount: 0 };
+    }
+    code.label = label;
+    code.kind = kind;
+    code.valid_from = valid_from;
+    code.valid_until = valid_until;
+    code.updated_at = nowIso();
+    return { rows: [{ ...code }], rowCount: 1 };
   }
   if (text.includes('access-code:list')) {
     const [tenantId] = params;
@@ -1520,4 +1585,275 @@ test('10. Controller: sem token é 401; abertura pública valida o corpo', async
   );
   assert.equal(listed.codes.length, 1);
   assert.equal(listed.codes[0].useCount, 1);
+});
+
+
+test('11. PATCH /mobile/access-codes/:codeId: editar/estender, 409 revogada, 404 outro tenant, 400 janela/campos', async () => {
+  // Validação pura do corpo do PATCH.
+  assert.deepEqual(validateUpdateAccessCodeInput({ label: '  Nova estadia  ' }), {
+    label: 'Nova estadia',
+  });
+  for (const [body, label] of [
+    [{}, 'sem campos'],
+    [{ desconhecido: 1 }, 'só campos desconhecidos'],
+    [{ label: 'x' }, 'rótulo curto'],
+    [{ label: '   ' }, 'rótulo vazio'],
+    [{ kind: 'master' }, 'tipo inválido'],
+    [{ validUntil: 'não-data' }, 'data inválida'],
+    [{ validUntil: null }, 'data nula'],
+    [null, 'corpo ausente'],
+  ]) {
+    assert.throws(
+      () => validateUpdateAccessCodeInput(body),
+      (error) => error.status === 400,
+      label,
+    );
+  }
+
+  const users = makeUsers();
+  const store = emptyStore();
+  seedSeasonalHouse(store, (() => { let n = 0; return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`; })(), () => new Date().toISOString());
+  store.organizations.push({
+    id: TENANT_B, name: 'Casa da Serra', slug: 'casa-da-serra',
+    document_number: null, organization_type: 'seasonal_house',
+    status: 'active', timezone: 'America/Sao_Paulo', logo_url: null,
+    address: null, latitude: null, longitude: null, plan: 'basic',
+    entrance_photo_url: null, declared_unit_count: 1,
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  });
+  store.units.push({
+    id: UNIT_B, tenant_id: TENANT_B, code: 'UNICA', block_label: null,
+    floor_label: null, unit_type: 'house', status: 'active',
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  });
+  store.memberships.push(
+    { id: 'mem-admin-a', tenant_id: TENANT_A, user_id: USER_OWNER, unit_id: null, role: 'org_admin', status: 'active' },
+    { id: 'mem-res-a', tenant_id: TENANT_A, user_id: USER_RESIDENT, unit_id: UNIT_A, role: 'resident', status: 'active' },
+    { id: 'mem-owner-b', tenant_id: TENANT_B, user_id: USER_OWNER, unit_id: UNIT_B, role: 'resident_owner', status: 'active' },
+  );
+  const { tokenService, accessCodeService, accessCodeController } = await makeStack(users, store);
+  const manager = tenantToken(tokenService, USER_OWNER, TENANT_A, 'org_admin', null);
+  const resident = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+  const otherTenant = tenantToken(tokenService, USER_OWNER, TENANT_B, 'resident_owner', UNIT_B);
+
+  const created = await accessCodeService.createAccessCodeForMobile(manager, {
+    ...CODE_BODY, unitId: UNIT_A,
+  });
+  const hashBefore = store.accessCodes[0].code_hash;
+
+  // Estender a validade (só validUntil) pelo controller.
+  const extendedUntil = futureIso(24 * 21);
+  const extended = await accessCodeController.updateAccessCodeForMobile(
+    fakeHttpRequest(manager), created.id, { validUntil: extendedUntil },
+  );
+  assert.equal(extended.id, created.id);
+  assert.equal(extended.validUntil, extendedUntil);
+  assert.equal(extended.validFrom, created.validFrom);
+  assert.equal(extended.label, created.label);
+  assert.equal('code' in extended, false, 'PATCH nunca devolve a senha em claro');
+  assert.equal(store.accessCodes[0].code_hash, hashBefore, 'hash não muda');
+
+  // Editar rótulo e tipo; a senha original continua a abrir.
+  const edited = await accessCodeService.updateAccessCodeForMobile(manager, created.id, {
+    label: '  Estadia prolongada · Família Duarte  ', kind: 'visitor',
+  });
+  assert.equal(edited.label, 'Estadia prolongada · Família Duarte');
+  assert.equal(edited.kind, 'visitor');
+  const opened = await accessCodeService.openWithAccessCode(
+    SEASONAL_TOKEN, created.code, '203.0.113.30',
+  );
+  assert.equal(opened.opened, true);
+
+  // Janela inválida depois da fusão: 400 (fim antes do início guardado
+  // e início depois do fim guardado).
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForMobile(manager, created.id, {
+      validUntil: pastIso(2),
+    }),
+    (error) => error.status === 400,
+  );
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForMobile(manager, created.id, {
+      validFrom: futureIso(24 * 30),
+    }),
+    (error) => error.status === 400,
+  );
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForMobile(manager, created.id, {}),
+    (error) => error.status === 400,
+  );
+
+  // Outro tenant e id inexistente/malformado: o mesmo 404, sem revelar.
+  for (const [token, codeId, label] of [
+    [otherTenant, created.id, 'senha de outro tenant'],
+    [manager, '00000000-0000-4000-8000-000000000099', 'id inexistente'],
+    [manager, 'não-é-uuid', 'id malformado'],
+  ]) {
+    await assert.rejects(
+      () => accessCodeService.updateAccessCodeForMobile(token, codeId, { label: 'Tentativa' }),
+      (error) => {
+        assert.equal(error.status, 404, label);
+        assert.equal(error.message, 'Senha de acesso não encontrada.', label);
+        return true;
+      },
+      label,
+    );
+  }
+  // Papel sem gestão: 403.
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForMobile(resident, created.id, { label: 'Tentativa' }),
+    (error) => error instanceof ForbiddenException,
+  );
+
+  // Revogada: 409.
+  const second = await accessCodeService.createAccessCodeForMobile(manager, {
+    ...CODE_BODY, unitId: UNIT_A, label: 'Estadia cancelada',
+  });
+  await accessCodeService.revokeAccessCodeForMobile(manager, second.id);
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForMobile(manager, second.id, {
+      validUntil: futureIso(24 * 30),
+    }),
+    (error) => error.status === 409,
+  );
+
+  // Auditoria de tenant: edições na categoria edit com detalhes.
+  const edits = store.audit.filter(
+    (a) => a.tenant_id === TENANT_A && a.category === 'edit',
+  );
+  assert.equal(edits.length, 2);
+  assert.ok(edits.every((a) => a.entity_id === created.id));
+  assert.match(edits[0].details, /Senha editada:/);
+  assert.match(edits[0].details, /fim /);
+
+  // Equivalente do dono (simétrico): edita e audita como global_admin.
+  const ownerEdited = await accessCodeController.updateAccessCodeForOwner(
+    fakeHttpRequest(ownerToken(tokenService)), TENANT_A, created.id,
+    { label: 'Editada pelo dono' },
+  );
+  assert.equal(ownerEdited.label, 'Editada pelo dono');
+  const ownerEdit = store.audit.find(
+    (a) => a.actor_role === 'global_admin' && a.category === 'edit',
+  );
+  assert.ok(ownerEdit);
+  assert.match(ownerEdit.details, /Senha editada:/);
+  // Dono com imóvel errado: 404 (a senha não é desse imóvel).
+  await assert.rejects(
+    () => accessCodeService.updateAccessCodeForOwner(
+      ownerToken(tokenService), TENANT_B, created.id, { label: 'Tentativa' },
+    ),
+    (error) => error.status === 404,
+  );
+});
+
+test('12. GET /mobile/seasonal/entries: isolamento por tenant, ordem, limite e forma honesta', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  seedSeasonalHouse(store, (() => { let n = 0; return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`; })(), () => new Date().toISOString());
+  store.organizations.push({
+    id: TENANT_B, name: 'Casa da Serra', slug: 'casa-da-serra',
+    document_number: null, organization_type: 'seasonal_house',
+    status: 'active', timezone: 'America/Sao_Paulo', logo_url: null,
+    address: null, latitude: null, longitude: null, plan: 'basic',
+    entrance_photo_url: null, declared_unit_count: 1,
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  });
+  store.memberships.push(
+    { id: 'mem-admin-a', tenant_id: TENANT_A, user_id: USER_OWNER, unit_id: null, role: 'org_admin', status: 'active' },
+    { id: 'mem-res-a', tenant_id: TENANT_A, user_id: USER_RESIDENT, unit_id: UNIT_A, role: 'resident', status: 'active' },
+    { id: 'mem-admin-b', tenant_id: TENANT_B, user_id: USER_OWNER, unit_id: null, role: 'org_admin', status: 'active' },
+  );
+  const base = Date.now();
+  const at = (minutesAgo) => new Date(base - minutesAgo * 60 * 1000).toISOString();
+  const log = (overrides) => ({
+    id: '00000000-0000-4000-8000-0000000000aa',
+    tenant_id: TENANT_A,
+    command_id: 'cmd-x',
+    event_stage: 'command_dispatch',
+    gate_device_id: 'dev-1',
+    trigger_source: 'guest_access_code',
+    triggered_by_user_id: null,
+    triggered_by_membership_id: null,
+    call_session_id: null,
+    result: 'dispatched',
+    result_code: null,
+    executed_at: at(60),
+    ...overrides,
+  });
+  store.gateLogs.push(
+    log({ id: '00000000-0000-4000-8000-0000000000a1', executed_at: at(50) }),
+    log({
+      id: '00000000-0000-4000-8000-0000000000a2', executed_at: at(10),
+      trigger_source: 'resident_app', result: 'device_offline',
+      result_code: 'device_offline_no_mqtt', triggered_by_user_id: USER_OWNER,
+    }),
+    log({
+      id: '00000000-0000-4000-8000-0000000000a3', executed_at: at(30),
+      trigger_source: 'guest_link',
+    }),
+    // Mesmo comando, estágio seguinte: não duplica a entrada.
+    log({
+      id: '00000000-0000-4000-8000-0000000000a4', executed_at: at(9),
+      event_stage: 'device_ack', result: 'relay_triggered',
+    }),
+    // Outro tenant, o mais recente de todos: nunca aparece para A.
+    log({
+      id: '00000000-0000-4000-8000-0000000000b1', tenant_id: TENANT_B,
+      executed_at: at(1), gate_device_id: 'dev-b',
+    }),
+  );
+  const { tokenService, accessCodeService, accessCodeController } = await makeStack(users, store);
+  const manager = tenantToken(tokenService, USER_OWNER, TENANT_A, 'org_admin', null);
+  const resident = tenantToken(tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+  const managerB = tenantToken(tokenService, USER_OWNER, TENANT_B, 'org_admin', null);
+
+  const { entries } = await accessCodeController.listSeasonalEntriesForMobile(
+    fakeHttpRequest(manager), undefined,
+  );
+  assert.deepEqual(
+    entries.map((e) => e.id),
+    [
+      '00000000-0000-4000-8000-0000000000a2',
+      '00000000-0000-4000-8000-0000000000a3',
+      '00000000-0000-4000-8000-0000000000a1',
+    ],
+    'só o tenant da sessão, command_dispatch, mais recentes primeiro',
+  );
+  assert.equal(entries[0].source, 'resident_app');
+  assert.equal(entries[0].result, 'device_offline');
+  assert.equal(entries[0].resultCode, 'device_offline_no_mqtt');
+  assert.equal(entries[0].actorUserId, USER_OWNER);
+  assert.equal(entries[0].actorName, 'João Dono da Casa');
+  assert.equal(entries[0].gateDeviceId, 'dev-1');
+  assert.equal(entries[0].gateDeviceName, 'Portão principal · ESP32');
+  assert.equal(entries[0].gateDeviceCode, 'MV-ESP32-0001');
+  assert.equal(entries[0].occurredAt, at(10));
+  assert.equal(entries[0].callSessionId, null);
+  assert.equal(entries[1].source, 'guest_link');
+  assert.equal(entries[1].actorUserId, null);
+  assert.equal(entries[1].actorName, null);
+  assert.equal(entries[2].source, 'guest_access_code');
+  // Sem invenção: o log não guarda qual senha abriu.
+  assert.equal('accessCodeId' in entries[2], false);
+  assert.equal('accessCodeLabel' in entries[2], false);
+
+  // Limite respeitado; limite inválido é 400 no controller.
+  const limited = await accessCodeService.listSeasonalEntriesForMobile(manager, 2);
+  assert.equal(limited.length, 2);
+  assert.equal(limited[0].id, entries[0].id);
+  for (const bad of ['0', '101', '-1', 'abc', '1.5']) {
+    await assert.rejects(
+      () => accessCodeController.listSeasonalEntriesForMobile(fakeHttpRequest(manager), bad),
+      (error) => error.status === 400,
+      `limit=${bad}`,
+    );
+  }
+  // Papel sem gestão: 403. Outro tenant vê só as suas entradas.
+  await assert.rejects(
+    () => accessCodeService.listSeasonalEntriesForMobile(resident, 30),
+    (error) => error instanceof ForbiddenException,
+  );
+  const entriesB = await accessCodeService.listSeasonalEntriesForMobile(managerB, 30);
+  assert.deepEqual(entriesB.map((e) => e.id), ['00000000-0000-4000-8000-0000000000b1']);
+  assert.equal(entriesB[0].gateDeviceName, null);
 });
