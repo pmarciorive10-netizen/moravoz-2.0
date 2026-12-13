@@ -477,45 +477,148 @@ main {
   cursor: wait;
 }
 
-/* Chamada de voz/vídeo */
-.video-area {
-  position: relative;
-  background: var(--navy-950);
-  border-radius: var(--radius);
+/* Chamada de voz/vídeo em tela cheia (estilo WhatsApp): o vídeo
+   do morador cobre a janela inteira (object-fit: cover, com corte
+   nas bordas), a prévia do visitante flutua num PiP arredondado e
+   nome/tempo e o botão Encerrar são sobreposições sobre o vídeo.
+   Com a câmera do morador desligada, um fundo escuro com avatar e
+   nome ocupa a tela toda. */
+.call-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: #000;
   overflow: hidden;
-  margin-bottom: 16px;
-  min-height: 240px;
 }
 
 .video-remote {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  min-height: 240px;
-  background: var(--navy-950);
+  height: 100%;
+  object-fit: cover;
+  background: #000;
 }
 
-/* Aviso no lugar do vídeo do morador enquanto a câmara dele
-   está desligada; fica por cima do vídeo remoto, sem tapar a
-   miniatura local (que vem depois no DOM). */
 .video-remote-off {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 24px 24px 140px;
   color: #fff;
-  font-weight: 700;
   text-align: center;
   background: var(--navy-950);
 }
 
+.video-remote-off-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--aqua-500);
+  color: #fff;
+  font-size: 2.6rem;
+  font-weight: 800;
+  margin-bottom: 20px;
+}
+
+.video-remote-off-name {
+  font-size: 1.5rem;
+  font-weight: 800;
+  margin: 0 0 6px;
+}
+
+.video-remote-off-status {
+  color: #cbd5e1;
+  margin: 0;
+}
+
+.call-top-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: calc(14px + env(safe-area-inset-top)) 20px 14px;
+  background: rgba(6, 19, 41, 0.55);
+  color: #fff;
+  pointer-events: none;
+}
+
+.call-top-name {
+  font-size: 1.2rem;
+  font-weight: 800;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.call-top-detail {
+  color: #d7e6f5;
+  font-size: 0.9rem;
+  margin: 2px 0 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* PiP da câmera do visitante: canto superior direito, abaixo da
+   faixa do topo, arredondado e espelhado como numa prévia. */
 .video-local {
   position: absolute;
-  right: 12px;
-  bottom: 12px;
-  width: 120px;
-  border-radius: 8px;
-  border: 2px solid #fff;
+  top: calc(96px + env(safe-area-inset-top));
+  right: 16px;
+  width: 108px;
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  border-radius: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
   background: var(--navy-800);
+  transform: scaleX(-1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.call-bottom-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 20px calc(20px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, rgba(6, 19, 41, 0.75));
+}
+
+.call-bottom-overlay .alert {
+  margin: 0;
+  max-width: 480px;
+}
+
+.call-end-button {
+  min-width: 200px;
+  padding: 14px 28px;
+  border-radius: 999px;
+  font-size: 1.05rem;
+}
+
+/* Paisagem (celular deitado): PiP mais largo e baixo, faixa do topo
+   mais compacta — o vídeo continua cobrindo tudo. */
+@media (orientation: landscape) {
+  .video-local {
+    top: calc(84px + env(safe-area-inset-top));
+    width: 144px;
+    aspect-ratio: 3 / 2;
+  }
+
+  .video-remote-off {
+    padding-bottom: 110px;
+  }
 }

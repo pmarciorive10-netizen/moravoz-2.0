@@ -1,7 +1,10 @@
-// Tela da chamada ao vivo (apps/mobile).
-//
-// Mostra o vídeo do visitante (remoto) e o vídeo do morador (local,
-// em miniatura), com os botões "Abrir portão" e "Encerrar" e os
+// Tela da chamada ao vivo (apps/mobile), em tela cheia estilo
+// WhatsApp: o vídeo do visitante cobre a tela inteira (cover, com
+// corte nas bordas), a prévia do morador flutua num PiP arredondado
+// (tocar troca os dois) e nome/tempo e controles são sobreposições
+// sobre o vídeo. Sem vídeo do visitante, um fundo da marca com
+// avatar e nome ocupa a tela toda. Botões "Abrir portão" e
+// "Encerrar" e os
 // controles da chamada: microfone (silenciar/reativar), viva-voz
 // (saída de áudio) e câmera. A câmara do morador começa DESLIGADA:
 // o visitante não vê o morador até ele tocar em "Câmera"; a
@@ -29,7 +32,13 @@
 // docs/architecture/live-call.md (TURN é o próximo passo).
 // ===========================================================================
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import {
+  Pressable,
+  StatusBar,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { RTCView, type MediaStream } from 'react-native-webrtc';
 import type { GateOpenResult } from '../../services/api';
 import {
@@ -88,6 +97,17 @@ export function CallScreen({
   const [audioRouteChecked, setAudioRouteChecked] = useState(false);
   const [speakerBusy, setSpeakerBusy] = useState(false);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  // Vídeo do visitante mudo (câmera dele desligada ou ainda sem
+  // imagens): mostra o fundo com avatar em tela cheia em vez de
+  // um retângulo preto. Lido do track remoto, como na página do
+  // visitante — sem sinalização extra.
+  const [remoteVideoMuted, setRemoteVideoMuted] = useState(true);
+  // PiP trocado com o vídeo principal (tocar no PiP alterna).
+  const [pipSwapped, setPipSwapped] = useState(false);
+  // Tempo de chamada desde que esta tela montou (atendimento).
+  const [callSeconds, setCallSeconds] = useState(0);
+  const { width, height } = useWindowDimensions();
+  const landscape = width > height;
   const mountedRef = useRef(true);
   const routeRecheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -100,6 +120,40 @@ export function CallScreen({
       localStream ? isLocalMicrophoneEnabled(localStream) : null,
     );
   }, [localStream]);
+
+  // Observar o track de vídeo remoto: mudo = sem imagens do
+  // visitante (câmera desligada ou P2P ainda estabelecendo).
+  useEffect(() => {
+    const track = remoteStream?.getVideoTracks()[0] ?? null;
+    if (!track) {
+      setRemoteVideoMuted(true);
+      return undefined;
+    }
+    setRemoteVideoMuted(track.muted);
+    track.onmute = () => setRemoteVideoMuted(true);
+    track.onunmute = () => setRemoteVideoMuted(false);
+    return () => {
+      track.onmute = null;
+      track.onunmute = null;
+    };
+  }, [remoteStream]);
+
+  // Sem câmera local ligada não há o que trocar: o visitante volta
+  // a ser o vídeo principal.
+  useEffect(() => {
+    if (!localVideoEnabled) {
+      setPipSwapped(false);
+    }
+  }, [localVideoEnabled]);
+
+  // Cronômetro da chamada (só apresentação).
+  useEffect(() => {
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setCallSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Ao entrar na chamada, ler a rota de áudio real (pode já ser
   // Bluetooth/fone). Ao sair (desmontar), repor a rota de antes da
@@ -228,44 +282,125 @@ export function CallScreen({
           ? 'Você está ouvindo pelo fone com fio.'
           : null;
 
+  const mainIsLocal = pipSwapped && localStream !== null && localVideoEnabled;
+  const canSwapPip =
+    localStream !== null && localVideoEnabled && remoteStream !== null;
+  const visitorInitials = visitorName
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join('');
+  const callTimeText = formatCallTime(callSeconds);
+  const callStatusText = !remoteStream
+    ? 'Conectando o vídeo com o visitante…'
+    : remoteVideoMuted
+      ? 'Câmera do visitante desligada'
+      : 'Em chamada';
+  const pipTop = (StatusBar.currentHeight ?? 0) + 88;
+
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Em chamada</Text>
-      <Text style={styles.subtitle}>
-        {visitorName} — unidade {unitCode}
-      </Text>
-      <View style={styles.videoArea}>
-        {remoteStream ? (
-          <RTCView
-            streamURL={remoteStream.toURL()}
-            style={styles.videoRemote}
-            objectFit="cover"
-          />
-        ) : (
-          <View style={styles.videoRemote} />
-        )}
-        {localStream ? (
-          localVideoEnabled ? (
+    <View style={styles.callContainer}>
+      {mainIsLocal && localStream ? (
+        <RTCView
+          streamURL={localStream.toURL()}
+          style={styles.callMainVideo}
+          objectFit="cover"
+          mirror
+          zOrder={0}
+        />
+      ) : remoteStream ? (
+        <RTCView
+          streamURL={remoteStream.toURL()}
+          style={styles.callMainVideo}
+          objectFit="cover"
+          zOrder={0}
+        />
+      ) : null}
+      {!mainIsLocal && (!remoteStream || remoteVideoMuted) ? (
+        <View style={styles.callPlaceholder}>
+          <View style={styles.callPlaceholderAvatar}>
+            <Text style={styles.callPlaceholderAvatarText}>
+              {visitorInitials || 'V'}
+            </Text>
+          </View>
+          <Text style={styles.callPlaceholderName}>{visitorName}</Text>
+          <Text style={styles.callPlaceholderStatus}>{callStatusText}</Text>
+        </View>
+      ) : null}
+      <View style={styles.callTopOverlay} pointerEvents="none">
+        <Text style={styles.callTopName} numberOfLines={1}>
+          {visitorName}
+        </Text>
+        <Text style={styles.callTopDetail} numberOfLines={1}>
+          Unidade {unitCode} · {callStatusText} · {callTimeText}
+        </Text>
+      </View>
+      {localStream ? (
+        <Pressable
+          style={[
+            styles.callPip,
+            {
+              top: pipTop,
+              width: landscape ? 144 : 108,
+              height: landscape ? 96 : 144,
+            },
+          ]}
+          onPress={() => {
+            if (canSwapPip) {
+              setPipSwapped((current) => !current);
+            }
+          }}
+          disabled={!canSwapPip}
+          accessibilityRole="button"
+          accessibilityLabel={
+            canSwapPip
+              ? mainIsLocal
+                ? 'Mostrar o visitante em tela cheia'
+                : 'Mostrar a sua câmera em tela cheia'
+              : localVideoEnabled
+                ? 'A sua câmera'
+                : 'Câmera desligada'
+          }
+        >
+          {mainIsLocal ? (
+            remoteStream && !remoteVideoMuted ? (
+              <RTCView
+                streamURL={remoteStream.toURL()}
+                style={styles.callPipVideo}
+                objectFit="cover"
+                zOrder={1}
+              />
+            ) : (
+              <View style={styles.callPipOff}>
+                <Text style={styles.callPipOffText}>{visitorName}</Text>
+              </View>
+            )
+          ) : localVideoEnabled ? (
             <RTCView
               streamURL={localStream.toURL()}
-              style={styles.videoLocal}
+              style={styles.callPipVideo}
               objectFit="cover"
               mirror
+              zOrder={1}
             />
           ) : (
-            <View style={styles.videoLocalOff}>
-              <Text style={styles.videoLocalOffText}>Câmera desligada</Text>
+            <View style={styles.callPipOff}>
+              <Text style={styles.callPipOffText}>Câmera desligada</Text>
             </View>
-          )
-        ) : null}
-      </View>
-      {!remoteStream ? (
-        <Text style={styles.bodyText}>
-          Conectando o vídeo com o visitante…
-        </Text>
+          )}
+        </Pressable>
       ) : null}
+      <View
+        style={[
+          styles.callBottomOverlay,
+          landscape
+            ? { left: Math.round(width * 0.16), right: Math.round(width * 0.16) }
+            : null,
+        ]}
+      >
       {gateResult ? (
-        <View style={styles.infoBox}>
+        <View style={[styles.infoBox, styles.callNoticeBox]}>
           <Text style={styles.infoText}>
             {chosenGateName
               ? `${gateResult.deviceName ?? chosenGateName}: ${gateResult.message}`
@@ -274,17 +409,18 @@ export function CallScreen({
         </View>
       ) : null}
       {gateError ? (
-        <View style={styles.errorBox}>
+        <View style={[styles.errorBox, styles.callNoticeBox]}>
           <Text style={styles.errorText}>{gateError}</Text>
         </View>
       ) : null}
       <GradientButton
+        style={styles.callGateButton}
         label={gateLoading ? 'Enviando…' : 'Abrir portão'}
         onPress={onOpenGate}
         disabled={gateLoading}
       />
       {audioNotice ? (
-        <View style={styles.warningBox}>
+        <View style={[styles.warningBox, styles.callNoticeBox]}>
           <Text style={styles.warningText}>{audioNotice}</Text>
         </View>
       ) : null}
@@ -391,13 +527,23 @@ export function CallScreen({
         <Text style={styles.callAudioStatusText}>{audioStatusText}</Text>
       ) : null}
       <Pressable
-        style={styles.buttonDanger}
+        style={styles.callEndButton}
         onPress={onHangup}
         accessibilityRole="button"
         accessibilityLabel="Encerrar chamada"
       >
         <Text style={styles.buttonDangerText}>Encerrar</Text>
       </Pressable>
+      </View>
     </View>
   );
+}
+
+function formatCallTime(totalSeconds: number): string {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const mm = hours > 0 ? String(minutes).padStart(2, '0') : String(minutes);
+  const ss = String(seconds).padStart(2, '0');
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }

@@ -134,6 +134,9 @@ function GuestPageInner() {
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   // Tempo de espera desde que a chamada começou a tocar.
   const [ringSeconds, setRingSeconds] = useState(0);
+  // Tempo de chamada conectada (só apresentação, no topo da tela
+  // cheia da chamada).
+  const [callSeconds, setCallSeconds] = useState(0);
   const ringStartedAtRef = useRef<number | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -193,6 +196,19 @@ function GuestPageInner() {
     }
     // Idem para o vídeo do morador.
   }, [remoteStream, callStage]);
+
+  // Cronômetro da chamada conectada.
+  useEffect(() => {
+    if (callStage !== 'in-call') {
+      return undefined;
+    }
+    const startedAt = Date.now();
+    setCallSeconds(0);
+    const timer = window.setInterval(() => {
+      setCallSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [callStage]);
 
   // Temporizador da espera: conta desde que a chamada começou a
   // tocar e pára quando atende, desliga ou termina.
@@ -948,7 +964,7 @@ function GuestPageInner() {
 
         {stage === 'calling' && invitation ? (
           <>
-            {callError ? (
+            {callError && callStage !== 'in-call' ? (
               <div className="alert alert-error" role="alert">
                 {callError}
               </div>
@@ -980,38 +996,59 @@ function GuestPageInner() {
             ) : null}
 
             {callStage === 'in-call' ? (
-              <>
-                <p role="status">Chamada conectada.</p>
-                <div className="video-area">
-                  <video
-                    ref={remoteVideoRef}
-                    className="video-remote"
-                    autoPlay
-                    playsInline
-                  />
-                  {remoteStream && remoteVideoMuted ? (
-                    <div className="video-remote-off" role="status">
+              <div className="call-fullscreen">
+                <video
+                  ref={remoteVideoRef}
+                  className="video-remote"
+                  autoPlay
+                  playsInline
+                />
+                {remoteVideoMuted ? (
+                  <div className="video-remote-off" role="status">
+                    <div
+                      className="video-remote-off-avatar"
+                      aria-hidden="true"
+                    >
+                      {initials(invitation.organizationName)}
+                    </div>
+                    <p className="video-remote-off-name">
+                      {invitation.organizationName}
+                    </p>
+                    <p className="video-remote-off-status">
                       O morador está com a câmera desligada
+                    </p>
+                  </div>
+                ) : null}
+                <div className="call-top-overlay">
+                  <p className="call-top-name">{invitation.organizationName}</p>
+                  <p className="call-top-detail" role="status">
+                    {displayUnitLabel} · Chamada conectada ·{' '}
+                    {formatRingTime(callSeconds)}
+                  </p>
+                </div>
+                <video
+                  ref={localVideoRef}
+                  className="video-local"
+                  autoPlay
+                  playsInline
+                  muted
+                  aria-label="A sua câmera"
+                />
+                <div className="call-bottom-overlay">
+                  {callError ? (
+                    <div className="alert alert-error" role="alert">
+                      {callError}
                     </div>
                   ) : null}
-                  <video
-                    ref={localVideoRef}
-                    className="video-local"
-                    autoPlay
-                    playsInline
-                    muted
-                  />
-                </div>
-                <div className="actions-row">
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="btn btn-danger call-end-button"
                     onClick={() => hangupCall()}
                   >
                     Encerrar
                   </button>
                 </div>
-              </>
+              </div>
             ) : null}
 
             {callStage === 'idle' || callStage === 'ended' ? (

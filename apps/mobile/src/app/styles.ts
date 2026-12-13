@@ -252,49 +252,151 @@ export const styles = StyleSheet.create({
     color: theme.secondaryText,
     marginBottom: 12,
   },
-  videoArea: {
+  // Chamada ao vivo em tela cheia (estilo WhatsApp): o vídeo do
+  // visitante cobre a tela inteira (objectFit cover no RTCView,
+  // com corte nas bordas em vez de caixa pequena com faixas), a
+  // prévia do morador flutua num PiP arredondado e nome/tempo e
+  // controles são sobreposições translúcidas sobre o vídeo.
+  callContainer: {
     flex: 1,
-    backgroundColor: '#061329',
-    borderRadius: 16,
+    backgroundColor: '#000000',
+    position: 'relative',
     overflow: 'hidden',
-    marginBottom: 16,
   },
-  videoRemote: {
-    flex: 1,
-    backgroundColor: '#061329',
-  },
-  videoLocal: {
+  callMainVideo: {
     position: 'absolute',
-    right: 12,
-    bottom: 12,
-    width: 120,
-    height: 160,
-    borderRadius: 12,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: '#000000',
+  },
+  // Sem vídeo do visitante (conectando ou câmera desligada dele):
+  // fundo escuro da marca ocupando a tela toda, com avatar e nome
+  // no centro — nunca uma caixinha no meio da tela.
+  callPlaceholder: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: theme.background,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 32,
+    paddingBottom: 160,
+  },
+  callPlaceholderAvatar: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    backgroundColor: theme.primary,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  callPlaceholderAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 44,
+    fontWeight: '800',
+  },
+  callPlaceholderName: {
+    color: '#FFFFFF',
+    fontSize: 24,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  callPlaceholderStatus: {
+    color: theme.secondaryText,
+    fontSize: 15,
+    textAlign: 'center',
+  },
+  // Nome/unidade/tempo sobrepostos no topo, sobre faixa translúcida
+  // para ler bem com qualquer imagem atrás. O recuo superior soma a
+  // barra de estado (edge-to-edge/notch).
+  callTopOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingTop: 12 + STATUS_BAR_HEIGHT,
+    paddingHorizontal: 20,
+    paddingBottom: 14,
+    backgroundColor: 'rgba(2, 11, 26, 0.55)',
+  },
+  callTopName: {
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  callTopDetail: {
+    color: '#D7E6F5',
+    fontSize: 14,
+    marginTop: 2,
+  },
+  // PiP da prévia local (ou do visitante, quando trocado): canto
+  // superior direito, abaixo da faixa do topo, arredondado e com
+  // borda — tocar troca com o vídeo principal.
+  callPip: {
+    position: 'absolute',
+    right: 16,
+    width: 108,
+    height: 144,
+    borderRadius: 16,
     borderWidth: 2,
-    borderColor: '#FFFFFF',
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    backgroundColor: theme.surface,
+    overflow: 'hidden',
+    elevation: 6,
+  },
+  callPipVideo: {
+    flex: 1,
     backgroundColor: theme.surface,
   },
-  // Miniatura quando a câmara do morador está desligada: mesmo
-  // tamanho da miniatura de vídeo, com o aviso no lugar da imagem.
-  videoLocalOff: {
-    position: 'absolute',
-    right: 12,
-    bottom: 12,
-    width: 120,
-    height: 160,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
+  callPipOff: {
+    flex: 1,
     backgroundColor: theme.surface,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 8,
   },
-  videoLocalOffText: {
+  callPipOffText: {
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '700',
     textAlign: 'center',
+  },
+  // Painel inferior translúcido com portão, avisos, controles e
+  // encerrar — flutua sobre o vídeo sem roubar altura dele.
+  callBottomOverlay: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 201, 232, 0.35)',
+    backgroundColor: 'rgba(2, 11, 26, 0.82)',
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  callGateButton: {
+    marginBottom: 12,
+  },
+  callNoticeBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+    marginBottom: 12,
+  },
+  callEndButton: {
+    backgroundColor: theme.danger,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+    marginBottom: 10,
   },
   // Controles da chamada (microfone / viva-voz / câmera): três
   // alvos grandes lado a lado, estilo Black Premium. O estado vai
@@ -307,7 +409,7 @@ export const styles = StyleSheet.create({
   callControlButton: {
     flex: 1,
     minHeight: 68,
-    backgroundColor: theme.surface,
+    backgroundColor: 'rgba(11, 25, 48, 0.92)',
     borderWidth: 1,
     borderColor: theme.border,
     borderRadius: 12,
@@ -319,12 +421,12 @@ export const styles = StyleSheet.create({
   // Controle ligado (microfone aberto, viva-voz, câmera aberta).
   callControlButtonActive: {
     borderColor: theme.secondary,
-    backgroundColor: theme.infoBackground,
+    backgroundColor: 'rgba(11, 39, 64, 0.95)',
   },
   // Microfone silenciado: aviso visível de que o visitante não ouve.
   callControlButtonMuted: {
     borderColor: theme.errorBorder,
-    backgroundColor: theme.errorBackground,
+    backgroundColor: 'rgba(42, 14, 14, 0.95)',
   },
   callControlButtonDisabled: {
     opacity: 0.45,
@@ -352,7 +454,7 @@ export const styles = StyleSheet.create({
   // "O visitante não está ouvindo você.").
   callAudioStatusText: {
     fontSize: 14,
-    color: theme.secondaryText,
+    color: '#D7E6F5',
     textAlign: 'center',
     marginBottom: 12,
   },
