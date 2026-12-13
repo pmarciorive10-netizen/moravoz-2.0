@@ -6,6 +6,24 @@ const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
 /** Atraso anti-força-bruta aplicado a cada falha registada. */
 const DEFAULT_DELAY_MS = 100;
+/**
+ * Janela de deduplicação de falhas idênticas (60 s): a mesma senha
+ * errada repetida em sucessão rápida — a cadeia de papéis do app
+ * tenta até 5 papéis num só toque em "Entrar", todos com a mesma
+ * senha — conta UMA vez. Senhas diferentes contam sempre, cada uma.
+ */
+const DEDUPE_WINDOW_MS = 60 * 1000;
+
+/** Uma falha registada: quando, e (opcional) a impressão da senha. */
+interface FailureRecord {
+  readonly at: number;
+  /**
+   * SHA-256 (hex) da senha tentada, calculado por quem chama — a
+   * senha em claro nunca chega aqui nem é guardada/registada. Serve
+   * só para reconhecer a repetição rápida da mesma senha errada.
+   */
+  readonly fingerprint?: string;
+}
 
 /**
  * Limite simples, em memória, contra força bruta no login.
@@ -14,7 +32,11 @@ const DEFAULT_DELAY_MS = 100;
  *   consegue bloquear a conta de outra pessoa a partir de outro IP, e
  *   um IP sozinho não bloqueia todos os e-mails;
  * - após `maxAttempts` falhas dentro de `windowMs`, o login responde
- *   429 até a janela expirar;
+ *   429 (com `retryAfterSeconds` no corpo: segundos até a falha mais
+ *   antiga sair da janela) até a janela expirar;
+ * - a mesma senha errada repetida dentro de `DEDUPE_WINDOW_MS` conta
+ *   uma só vez (impressão SHA-256 da senha — ver `registerFailure`);
+ *   senhas diferentes contam sempre;
  * - um login com sucesso limpa o contador da chave;
  * - cada falha tem um pequeno atraso (`delayMs`) para abrandar tentativas
  *   automatizadas.
@@ -34,7 +56,7 @@ const DEFAULT_DELAY_MS = 100;
  */
 @Injectable()
 export class LoginRateLimiter {
-  private readonly failuresByKey = new Map<string, number[]>();
+  private readonly failuresByKey = new Map<string, FailureRecord[]>();
   private readonly maxAttempts: number;
   private readonly windowMs: number;
   private readonly delayMs: number;
@@ -60,25 +82,67 @@ export class LoginRateLimiter {
 
   /**
    * Lança 429 se a chave já esgotou as tentativas na janela atual.
-   * A mensagem pode ser própria da operação (ex.: troca de senha);
-   * sem ela, vale a do login.
+   * O corpo traz `retryAfterSeconds` (segundos até a falha mais
+   * antiga sair da janela e uma nova tentativa ser aceite) para o
+   * cliente dizer quanto esperar. A mensagem pode ser própria da
+   * operação (ex.: troca de senha) e é usada tal e qual; sem ela,
+   * vale a do login, já com os minutos de espera.
    */
-  checkAllowed(
-    key: string,
-    message = 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
-  ): void {
-    if (this.failureTimestamps(key).length >= this.maxAttempts) {
+  checkAllowed(key: string, message?: string): void {
+    const failures = this.failureRecords(key);
+    if (failures.length >= this.maxAttempts) {
+      const now = Date.now();
+      const oldest = Math.min(...failures.map((failure) => failure.at));
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((oldest + this.windowMs - now) / 1000),
+      );
+      const minutes = Math.ceil(retryAfterSeconds / 60);
+      const wait =
+        minutes <= 1
+          ? 'Aguarde cerca de 1 minuto'
+          : `Aguarde ${minutes} minutos`;
       // O NestJS não tem uma exceção 429 própria: usa-se HttpException.
-      throw new HttpException(message, HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          message:
+            message ??
+            `Muitas tentativas de login. ${wait} e tente novamente.`,
+          retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
   }
 
-  /** Regista uma falha (com o atraso anti-força-bruta) para a chave. */
-  async registerFailure(key: string): Promise<void> {
+  /**
+   * Regista uma falha (com o atraso anti-força-bruta) para a chave.
+   * Com `fingerprint` (SHA-256 hex da senha tentada, calculado por
+   * quem chama — nunca a senha), uma falha idêntica registada há
+   * menos de `DEDUPE_WINDOW_MS` não conta outra vez: é a cadeia de
+   * papéis do app a repetir a mesma senha num só toque, não uma
+   * nova tentativa de adivinhar. Senhas diferentes (impressões
+   * diferentes) contam sempre, e a mesma senha depois da janela de
+   * deduplicação volta a contar. Sem impressão (ex.: troca de
+   * senha, refresh), cada falha conta, como antes.
+   */
+  async registerFailure(key: string, fingerprint?: string): Promise<void> {
     const now = Date.now();
-    const timestamps = this.failureTimestamps(key);
-    timestamps.push(now);
-    this.failuresByKey.set(key, timestamps);
+    const failures = this.failureRecords(key);
+    const isRapidRepeat =
+      fingerprint !== undefined &&
+      failures.some(
+        (failure) =>
+          failure.fingerprint === fingerprint &&
+          now - failure.at <= DEDUPE_WINDOW_MS,
+      );
+    if (!isRapidRepeat) {
+      failures.push(
+        fingerprint === undefined ? { at: now } : { at: now, fingerprint },
+      );
+      this.failuresByKey.set(key, failures);
+    }
     if (this.delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.delayMs));
     }
@@ -94,9 +158,11 @@ export class LoginRateLimiter {
     this.failuresByKey.clear();
   }
 
-  private failureTimestamps(key: string): number[] {
+  private failureRecords(key: string): FailureRecord[] {
     const cutoff = Date.now() - this.windowMs;
-    const kept = (this.failuresByKey.get(key) ?? []).filter((t) => t > cutoff);
+    const kept = (this.failuresByKey.get(key) ?? []).filter(
+      (failure) => failure.at > cutoff,
+    );
     if (kept.length === 0) {
       this.failuresByKey.delete(key);
     } else {

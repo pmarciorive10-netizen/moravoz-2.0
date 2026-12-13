@@ -35,6 +35,12 @@ interface ErrorResponseBody {
    * copia quando a exceção já o traz.
    */
   readonly memberships?: readonly unknown[];
+  /**
+   * Segundos até poder tentar de novo, num 429 do rate-limit de
+   * login/troca de senha. Como `memberships`, só é copiado quando a
+   * exceção já o traz (e bem-formado).
+   */
+  readonly retryAfterSeconds?: number;
 }
 
 @Catch()
@@ -55,7 +61,10 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let code = 'INTERNAL_SERVER_ERROR';
     let message = 'Erro interno no servidor.';
-    const bodyExtra: { memberships?: readonly unknown[] } = {};
+    const bodyExtra: {
+      memberships?: readonly unknown[];
+      retryAfterSeconds?: number;
+    } = {};
 
     if (exception instanceof AuthError) {
       // Erros de autenticação: 401 com mensagem genérica (nunca revelar
@@ -106,9 +115,19 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
         }
         // Preserva carga estruturada da exceção (ex.: `memberships` do
         // 409 de seleção de empresa no login); nada mais é copiado.
-        const extra = rawResponse as { memberships?: unknown };
+        const extra = rawResponse as {
+          memberships?: unknown;
+          retryAfterSeconds?: unknown;
+        };
         if (Array.isArray(extra.memberships)) {
           bodyExtra.memberships = extra.memberships;
+        }
+        if (
+          typeof extra.retryAfterSeconds === 'number' &&
+          Number.isFinite(extra.retryAfterSeconds) &&
+          extra.retryAfterSeconds > 0
+        ) {
+          bodyExtra.retryAfterSeconds = Math.ceil(extra.retryAfterSeconds);
         }
       } else {
         message = exception.message;

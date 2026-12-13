@@ -6,10 +6,16 @@
 // avatar e nome ocupa a tela toda. Botões "Abrir portão" e
 // "Encerrar" e os
 // controles da chamada: microfone (silenciar/reativar), viva-voz
-// (saída de áudio) e câmera. A câmara do morador começa DESLIGADA:
+// (saída de áudio) e câmera. A câmera do morador começa DESLIGADA:
 // o visitante não vê o morador até ele tocar em "Câmera"; a
 // miniatura mostra "Câmera desligada" enquanto estiver desligada.
-// O microfone começa ligado, como sempre. A mídia é WebRTC direta
+// Sem câmera (permissão negada ou indisponível) a chamada é só
+// por voz: a miniatura diz "Sem câmera — só voz" e o controle da
+// câmera fica desativado como "Indisponível", nunca fingindo que
+// liga. O botão voltar do Android nunca derruba a chamada em
+// silêncio: pede confirmação ("Encerrar chamada?") e só encerra
+// pelo mesmo `onHangup` do botão Encerrar. O microfone começa
+// ligado, como sempre. A mídia é WebRTC direta
 // (P2P) com o navegador do visitante; a sinalização passa pelo
 // backend. O resultado do botão do portão vem do backend — sem
 // dispositivo ligado, a mensagem diz isso mesmo.
@@ -33,6 +39,8 @@
 // ===========================================================================
 import { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
+  BackHandler,
   Pressable,
   StatusBar,
   Text,
@@ -60,6 +68,11 @@ interface CallScreenProps {
   readonly localStream: MediaStream | null;
   readonly remoteStream: MediaStream | null;
   readonly localVideoEnabled: boolean;
+  /**
+   * `false` = chamada só por voz (sem track de vídeo local): o
+   * controle da câmera fica desativado como indisponível.
+   */
+  readonly cameraAvailable: boolean;
   readonly onToggleCamera: () => void;
   readonly gateResult: GateOpenResult | null;
   /** Nome do módulo escolhido no seletor multi-portão (null = caminho de sempre). */
@@ -76,6 +89,7 @@ export function CallScreen({
   localStream,
   remoteStream,
   localVideoEnabled,
+  cameraAvailable,
   onToggleCamera,
   gateResult,
   chosenGateName,
@@ -112,6 +126,9 @@ export function CallScreen({
   const routeRecheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  // Confirmação do botão voltar aberta: um segundo voltar rápido
+  // não empilha outro diálogo por cima.
+  const backConfirmOpenRef = useRef(false);
 
   // Se a stream local mudar (nova chamada), reler o estado real do
   // microfone em vez de manter o da chamada anterior.
@@ -145,6 +162,51 @@ export function CallScreen({
       setPipSwapped(false);
     }
   }, [localVideoEnabled]);
+
+  // Botão voltar do Android durante a chamada: nunca encerra em
+  // silêncio nem sai do aplicativo — pede confirmação e só o
+  // "Encerrar" chama o mesmo `onHangup` do botão da tela. Com o
+  // seletor de portões aberto, quem recebe o voltar é o diálogo
+  // do seletor (Modal), que fecha sem tocar na chamada.
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        if (!backConfirmOpenRef.current) {
+          backConfirmOpenRef.current = true;
+          Alert.alert(
+            'Encerrar chamada?',
+            'A chamada com o visitante será encerrada.',
+            [
+              {
+                text: 'Cancelar',
+                style: 'cancel',
+                onPress: () => {
+                  backConfirmOpenRef.current = false;
+                },
+              },
+              {
+                text: 'Encerrar',
+                style: 'destructive',
+                onPress: () => {
+                  backConfirmOpenRef.current = false;
+                  onHangup();
+                },
+              },
+            ],
+            {
+              cancelable: true,
+              onDismiss: () => {
+                backConfirmOpenRef.current = false;
+              },
+            },
+          );
+        }
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [onHangup]);
 
   // Cronômetro da chamada (só apresentação).
   useEffect(() => {
@@ -292,11 +354,19 @@ export function CallScreen({
     .map((part) => part.charAt(0).toUpperCase())
     .join('');
   const callTimeText = formatCallTime(callSeconds);
+  // Visitante só por voz (negou a câmera): a stream remota chega
+  // sem track de vídeo. Lido a cada render — o cronômetro redesenha
+  // a tela a cada segundo, por isso um track que chegue logo depois
+  // do áudio corrige o texto em no máximo um segundo.
+  const remoteHasVideoTrack =
+    remoteStream !== null && remoteStream.getVideoTracks().length > 0;
   const callStatusText = !remoteStream
-    ? 'Conectando o vídeo com o visitante…'
-    : remoteVideoMuted
-      ? 'Câmera do visitante desligada'
-      : 'Em chamada';
+    ? 'Conectando com o visitante…'
+    : !remoteHasVideoTrack
+      ? 'Visitante sem câmera — só voz'
+      : remoteVideoMuted
+        ? 'Câmera do visitante desligada'
+        : 'Em chamada';
   const pipTop = (StatusBar.currentHeight ?? 0) + 88;
 
   return (
@@ -358,9 +428,11 @@ export function CallScreen({
               ? mainIsLocal
                 ? 'Mostrar o visitante em tela cheia'
                 : 'Mostrar a sua câmera em tela cheia'
-              : localVideoEnabled
-                ? 'A sua câmera'
-                : 'Câmera desligada'
+              : !cameraAvailable
+                ? 'Sem câmera nesta chamada — só voz'
+                : localVideoEnabled
+                  ? 'A sua câmera'
+                  : 'Câmera desligada'
           }
         >
           {mainIsLocal ? (
@@ -386,7 +458,11 @@ export function CallScreen({
             />
           ) : (
             <View style={styles.callPipOff}>
-              <Text style={styles.callPipOffText}>Câmera desligada</Text>
+              <Text style={styles.callPipOffText}>
+                {cameraAvailable
+                  ? 'Câmera desligada'
+                  : 'Sem câmera — só voz'}
+              </Text>
             </View>
           )}
         </Pressable>
@@ -503,23 +579,41 @@ export function CallScreen({
         <Pressable
           style={[
             styles.callControlButton,
-            localVideoEnabled ? styles.callControlButtonActive : null,
+            cameraAvailable && localVideoEnabled
+              ? styles.callControlButtonActive
+              : !cameraAvailable
+                ? styles.callControlButtonDisabled
+                : null,
           ]}
           onPress={onToggleCamera}
+          disabled={!cameraAvailable}
           accessibilityRole="button"
           accessibilityLabel={
-            localVideoEnabled ? 'Fechar câmera' : 'Abrir câmera'
+            !cameraAvailable
+              ? 'Câmera indisponível nesta chamada'
+              : localVideoEnabled
+                ? 'Fechar câmera'
+                : 'Abrir câmera'
           }
-          accessibilityState={{ selected: localVideoEnabled }}
+          accessibilityState={{
+            selected: cameraAvailable && localVideoEnabled,
+            disabled: !cameraAvailable,
+          }}
         >
           <Text style={styles.callControlLabel}>Câmera</Text>
           <Text
             style={[
               styles.callControlState,
-              localVideoEnabled ? styles.callControlStateActive : null,
+              cameraAvailable && localVideoEnabled
+                ? styles.callControlStateActive
+                : null,
             ]}
           >
-            {localVideoEnabled ? 'Ligada' : 'Desligada'}
+            {!cameraAvailable
+              ? 'Indisponível'
+              : localVideoEnabled
+                ? 'Ligada'
+                : 'Desligada'}
           </Text>
         </Pressable>
       </View>

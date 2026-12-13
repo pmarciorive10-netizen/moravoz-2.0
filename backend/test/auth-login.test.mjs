@@ -577,18 +577,21 @@ test('7. Login: rate-limit por e-mail+IP bloqueia após 5 falhas (429) e limpa n
   const { loginService, limiter } = await makeLoginStack(users);
 
   const key = '1.2.3.4';
+  // 5 senhas erradas DIFERENTES (a mesma repetida em sucessão rápida
+  // conta uma só vez — ver teste 17): cada uma conta.
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     await assert.rejects(
       () =>
         loginService.login(
-          { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null },
+          { email: EMAIL_A, password: `Senha-Errada-${attempt}!`, tenantId: null },
           key,
         ),
       UnauthorizedException,
       `tentativa ${attempt} deve ser 401`,
     );
   }
-  // 6.ª tentativa (mesmo e-mail + mesmo IP) -> 429
+  // 6.ª tentativa (mesmo e-mail + mesmo IP) -> 429, com o tempo de
+  // espera no corpo e os minutos na mensagem
   await assert.rejects(
     () =>
       loginService.login(
@@ -598,6 +601,11 @@ test('7. Login: rate-limit por e-mail+IP bloqueia após 5 falhas (429) e limpa n
     (error) => {
       assert.ok(error instanceof HttpException);
       assert.equal(error.getStatus(), 429);
+      const body = error.getResponse();
+      assert.equal(body.statusCode, 429);
+      assert.ok(body.retryAfterSeconds > 0, 'retryAfterSeconds positivo');
+      assert.ok(body.retryAfterSeconds <= 15 * 60);
+      assert.match(body.message, /Aguarde 15 minutos/);
       return true;
     },
   );
@@ -1046,4 +1054,245 @@ test('16. Login com papel pedido e vários vínculos desse papel devolve 409 com
     },
   ]);
   assert.ok(!('token' in result));
+});
+
+test('17. Rate-limit: a mesma senha errada x5 em sucessão rápida (cadeia de papéis) conta UMA vez', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+  const key = '1.2.3.4';
+
+  // Um toque em "Entrar" no app com a senha errada: a cadeia tenta
+  // os 5 papéis com a MESMA senha. Todos 401, nenhum 429.
+  for (const role of ['resident', 'resident_owner', 'syndic', 'doorman', 'org_admin']) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: 'Senha-Errada-123!', tenantId: null, role },
+          key,
+        ),
+      (error) => {
+        assert.ok(error instanceof UnauthorizedException);
+        assert.equal(error.message, 'Credenciais inválidas.');
+        return true;
+      },
+      `papel ${role} deve ser 401 genérico`,
+    );
+  }
+  // Contou exatamente 1: mais 3 senhas diferentes (total 4) ainda
+  // são 401, e a senha certa a seguir entra (sem bloqueio).
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: `Outra-Errada-${attempt}!`, tenantId: null },
+          key,
+        ),
+      UnauthorizedException,
+    );
+  }
+  const ok = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    key,
+  );
+  assert.ok(!('requiresTenantSelection' in ok));
+});
+
+test('18. Rate-limit: 5 senhas erradas diferentes bloqueiam (429 com retryAfterSeconds, preservado pelo filtro)', async () => {
+  const users = await makeUsers();
+  const { loginService, configService, tenantContext } = await makeLoginStack(users);
+  const key = '1.2.3.4';
+
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: `Adivinha-${attempt}!`, tenantId: null },
+          key,
+        ),
+      UnauthorizedException,
+      `senha diferente ${attempt} deve ser 401 e contar`,
+    );
+  }
+  // A 6.ª — mesmo com a senha CERTA — é 429 com tempo de espera.
+  let captured429 = null;
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null },
+        key,
+      ),
+    (error) => {
+      assert.ok(error instanceof HttpException);
+      assert.equal(error.getStatus(), 429);
+      const body = error.getResponse();
+      assert.equal(body.statusCode, 429);
+      assert.ok(body.retryAfterSeconds > 0);
+      assert.ok(body.retryAfterSeconds <= 15 * 60);
+      assert.match(body.message, /Aguarde \d+ minutos/);
+      captured429 = error;
+      return true;
+    },
+  );
+
+  // O filtro global preserva retryAfterSeconds no corpo HTTP (é dele
+  // que o app/web leem o "Aguarde cerca de X min").
+  const logger = new SanitizedLoggerService(tenantContext);
+  const filter = new GlobalHttpExceptionFilter(configService, tenantContext, logger);
+  let captured = null;
+  const response = {
+    status(code) {
+      captured = { statusCode: code };
+      return {
+        json(body) {
+          captured = { ...captured, body };
+        },
+      };
+    },
+  };
+  filter.catch(captured429, {
+    switchToHttp: () => ({
+      getResponse: () => response,
+      getRequest: () => ({ method: 'POST', url: '/auth/login' }),
+    }),
+  });
+  assert.equal(captured.statusCode, 429);
+  assert.ok(captured.body.retryAfterSeconds > 0);
+  assert.match(captured.body.message, /Aguarde \d+ minutos/);
+});
+
+test('19. Rate-limit: senha certa com papel/tenant não detido (x5) e sem vínculo ativo NÃO conta', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+  const key = '1.2.3.4';
+
+  // EMAIL_A só é síndico: pedir morador 5 vezes com a senha CERTA
+  // dá sempre o mesmo 401 genérico, sem bloquear.
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: PASSWORD, tenantId: null, role: 'resident' },
+          key,
+        ),
+      (error) => {
+        assert.ok(error instanceof UnauthorizedException);
+        assert.equal(error.message, 'Credenciais inválidas.');
+        return true;
+      },
+    );
+  }
+  // Tenant pedido que não é vínculo: idem, sem contar.
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: PASSWORD, tenantId: TENANT_B, role: null },
+          key,
+        ),
+      UnauthorizedException,
+    );
+  }
+  // Sem nenhum vínculo ativo, senha certa: 401 genérico sem contar.
+  users[0].memberships[0].membership_status = 'suspended';
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: PASSWORD, tenantId: null, role: null },
+          key,
+        ),
+      (error) => {
+        assert.ok(error instanceof UnauthorizedException);
+        assert.equal(error.message, 'Credenciais inválidas.');
+        return true;
+      },
+    );
+  }
+  users[0].memberships[0].membership_status = 'active';
+  // Nada disto bloqueou: o login certo entra de imediato.
+  const ok = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null, role: 'syndic' },
+    key,
+  );
+  assert.ok(!('requiresTenantSelection' in ok));
+  assert.equal(ok.role, 'syndic');
+});
+
+test('20. Rate-limit: sucesso limpa o contador; conta suspensa conta mesmo com a senha certa', async () => {
+  const users = await makeUsers();
+  const { loginService } = await makeLoginStack(users);
+  const key = '1.2.3.4';
+
+  // 4 senhas erradas diferentes, depois a certa: entra e limpa.
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: `Errada-A-${attempt}!`, tenantId: null },
+          key,
+        ),
+      UnauthorizedException,
+    );
+  }
+  const ok = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    key,
+  );
+  assert.ok(!('requiresTenantSelection' in ok));
+  // Outras 4 diferentes (novas, para a deduplicação não mascarar):
+  // se o sucesso não tivesse limpado, já haveria bloqueio; a senha
+  // certa continua a entrar.
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: `Errada-B-${attempt}!`, tenantId: null },
+          key,
+        ),
+      UnauthorizedException,
+    );
+  }
+  const okAgain = await loginService.login(
+    { email: EMAIL_A, password: PASSWORD, tenantId: null },
+    key,
+  );
+  assert.ok(!('requiresTenantSelection' in okAgain));
+
+  // Conta suspensa: a senha certa CONTA como falha (não é oráculo
+  // gratuito). 1 certa (suspensa) + 4 erradas diferentes = 5; ao
+  // reativar, a senha certa cai em 429.
+  const suspendedKey = '5.6.7.8';
+  users[0].status = 'suspended';
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null },
+        suspendedKey,
+      ),
+    UnauthorizedException,
+  );
+  users[0].status = 'active';
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    await assert.rejects(
+      () =>
+        loginService.login(
+          { email: EMAIL_A, password: `Errada-C-${attempt}!`, tenantId: null },
+          suspendedKey,
+        ),
+      UnauthorizedException,
+    );
+  }
+  await assert.rejects(
+    () =>
+      loginService.login(
+        { email: EMAIL_A, password: PASSWORD, tenantId: null },
+        suspendedKey,
+      ),
+    (error) => {
+      assert.ok(error instanceof HttpException);
+      assert.equal(error.getStatus(), 429);
+      assert.ok(error.getResponse().retryAfterSeconds > 0);
+      return true;
+    },
+  );
 });

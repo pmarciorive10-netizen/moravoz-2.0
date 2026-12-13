@@ -29,6 +29,26 @@ function isTenantSelection(
   );
 }
 
+/**
+ * Mensagem do 429 do login: usa o `retryAfterSeconds` do corpo do
+ * erro quando o backend o envia ("Aguarde cerca de X min"); sem
+ * ele (backend antigo), a mensagem genérica de sempre.
+ */
+function loginRateLimitMessage(err: ApiError): string {
+  const body = err.body as { retryAfterSeconds?: unknown } | null;
+  const retryAfterSeconds =
+    body && typeof body === 'object' ? body.retryAfterSeconds : undefined;
+  if (
+    typeof retryAfterSeconds === 'number' &&
+    Number.isFinite(retryAfterSeconds) &&
+    retryAfterSeconds > 0
+  ) {
+    const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+    return `Muitas tentativas de login. Aguarde cerca de ${minutes} min e tente novamente.`;
+  }
+  return 'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.';
+}
+
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
@@ -81,9 +101,7 @@ export default function LoginPage() {
         if (err.status === 401) {
           setError('Email ou senha inválidos.');
         } else if (err.status === 429) {
-          setError(
-            'Muitas tentativas de login. Aguarde alguns minutos e tente novamente.',
-          );
+          setError(loginRateLimitMessage(err));
         } else if (err.status === 400) {
           setError('Verifique o email e a senha informados.');
         } else {

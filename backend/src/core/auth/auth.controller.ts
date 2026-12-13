@@ -14,6 +14,7 @@ import { JwtAuthGuard, type AuthenticatedRequest } from './auth.guard';
 import {
   AuthAccountService,
   validateChangePasswordInput,
+  validateDeleteAccountInput,
   validateUpdateProfileInput,
   type ChangePasswordResult,
 } from './auth-account.service';
@@ -232,6 +233,37 @@ export class AuthController {
       throw new UnauthorizedException('Token de autenticação ausente.');
     }
     return this.authAccountService.logoutAll(rawToken);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('me/export')
+  async exportMe(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<Record<string, unknown>> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    return this.authAccountService.exportMyData(rawToken);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('delete-account')
+  @HttpCode(200)
+  async deleteAccount(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<{ deleted: true }> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const input = validateDeleteAccountInput(body);
+    return this.authAccountService.deleteAccount(
+      rawToken,
+      input,
+      clientIp(request),
+    );
   }
 
   @UseGuards(JwtAuthGuard)

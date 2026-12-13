@@ -133,6 +133,14 @@ async function makeStore() {
     ],
     refreshTokens: [],
     pushTokens: [],
+    calls: [],
+    gateLogs: [],
+    auditActions: [],
+    invitations: [],
+    guestLinks: [],
+    accessCodes: [],
+    notifications: [],
+    resetTokens: [],
   };
 }
 
@@ -269,6 +277,167 @@ function createFakeGlobalAdminPool(store) {
           );
           if (!user) return { rows: [], rowCount: 0 };
           user.full_name = name;
+          return { rows: [], rowCount: 1 };
+        }
+
+        // --- Exportar / excluir conta (marcadores `-- account:`) ---
+        if (text.includes('-- account:export-profile')) {
+          const user = store.users.find((u) => u.id === params[0]);
+          return {
+            rows: user
+              ? [{
+                  id: user.id,
+                  full_name: user.full_name,
+                  email: user.email,
+                  phone_e164: user.phone_e164 ?? null,
+                  status: user.status,
+                  email_verified_at: null,
+                  last_login_at: null,
+                  created_at: '2026-12-01T00:00:00.000Z',
+                }]
+              : [],
+            rowCount: user ? 1 : 0,
+          };
+        }
+        if (text.includes('-- account:export-memberships')) {
+          const user = store.users.find((u) => u.id === params[0]);
+          const rows = (user?.memberships ?? []).map((m) => ({
+            tenant_id: m.tenant_id,
+            organization_name:
+              store.organizations.find((o) => o.id === m.tenant_id)?.name ?? null,
+            role: m.role,
+            status: m.membership_status,
+            unit_code: null,
+            unit_block_label: null,
+            created_at: '2026-12-01T00:00:00.000Z',
+          }));
+          return { rows, rowCount: rows.length };
+        }
+        const exportLists = [
+          ['-- account:export-calls', store.calls, 'answered_by_user_id'],
+          ['-- account:export-gate-commands', store.gateLogs, 'triggered_by_user_id'],
+          ['-- account:export-audit-actions', store.auditActions, 'actor_user_id'],
+          ['-- account:export-invitations-received', store.invitations, 'user_id'],
+          ['-- account:export-invitations-sent', store.invitations, 'invited_by'],
+          ['-- account:export-guest-links', store.guestLinks, 'created_by'],
+          ['-- account:export-access-codes', store.accessCodes, 'created_by'],
+          ['-- account:export-notifications', store.notifications, 'user_id'],
+        ];
+        for (const [marker, rows, key] of exportLists) {
+          if (text.includes(marker)) {
+            const mine = rows.filter((r) => r[key] === params[0]);
+            return { rows: mine, rowCount: mine.length };
+          }
+        }
+        if (text.includes('-- account:delete-lookup')) {
+          const user = store.users.find((u) => u.id === params[0]);
+          return {
+            rows: user
+              ? [{
+                  password_hash: user.password_hash,
+                  status: user.status,
+                  is_global_admin: user.is_global_admin,
+                  email: user.email,
+                }]
+              : [],
+            rowCount: user ? 1 : 0,
+          };
+        }
+        if (text.includes('-- account:delete-last-org-admin')) {
+          const rows = [];
+          const me = store.users.find((u) => u.id === params[0]);
+          for (const m of me?.memberships ?? []) {
+            if (m.role !== 'org_admin' || m.membership_status !== 'active') continue;
+            const others = store.users.some(
+              (u) =>
+                u.id !== params[0] &&
+                u.memberships.some(
+                  (om) =>
+                    om.tenant_id === m.tenant_id &&
+                    om.role === 'org_admin' &&
+                    om.membership_status === 'active',
+                ),
+            );
+            if (!others) {
+              rows.push({
+                organization_name:
+                  store.organizations.find((o) => o.id === m.tenant_id)?.name ?? null,
+              });
+            }
+          }
+          return { rows, rowCount: rows.length };
+        }
+        if (text.includes('-- account:delete-revoke-memberships')) {
+          const user = store.users.find((u) => u.id === params[0]);
+          let count = 0;
+          for (const m of user?.memberships ?? []) {
+            if (m.membership_status !== 'revoked') {
+              m.membership_status = 'revoked';
+              count += 1;
+            }
+          }
+          return { rows: [], rowCount: count };
+        }
+        if (text.includes('-- account:delete-notifications')) {
+          const before = store.notifications.length;
+          store.notifications = store.notifications.filter(
+            (n) => n.user_id !== params[0],
+          );
+          return { rows: [], rowCount: before - store.notifications.length };
+        }
+        if (text.includes('-- account:delete-revoke-reset-tokens')) {
+          let count = 0;
+          for (const t of store.resetTokens) {
+            if (t.user_id === params[0] && t.status === 'pending') {
+              t.status = 'revoked';
+              count += 1;
+            }
+          }
+          return { rows: [], rowCount: count };
+        }
+        if (text.includes('-- account:delete-anonymize-invitations')) {
+          let count = 0;
+          for (const inv of store.invitations) {
+            if (inv.user_id === params[0]) {
+              if (inv.status === 'pending') inv.status = 'revoked';
+              inv.full_name = 'Conta excluída';
+              inv.email = `deleted+${inv.id}@deleted.moravoz.local`;
+              count += 1;
+            }
+          }
+          return { rows: [], rowCount: count };
+        }
+        if (text.includes('-- account:delete-revoke-guest-links')) {
+          let count = 0;
+          for (const gl of store.guestLinks) {
+            if (gl.created_by === params[0] && gl.status === 'active') {
+              gl.status = 'revoked';
+              count += 1;
+            }
+          }
+          return { rows: [], rowCount: count };
+        }
+        if (text.includes('-- account:delete-revoke-access-codes')) {
+          let count = 0;
+          for (const ac of store.accessCodes) {
+            if (ac.created_by === params[0] && ac.status === 'active') {
+              ac.status = 'revoked';
+              count += 1;
+            }
+          }
+          return { rows: [], rowCount: count };
+        }
+        if (text.includes('-- account:delete-anonymize-user')) {
+          const [userId, oldHash] = params;
+          const user = store.users.find(
+            (u) => u.id === userId && u.status === 'active' && u.password_hash === oldHash,
+          );
+          if (!user) return { rows: [], rowCount: 0 };
+          user.full_name = 'Conta excluída';
+          user.email = `deleted+${user.id}@deleted.moravoz.local`;
+          user.phone_e164 = null;
+          user.password_hash = null;
+          user.status = 'archived';
           return { rows: [], rowCount: 1 };
         }
         if (text.includes('INSERT INTO moravoz_core.refresh_tokens')) {
@@ -933,4 +1102,152 @@ test('11. Filtro global: código próprio preservado; 401 genérico continua HTT
     ),
   );
   assert.equal(sha256Hex(login.refreshToken).length, 64);
+});
+
+test('exportar: só dados do próprio utilizador, foto só referenciada', async () => {
+  const stack = await makeStack();
+  const login = await loginAs(stack, EMAIL_B, PASSWORD, TENANT_A);
+  stack.store.calls.push(
+    { id: 'call-b', answered_by_user_id: USER_B, has_visitor_photo: true, visitor_photo_captured_at: '2026-12-10T00:00:00.000Z' },
+    { id: 'call-a', answered_by_user_id: USER_A, has_visitor_photo: false },
+  );
+  stack.store.gateLogs.push(
+    { id: 'gate-b', triggered_by_user_id: USER_B },
+    { id: 'gate-a', triggered_by_user_id: USER_A },
+  );
+  stack.store.invitations.push(
+    { id: 'inv-1', user_id: USER_B, invited_by: USER_A, status: 'accepted' },
+    { id: 'inv-2', user_id: USER_A, invited_by: USER_B, status: 'pending' },
+  );
+
+  const data = await stack.controller.exportMe(authedRequest(login));
+  assert.equal(data.profile.email, EMAIL_B);
+  assert.equal(data.memberships.items.length, 2);
+  assert.deepEqual(data.answeredCalls.items.map((c) => c.id), ['call-b']);
+  assert.equal(data.answeredCalls.items[0].has_visitor_photo, true);
+  assert.ok(!JSON.stringify(data).includes('visitor_photo_data_url'));
+  assert.deepEqual(data.gateCommands.items.map((g) => g.id), ['gate-b']);
+  assert.deepEqual(data.invitationsReceived.items.map((i) => i.id), ['inv-1']);
+  assert.deepEqual(data.invitationsSent.items.map((i) => i.id), ['inv-2']);
+  assert.equal(data.answeredCalls.truncated, false);
+});
+
+test('excluir: senha errada 401 com código, nada muda', async () => {
+  const stack = await makeStack();
+  const login = await loginAs(stack, EMAIL_B, PASSWORD, TENANT_A);
+  await assert.rejects(
+    () =>
+      stack.controller.deleteAccount(authedRequest(login), {
+        password: 'Senha-Errada-123!',
+      }),
+    (error) =>
+      error instanceof UnauthorizedException &&
+      error.getResponse().code === 'invalid_current_password',
+  );
+  const user = stack.store.users.find((u) => u.id === USER_B);
+  assert.equal(user.status, 'active');
+  assert.equal(user.email, EMAIL_B);
+  await loginAs(stack, EMAIL_B, PASSWORD, TENANT_A);
+});
+
+test('excluir: anonimiza, revoga vínculos/sessões, retém logs, email libertado', async () => {
+  const stack = await makeStack();
+  const login = await loginAs(stack, EMAIL_B, PASSWORD, TENANT_A);
+  const other = await loginAs(stack, EMAIL_B, PASSWORD, TENANT_B);
+  stack.store.pushTokens.push({ user_id: USER_B }, { user_id: USER_A });
+  stack.store.notifications.push({ id: 'n1', user_id: USER_B });
+  stack.store.resetTokens.push({ user_id: USER_B, status: 'pending' });
+  stack.store.invitations.push({
+    id: 'inv-1', user_id: USER_B, invited_by: USER_A,
+    status: 'pending', full_name: 'Bruno Teste', email: EMAIL_B,
+  });
+  stack.store.guestLinks.push({ id: 'gl1', created_by: USER_B, status: 'active' });
+  stack.store.accessCodes.push({ id: 'ac1', created_by: USER_B, status: 'active' });
+  stack.store.calls.push({ id: 'call-b', answered_by_user_id: USER_B });
+  stack.store.auditActions.push({ id: 'audit-b', actor_user_id: USER_B, actor_name: 'Bruno Teste' });
+
+  const result = await stack.controller.deleteAccount(authedRequest(login), {
+    password: PASSWORD,
+  });
+  assert.deepEqual(result, { deleted: true });
+
+  const user = stack.store.users.find((u) => u.id === USER_B);
+  assert.equal(user.status, 'archived');
+  assert.equal(user.full_name, 'Conta excluída');
+  assert.equal(user.email, `deleted+${USER_B}@deleted.moravoz.local`);
+  assert.equal(user.password_hash, null);
+  assert.ok(user.memberships.every((m) => m.membership_status === 'revoked'));
+  assert.equal(stack.store.pushTokens.length, 1);
+  assert.equal(stack.store.notifications.length, 0);
+  assert.equal(stack.store.resetTokens[0].status, 'revoked');
+  assert.equal(stack.store.invitations[0].status, 'revoked');
+  assert.equal(stack.store.invitations[0].full_name, 'Conta excluída');
+  assert.equal(stack.store.guestLinks[0].status, 'revoked');
+  assert.equal(stack.store.accessCodes[0].status, 'revoked');
+  // Logs de segurança retidos (append-only), ligados ao id anonimizado.
+  assert.equal(stack.store.calls.length, 1);
+  assert.equal(stack.store.auditActions.length, 1);
+  // Sessões mortas e login com email/senha antigos recusado.
+  await assert.rejects(
+    () => stack.refreshTokenService.refresh(other.refreshToken, '5.6.7.8'),
+    UnauthorizedException,
+  );
+  await assert.rejects(
+    () => loginAs(stack, EMAIL_B, PASSWORD, TENANT_A),
+    UnauthorizedException,
+  );
+});
+
+test('excluir: proprietário bloqueado (409)', async () => {
+  const stack = await makeStack();
+  const login = await loginAs(stack, EMAIL_OWNER);
+  await assert.rejects(
+    () =>
+      stack.controller.deleteAccount(authedRequest(login), {
+        password: PASSWORD,
+      }),
+    (error) =>
+      error instanceof HttpException &&
+      error.getStatus() === 409 &&
+      error.getResponse().code === 'owner_cannot_delete_account',
+  );
+  assert.equal(
+    stack.store.users.find((u) => u.id === OWNER).status,
+    'active',
+  );
+});
+
+test('excluir: único org_admin bloqueado até haver outro (409)', async () => {
+  const stack = await makeStack();
+  // USER_A vira org_admin único do TENANT_A.
+  const userA = stack.store.users.find((u) => u.id === USER_A);
+  userA.memberships[0].role = 'org_admin';
+  const login = await loginAs(stack, EMAIL_A);
+  await assert.rejects(
+    () =>
+      stack.controller.deleteAccount(authedRequest(login), {
+        password: PASSWORD,
+      }),
+    (error) =>
+      error instanceof HttpException &&
+      error.getStatus() === 409 &&
+      error.getResponse().code === 'last_org_admin' &&
+      error.getResponse().organizations.includes('Condomínio A'),
+  );
+  assert.equal(userA.status, 'active');
+
+  // Com outro org_admin ativo no imóvel, a exclusão passa.
+  stack.store.users
+    .find((u) => u.id === USER_B)
+    .memberships.push({
+      tenant_id: TENANT_A,
+      role: 'org_admin',
+      unit_id: null,
+      membership_status: 'active',
+      organization_status: 'active',
+    });
+  const result = await stack.controller.deleteAccount(authedRequest(login), {
+    password: PASSWORD,
+  });
+  assert.deepEqual(result, { deleted: true });
 });

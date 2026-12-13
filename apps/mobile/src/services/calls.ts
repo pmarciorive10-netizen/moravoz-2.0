@@ -192,47 +192,90 @@ export function connectResidentCallSocket(token: string): Socket {
 }
 
 /**
- * Pede as permissões de câmara e microfone no Android. No iOS as
+ * Pede as permissões da chamada no Android: o microfone é
+ * obrigatório e a câmera é opcional. Os pedidos são separados e
+ * por esta ordem — primeiro o microfone (negado, a chamada não
+ * atende e nem vale pedir o resto), depois a câmera (negada, a
+ * chamada atende só por voz; ver `captureLocalMedia`). Devolve
+ * `true` quando o microfone está autorizado. No iOS as
  * permissões são pedidas pelo sistema na primeira chamada a
- * `getUserMedia` (os textos estão no Info.plist do projeto).
+ * `getUserMedia` (os textos estão no Info.plist do projeto) e a
+ * captura trata a câmera negada com o mesmo fallback só de voz.
  */
 export async function requestCallPermissions(): Promise<boolean> {
   if (Platform.OS !== 'android') {
     return true;
   }
-  const permissions = [
-    PermissionsAndroid.PERMISSIONS.CAMERA,
+  const microphone = await PermissionsAndroid.request(
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-  ];
+  );
+  if (microphone !== PermissionsAndroid.RESULTS.GRANTED) {
+    return false;
+  }
+  // Câmera opcional: o resultado não entra na decisão — negada, a
+  // chamada segue só por voz e a tela mostra a câmera como
+  // indisponível, em vez de bloquear o atendimento.
+  await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
   // Android 13+: a notificação da chamada em curso (serviço em
   // primeiro plano) precisa de POST_NOTIFICATIONS. Se for negada, a
   // chamada continua na mesma — só a notificação não aparece e o
   // serviço para-se a si próprio; por isso o resultado desta
-  // permissão não entra na decisão.
+  // permissão também não entra na decisão.
   if (Number(Platform.Version) >= 33) {
-    permissions.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+    );
   }
-  const results = await PermissionsAndroid.requestMultiple(permissions);
-  return (
-    results[PermissionsAndroid.PERMISSIONS.CAMERA] ===
-      PermissionsAndroid.RESULTS.GRANTED &&
-    results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] ===
-      PermissionsAndroid.RESULTS.GRANTED
-  );
+  return true;
 }
 
-/** Captura a câmara e o microfone do aparelho. */
-export async function captureLocalMedia(): Promise<MediaStream> {
-  const stream = (await mediaDevices.getUserMedia({
-    video: true,
-    audio: true,
-  })) as unknown as MediaStream;
-  // A câmara do morador começa DESLIGADA: o visitante só vê o
-  // morador quando ele escolher ligar a câmara. O track existe
-  // mas desativado, por isso ligar/desligar é só `enabled` e não
-  // precisa de renegociar a ligação.
-  setLocalCameraEnabled(stream, false);
-  return stream;
+/** Mídia local capturada para a chamada. */
+export interface LocalMediaCapture {
+  readonly stream: MediaStream;
+  /**
+   * `false` quando a chamada é só por voz (câmera negada ou
+   * indisponível): a stream não tem track de vídeo e a tela tem
+   * de mostrar o controle da câmera como indisponível.
+   */
+  readonly hasCamera: boolean;
+}
+
+/**
+ * Captura o microfone e, se der, a câmera do aparelho. Tenta
+ * vídeo+áudio primeiro; se falhar (câmera negada, ocupada ou
+ * ausente), cai para só áudio — negar a câmera nunca bloqueia o
+ * atendimento. Só falha de vez quando nem o microfone se consegue
+ * capturar, e é aí que quem chama mostra o erro. Sem track de
+ * áudio a stream não serve (chamada muda), por isso uma captura
+ * só de vídeo também cai para a tentativa só de áudio.
+ */
+export async function captureLocalMedia(): Promise<LocalMediaCapture> {
+  try {
+    const stream = (await mediaDevices.getUserMedia({
+      video: true,
+      audio: true,
+    })) as unknown as MediaStream;
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error('Captura sem microfone.');
+    }
+    // A câmera do morador começa DESLIGADA: o visitante só vê o
+    // morador quando ele escolher ligar a câmera. O track existe
+    // mas desativado, por isso ligar/desligar é só `enabled` e não
+    // precisa de renegociar a ligação.
+    setLocalCameraEnabled(stream, false);
+    return { stream, hasCamera: stream.getVideoTracks().length > 0 };
+  } catch {
+    const stream = (await mediaDevices.getUserMedia({
+      video: false,
+      audio: true,
+    })) as unknown as MediaStream;
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error('Captura sem microfone.');
+    }
+    return { stream, hasCamera: false };
+  }
 }
 
 /**

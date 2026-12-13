@@ -569,19 +569,36 @@ main {
 }
 
 /* PiP da câmera do visitante: canto superior direito, abaixo da
-   faixa do topo, arredondado e espelhado como numa prévia. */
-.video-local {
+   faixa do topo, arredondado e espelhado como numa prévia. Sem
+   câmera (chamada só por voz), o mesmo lugar mostra o aviso em
+   texto — sem espelhar, para o texto ler-se direito. */
+.video-local,
+.video-local-off {
   position: absolute;
   top: calc(96px + env(safe-area-inset-top));
   right: 16px;
   width: 108px;
   aspect-ratio: 3 / 4;
-  object-fit: cover;
   border-radius: 16px;
   border: 2px solid rgba(255, 255, 255, 0.85);
   background: var(--navy-800);
-  transform: scaleX(-1);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.video-local {
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.video-local-off {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-align: center;
 }
 
 .call-bottom-overlay {
@@ -612,7 +629,8 @@ main {
 /* Paisagem (celular deitado): PiP mais largo e baixo, faixa do topo
    mais compacta — o vídeo continua cobrindo tudo. */
 @media (orientation: landscape) {
-  .video-local {
+  .video-local,
+  .video-local-off {
     top: calc(84px + env(safe-area-inset-top));
     width: 144px;
     aspect-ratio: 3 / 2;

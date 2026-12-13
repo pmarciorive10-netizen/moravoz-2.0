@@ -1174,6 +1174,7 @@ export function HomeScreen({
               )
             }
             onSessionExpired={() => void logout()}
+            onAccountDeleted={() => void logout()}
           />
         ) : (
           <>
@@ -1624,6 +1625,9 @@ export function HomeScreen({
                 onEditName={() => setAccountFormView('edit-name')}
                 onChangePassword={() =>
                   setAccountFormView('change-password')
+                }
+                onDeleteAccount={() =>
+                  setAccountFormView('delete-account')
                 }
                 onLoggedOutAll={() => void logout()}
               />

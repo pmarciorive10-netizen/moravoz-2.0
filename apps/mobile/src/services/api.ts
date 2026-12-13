@@ -716,6 +716,76 @@ export async function logoutAllFromServer(token: string): Promise<void> {
   });
 }
 
+/**
+ * GET /auth/me/export. Exporta os dados pessoais do próprio
+ * utilizador (LGPD) em JSON: perfil, vínculos, chamadas atendidas,
+ * comandos de portão, ações de gestão, convites, links/códigos
+ * criados e notificações. A foto do visitante vai só referenciada.
+ */
+export async function exportMyData(
+  token: string,
+): Promise<Record<string, unknown>> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me/export`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${activeToken}` },
+      },
+      LOGIN_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Exportação de dados falhou (HTTP ${res.status}).`,
+      );
+    }
+    return body as Record<string, unknown>;
+  });
+}
+
+/**
+ * POST /auth/delete-account. Exclui a própria conta com confirmação
+ * por senha: vínculos e sessões revogados, dados pessoais
+ * anonimizados; registros de segurança do imóvel são retidos (ver
+ * política de privacidade). Senha errada -> 401 com código
+ * `invalid_current_password` (sem refresh/retry, como na troca de
+ * senha); proprietário/último administrador -> 409 com código.
+ */
+export async function deleteMyAccount(
+  token: string,
+  password: string,
+): Promise<void> {
+  return withAuthRetry(
+    token,
+    async (activeToken) => {
+      const res = await fetchWithTimeout(
+        `${API_BASE_URL}/auth/delete-account`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
+          },
+          body: JSON.stringify({ password }),
+        },
+        LOGIN_TIMEOUT_MS,
+      );
+      const body = await readJsonSafe(res);
+      if (!res.ok) {
+        throw new ApiError(
+          res.status,
+          body,
+          `Exclusão de conta falhou (HTTP ${res.status}).`,
+        );
+      }
+    },
+    (err) => apiErrorCode(err) !== 'invalid_current_password',
+  );
+}
+
 /** GET /guest/visits. Lista os pedidos pendentes do condomínio. */
 export async function listPendingVisits(
   token: string,

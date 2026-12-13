@@ -23,6 +23,7 @@ import {
   type InvitationView,
 } from '@/lib/api';
 import {
+  captureLocalMedia,
   captureVisitorPhotoDataUrl,
   connectGuestCallSocket,
   createPeerConnection,
@@ -139,6 +140,10 @@ function GuestPageInner() {
   const [callSeconds, setCallSeconds] = useState(0);
   const ringStartedAtRef = useRef<number | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  // Sem câmera (permissão negada ou indisponível) a chamada é só
+  // por voz: a prévia local mostra "Sem câmera — só voz" em vez de
+  // um retângulo preto a fingir vídeo.
+  const [localHasCamera, setLocalHasCamera] = useState(false);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   // A câmara do morador começa desligada: enquanto o track remoto
   // de vídeo está mudo, a página mostra o aviso em vez do vídeo.
@@ -157,6 +162,7 @@ function GuestPageInner() {
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     setLocalStream(null);
+    setLocalHasCamera(false);
     setRemoteStream(null);
     setRemoteVideoMuted(true);
   }, []);
@@ -235,20 +241,21 @@ function GuestPageInner() {
     setCallEndMessage(null);
     setCallStage('ringing');
     let stream: MediaStream;
+    let hasCamera: boolean;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
-      });
+      // Só o microfone é obrigatório: a câmera negada cai para
+      // chamada só por voz (ver lib/calls.ts).
+      ({ stream, hasCamera } = await captureLocalMedia());
     } catch {
       setCallError(
-        'Não foi possível usar a câmera e o microfone. Verifique a permissão do navegador e tente novamente.',
+        'Não foi possível usar o microfone. Verifique a permissão do navegador e tente novamente. A câmera é opcional: sem ela, a chamada é só por voz.',
       );
       setCallStage('idle');
       return;
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
+    setLocalHasCamera(hasCamera);
     let call: CallCreated;
     try {
       // A unidade viaja na chamada: obrigatória no convite ao nível
@@ -982,6 +989,12 @@ function GuestPageInner() {
                 <p className="waiting-status">
                   Tocando para os moradores da unidade…
                 </p>
+                {localStream && !localHasCamera ? (
+                  <p className="waiting-status">
+                    Sem câmera: a chamada é só por voz. O morador ouve
+                    você, mas não vê a sua imagem.
+                  </p>
+                ) : null}
                 <p className="waiting-timer">
                   {formatRingTime(ringSeconds)}
                 </p>
@@ -1026,14 +1039,20 @@ function GuestPageInner() {
                     {formatRingTime(callSeconds)}
                   </p>
                 </div>
-                <video
-                  ref={localVideoRef}
-                  className="video-local"
-                  autoPlay
-                  playsInline
-                  muted
-                  aria-label="A sua câmera"
-                />
+                {localHasCamera ? (
+                  <video
+                    ref={localVideoRef}
+                    className="video-local"
+                    autoPlay
+                    playsInline
+                    muted
+                    aria-label="A sua câmera"
+                  />
+                ) : (
+                  <div className="video-local-off" role="status">
+                    Sem câmera — só voz
+                  </div>
+                )}
                 <div className="call-bottom-overlay">
                   {callError ? (
                     <div className="alert alert-error" role="alert">

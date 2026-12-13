@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   Injectable,
   ServiceUnavailableException,
@@ -145,6 +146,38 @@ export function validateUpdateProfileInput(body: unknown): UpdateProfileInput {
   }
   return { name: trimmed };
 }
+
+
+/** Entrada validada de `POST /auth/delete-account`. */
+export interface DeleteAccountInput {
+  readonly password: string;
+}
+
+/**
+ * Valida o corpo de `POST /auth/delete-account` (`{password}`): a
+ * exclusão exige a senha atual, como a troca de senha.
+ */
+export function validateDeleteAccountInput(
+  body: unknown,
+): DeleteAccountInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('Corpo da requisição inválido.');
+  }
+  const { password } = body as Record<string, unknown>;
+  if (typeof password !== 'string' || password.length === 0) {
+    throw new BadRequestException('Senha é obrigatória.');
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new BadRequestException('Senha inválida.');
+  }
+  return { password };
+}
+
+export const OWNER_CANNOT_DELETE_CODE = 'owner_cannot_delete_account';
+export const LAST_ORG_ADMIN_CODE = 'last_org_admin';
+
+/** Teto de linhas por lista na exportação (com flag de truncamento). */
+const EXPORT_LIST_LIMIT = 1000;
 
 /**
  * Conta do próprio utilizador (Pacote 2 da auditoria): trocar a
@@ -405,6 +438,413 @@ export class AuthAccountService {
       return { revoked: true as const };
     } catch (error) {
       throw this.mapError(error, 'logout de todos os aparelhos');
+    }
+  }
+
+
+  /**
+   * `GET /auth/me/export`: exporta os dados pessoais do próprio
+   * utilizador (LGPD) em JSON. Âmbito, só dados dele:
+   * perfil, vínculos (todos os estados), chamadas que atendeu,
+   * comandos de portão que disparou, ações de gestão que fez
+   * (auditoria), convites recebidos/enviados, links de visitante e
+   * códigos de acesso que criou (sem tokens/códigos em claro nem
+   * hashes) e notificações. A foto do visitante NÃO vai embutida
+   * (é imagem de terceiro, até ~200 KB por chamada): vai a
+   * referência (`visitorPhotoCapturedAt` + `hasVisitorPhoto`), e a
+   * foto em si está no histórico do imóvel até apagar aos 25 dias.
+   * Listas têm teto de 1000 linhas com `truncated` por lista.
+   * Sessão validada no banco antes; consultas parametrizadas só
+   * pelo id da sessão, no pool global (o utilizador pode ter
+   * vínculos em vários imóveis).
+   */
+  async exportMyData(rawToken: string): Promise<Record<string, unknown>> {
+    try {
+      const view =
+        await this.authSessionService.validateSessionInDbNeon(rawToken);
+      const userId = view.userId;
+      const limit = EXPORT_LIST_LIMIT + 1;
+
+      return await this.databaseAccessService.withCredentialLookup(
+        async (executor) => {
+          const profile = await executor.query(
+            `-- account:export-profile
+             SELECT id, full_name, email, phone_e164, status,
+                    email_verified_at, last_login_at, created_at
+               FROM moravoz_core.users
+              WHERE id = $1`,
+            [userId],
+          );
+          const memberships = await executor.query(
+            `-- account:export-memberships
+             SELECT m.tenant_id, o.name AS organization_name, m.role,
+                    m.status, u.code AS unit_code,
+                    u.block_label AS unit_block_label, m.created_at
+               FROM moravoz_core.organization_memberships m
+               JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+               LEFT JOIN moravoz_core.units u
+                 ON u.tenant_id = m.tenant_id AND u.id = m.unit_id
+              WHERE m.user_id = $1
+              ORDER BY m.created_at ASC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const calls = await executor.query(
+            `-- account:export-calls
+             SELECT c.id, o.name AS organization_name, u.code AS unit_code,
+                    c.status, c.visitor_display_name, c.ring_started_at,
+                    c.answered_at, c.ended_at, c.end_reason,
+                    c.visitor_photo_captured_at,
+                    (c.visitor_photo_data_url IS NOT NULL) AS has_visitor_photo
+               FROM moravoz_core.call_sessions c
+               JOIN moravoz_core.organizations o ON o.id = c.tenant_id
+               LEFT JOIN moravoz_core.units u
+                 ON u.tenant_id = c.tenant_id AND u.id = c.target_unit_id
+              WHERE c.answered_by_user_id = $1
+              ORDER BY c.ring_started_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const gateCommands = await executor.query(
+            `-- account:export-gate-commands
+             SELECT g.id, o.name AS organization_name, d.name AS device_name,
+                    g.trigger_source, g.event_stage, g.result,
+                    g.result_code, g.created_at
+               FROM moravoz_core.gate_access_logs g
+               JOIN moravoz_core.organizations o ON o.id = g.tenant_id
+               LEFT JOIN moravoz_core.gate_devices d
+                 ON d.tenant_id = g.tenant_id AND d.id = g.gate_device_id
+              WHERE g.triggered_by_user_id = $1
+              ORDER BY g.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const auditActions = await executor.query(
+            `-- account:export-audit-actions
+             SELECT a.id, o.name AS organization_name, a.actor_role,
+                    a.action, a.entity_type, a.entity_name, a.details,
+                    a.created_at
+               FROM moravoz_core.admin_audit_log a
+               LEFT JOIN moravoz_core.organizations o ON o.id = a.tenant_id
+              WHERE a.actor_user_id = $1
+              ORDER BY a.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const invitationsReceived = await executor.query(
+            `-- account:export-invitations-received
+             SELECT i.id, o.name AS organization_name, i.role, i.status,
+                    i.created_at, i.valid_until AS expires_at
+               FROM moravoz_core.user_invitations i
+               JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+              WHERE i.user_id = $1
+              ORDER BY i.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const invitationsSent = await executor.query(
+            `-- account:export-invitations-sent
+             SELECT i.id, o.name AS organization_name, i.email, i.role,
+                    i.status, i.created_at, i.valid_until AS expires_at
+               FROM moravoz_core.user_invitations i
+               JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+              WHERE i.invited_by = $1
+              ORDER BY i.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const guestLinks = await executor.query(
+            `-- account:export-guest-links
+             SELECT gl.id, o.name AS organization_name, gl.visitor_name,
+                    gl.valid_from, gl.valid_until, gl.max_uses,
+                    gl.use_count, gl.status, gl.created_at, gl.last_used_at
+               FROM moravoz_core.guest_links gl
+               JOIN moravoz_core.organizations o ON o.id = gl.tenant_id
+              WHERE gl.created_by = $1
+              ORDER BY gl.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const accessCodes = await executor.query(
+            `-- account:export-access-codes
+             SELECT ac.id, o.name AS organization_name, ac.label, ac.kind,
+                    ac.valid_from, ac.valid_until, ac.status,
+                    ac.use_count, ac.created_at, ac.last_used_at
+               FROM moravoz_core.access_codes ac
+               JOIN moravoz_core.organizations o ON o.id = ac.tenant_id
+              WHERE ac.created_by = $1
+              ORDER BY ac.created_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+          const notifications = await executor.query(
+            `-- account:export-notifications
+             SELECT n.id, n.organization_name, n.unit_code,
+                    n.visitor_name, n.delivered_at, n.read_at
+               FROM moravoz_core.mobile_notifications n
+              WHERE n.user_id = $1
+              ORDER BY n.delivered_at DESC
+              LIMIT $2`,
+            [userId, limit],
+          );
+
+          const list = (rows: readonly Record<string, unknown>[]) => ({
+            items: rows.slice(0, EXPORT_LIST_LIMIT),
+            truncated: rows.length > EXPORT_LIST_LIMIT,
+          });
+          return {
+            exportedAt: new Date().toISOString(),
+            profile: profile.rows[0] ?? null,
+            memberships: list(memberships.rows),
+            answeredCalls: list(calls.rows),
+            gateCommands: list(gateCommands.rows),
+            managementActions: list(auditActions.rows),
+            invitationsReceived: list(invitationsReceived.rows),
+            invitationsSent: list(invitationsSent.rows),
+            guestLinksCreated: list(guestLinks.rows),
+            accessCodesCreated: list(accessCodes.rows),
+            notifications: list(notifications.rows),
+            notes:
+              'A foto do visitante não vai embutida nesta exportação: ' +
+              'cada chamada atendida traz hasVisitorPhoto e ' +
+              'visitorPhotoCapturedAt; a imagem está no histórico do ' +
+              'imóvel e é apagada automaticamente após 25 dias.',
+          };
+        },
+      );
+    } catch (error) {
+      throw this.mapError(error, 'exportação de dados');
+    }
+  }
+
+  /**
+   * `POST /auth/delete-account`: exclui a própria conta (LGPD),
+   * com confirmação por senha e rate-limit (mesmo limitador,
+   * chave própria). Semântica exata, numa só transação:
+   *
+   * - Proprietário da plataforma (`is_global_admin`): BLOQUEADO
+   *   (409 `owner_cannot_delete_account`) — a conta dona não se
+   *   autoexclui.
+   * - Único `org_admin` ativo de algum imóvel: BLOQUEADO (409
+   *   `last_org_admin`, com os nomes dos imóveis) até outro
+   *   administrador ser convidado — mesma regra da remoção de
+   *   morador. Vale também para casa de temporada.
+   * - Vínculos: todos revogados. Sessões: todas as famílias de
+   *   refresh revogadas. Tokens push e notificações: apagados.
+   *   Tokens de recuperação pendentes: revogados. Convites
+   *   pendentes para ele: revogados e anonimizados (nome/email).
+   *   Links de visitante e códigos de acesso ativos criados por
+   *   ele: revogados (são credenciais de abertura do portão).
+   * - Conta anonimizada (não há DELETE: FKs e auditoria apontam
+   *   para `users.id`): nome "Conta excluída", email
+   *   `deleted+<id>@deleted.moravoz.local`, telefone e hash de
+   *   senha removidos, estado `archived`. O email original fica
+   *   livre para um cadastro futuro.
+   * - RETIDO, por desenho append-only/segurança do imóvel:
+   *   registros de chamadas, aberturas de portão e auditoria de
+   *   gestão — incluindo o nome do ator gravado na auditoria
+   *   (`actor_name`, sem política de UPDATE) e a foto do
+   *   visitante até o prazo de 25 dias. A política de
+   *   privacidade declara isto.
+   */
+  async deleteAccount(
+    rawToken: string,
+    input: DeleteAccountInput,
+    clientIp = 'unknown',
+  ): Promise<{ deleted: true }> {
+    const session = this.authTokenService.verifyAuthToken(rawToken);
+    const rateLimitKey = `delete-account|${session.userId}|${clientIp}`;
+    this.rateLimiter.checkAllowed(
+      rateLimitKey,
+      'Muitas tentativas de exclusão de conta. Aguarde alguns minutos e tente novamente.',
+    );
+
+    try {
+      const view =
+        await this.authSessionService.validateSessionInDbNeon(rawToken);
+
+      const outcome =
+        await this.databaseAccessService.withCredentialLookup(
+          async (executor) => {
+            const stored = await executor.query<{
+              password_hash?: unknown;
+              status?: unknown;
+              is_global_admin?: unknown;
+              email?: unknown;
+            }>(
+              `-- account:delete-lookup
+               SELECT password_hash, status, is_global_admin, email
+                 FROM moravoz_core.users
+                WHERE id = $1
+                FOR UPDATE`,
+              [view.userId],
+            );
+            const row = stored.rows[0];
+            const storedHash =
+              row && typeof row.password_hash === 'string'
+                ? row.password_hash
+                : null;
+            const passwordOk =
+              row?.status === 'active' &&
+              (await verifyPassword(input.password, storedHash));
+            if (!passwordOk || storedHash === null) {
+              return 'invalid_password' as const;
+            }
+            if (row.is_global_admin === true) {
+              return 'owner' as const;
+            }
+
+            // Último administrador: imóveis onde ele é o único
+            // org_admin ativo bloqueiam a exclusão.
+            const lastAdmin = await executor.query<{
+              organization_name?: unknown;
+            }>(
+              `-- account:delete-last-org-admin
+               SELECT o.name AS organization_name
+                 FROM moravoz_core.organization_memberships m
+                 JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+                WHERE m.user_id = $1
+                  AND m.role = 'org_admin'
+                  AND m.status = 'active'
+                  AND NOT EXISTS (
+                    SELECT 1
+                      FROM moravoz_core.organization_memberships other
+                     WHERE other.tenant_id = m.tenant_id
+                       AND other.role = 'org_admin'
+                       AND other.status = 'active'
+                       AND other.user_id <> $1
+                  )`,
+              [view.userId],
+            );
+            if (lastAdmin.rows.length > 0) {
+              return {
+                kind: 'last_org_admin' as const,
+                organizations: lastAdmin.rows
+                  .map((r) => r.organization_name)
+                  .filter((n): n is string => typeof n === 'string'),
+              };
+            }
+
+            await executor.query(
+              `-- account:delete-revoke-memberships
+               UPDATE moravoz_core.organization_memberships
+                  SET status = 'revoked', updated_at = now()
+                WHERE user_id = $1
+                  AND status <> 'revoked'`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:revoke-all-refresh-families
+               UPDATE moravoz_core.refresh_tokens
+                  SET revoked_at = now(), updated_at = now()
+                WHERE user_id = $1
+                  AND revoked_at IS NULL`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-push-tokens
+               DELETE FROM moravoz_core.push_tokens
+                WHERE user_id = $1`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-notifications
+               DELETE FROM moravoz_core.mobile_notifications
+                WHERE user_id = $1`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-revoke-reset-tokens
+               UPDATE moravoz_core.password_reset_tokens
+                  SET status = 'revoked', updated_at = now()
+                WHERE user_id = $1
+                  AND status = 'pending'`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-anonymize-invitations
+               UPDATE moravoz_core.user_invitations
+                  SET status = CASE WHEN status = 'pending'
+                                    THEN 'revoked' ELSE status END,
+                      full_name = 'Conta excluída',
+                      email = 'deleted+' || id::text || '@deleted.moravoz.local',
+                      updated_at = now()
+                WHERE user_id = $1`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-revoke-guest-links
+               UPDATE moravoz_core.guest_links
+                  SET status = 'revoked', updated_at = now()
+                WHERE created_by = $1
+                  AND status = 'active'`,
+              [view.userId],
+            );
+            await executor.query(
+              `-- account:delete-revoke-access-codes
+               UPDATE moravoz_core.access_codes
+                  SET status = 'revoked', updated_at = now()
+                WHERE created_by = $1
+                  AND status = 'active'`,
+              [view.userId],
+            );
+            const anonymized = await executor.query(
+              `-- account:delete-anonymize-user
+               UPDATE moravoz_core.users
+                  SET full_name = 'Conta excluída',
+                      email = 'deleted+' || id::text || '@deleted.moravoz.local',
+                      phone_e164 = NULL,
+                      password_hash = NULL,
+                      email_verified_at = NULL,
+                      last_login_at = NULL,
+                      status = 'archived'
+                WHERE id = $1
+                  AND status = 'active'
+                  AND password_hash = $2`,
+              [view.userId, storedHash],
+            );
+            if (anonymized.rowCount !== 1) {
+              // Mudou entretanto (ex.: senha trocada noutra sessão):
+              // nada desta transação pode ficar gravado.
+              throw new Error('account_changed_concurrently');
+            }
+            return 'deleted' as const;
+          },
+        );
+
+      if (outcome === 'invalid_password') {
+        await this.registerFailure(rateLimitKey);
+        throw invalidCurrentPassword();
+      }
+      if (outcome === 'owner') {
+        throw new ConflictException({
+          code: OWNER_CANNOT_DELETE_CODE,
+          message:
+            'A conta proprietária da plataforma não pode ser excluída por aqui.',
+        });
+      }
+      if (typeof outcome === 'object' && outcome.kind === 'last_org_admin') {
+        throw new ConflictException({
+          code: LAST_ORG_ADMIN_CODE,
+          message:
+            'Você é o único administrador de ' +
+            outcome.organizations.join(', ') +
+            '. Convide outro administrador antes de excluir a conta.',
+          organizations: outcome.organizations,
+        });
+      }
+
+      this.rateLimiter.registerSuccess(rateLimitKey);
+      return { deleted: true as const };
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === 'account_changed_concurrently'
+      ) {
+        await this.registerFailure(rateLimitKey);
+        throw invalidCurrentPassword();
+      }
+      throw this.mapError(error, 'exclusão de conta');
     }
   }
 

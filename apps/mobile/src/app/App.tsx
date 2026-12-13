@@ -146,9 +146,13 @@ export function App() {
   const [callEndMessage, setCallEndMessage] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  // A câmara do morador começa desligada (ver services/calls.ts):
-  // o visitante só vê o morador quando ele a ligar.
+  // A câmera do morador começa desligada (ver services/calls.ts):
+  // o visitante só vê o morador quando ele a ligar. Sem câmera
+  // (permissão negada ou indisponível) a chamada é só por voz e
+  // `localCameraAvailable` fica falso para a tela mostrar o
+  // controle como indisponível em vez de fingir que liga.
   const [localVideoEnabled, setLocalVideoEnabled] = useState(false);
+  const [localCameraAvailable, setLocalCameraAvailable] = useState(false);
   const [gateResult, setGateResult] = useState<GateOpenResult | null>(null);
   const [gateError, setGateError] = useState<string | null>(null);
   const [gateLoading, setGateLoading] = useState(false);
@@ -212,6 +216,7 @@ export function App() {
     setLocalStream(null);
     setRemoteStream(null);
     setLocalVideoEnabled(false);
+    setLocalCameraAvailable(false);
   }, []);
 
   const endCallLocally = useCallback(
@@ -783,21 +788,24 @@ export function App() {
     setGateError(null);
     setAccepting(true);
     acceptingRef.current = true;
+    // Só o microfone é obrigatório: sem ele não há chamada; a
+    // câmera negada atende só por voz (ver services/calls.ts).
     const permitted = await requestCallPermissions();
     if (!permitted) {
       setCallError(
-        'A chamada precisa da permissão da câmera e do microfone. Ative nas configurações do aparelho e tente novamente.',
+        'A chamada precisa da permissão do microfone. A câmera é opcional: sem ela, a chamada é só por voz. Ative o microfone nas configurações do aparelho e tente novamente.',
       );
       setAccepting(false);
       acceptingRef.current = false;
       return;
     }
     let stream: MediaStream;
+    let hasCamera: boolean;
     try {
-      stream = await captureLocalMedia();
+      ({ stream, hasCamera } = await captureLocalMedia());
     } catch {
       setCallError(
-        'Não foi possível usar a câmera e o microfone. Verifique as permissões e tente novamente.',
+        'Não foi possível usar o microfone. Verifique a permissão do microfone e tente novamente. A câmera é opcional: sem ela, a chamada é só por voz.',
       );
       setAccepting(false);
       acceptingRef.current = false;
@@ -805,9 +813,11 @@ export function App() {
     }
     localStreamRef.current = stream;
     setLocalStream(stream);
-    // A câmara começa desligada (captureLocalMedia já desativa o
+    // A câmera começa desligada (captureLocalMedia já desativa o
     // track); o estado só espelha isso para a tela da chamada.
+    // Sem câmera, a tela mostra o controle como indisponível.
     setLocalVideoEnabled(false);
+    setLocalCameraAvailable(hasCamera);
     socket.emit(
       'call-accept',
       { callId: call.callId },
@@ -874,12 +884,14 @@ export function App() {
     endCallLocally('Chamada encerrada.');
   }
 
-  // Liga/desliga a câmara do morador durante a chamada. Só muda
+  // Liga/desliga a câmera do morador durante a chamada. Só muda
   // `enabled` no track de vídeo: não renegocia a ligação e o
-  // visitante vê o vídeo aparecer/desaparecer.
+  // visitante vê o vídeo aparecer/desaparecer. Chamada só por voz
+  // (sem track de vídeo) não tem o que ligar: o controle já vem
+  // desativado da tela e aqui nada muda.
   const toggleLocalCamera = useCallback(() => {
     const stream = localStreamRef.current;
-    if (!stream) {
+    if (!stream || stream.getVideoTracks().length === 0) {
       return;
     }
     const next = !localVideoEnabled;
@@ -1005,6 +1017,7 @@ export function App() {
         localStream={localStream}
         remoteStream={remoteStream}
         localVideoEnabled={localVideoEnabled}
+        cameraAvailable={localCameraAvailable}
         onToggleCamera={toggleLocalCamera}
         gateResult={gateResult}
         chosenGateName={chosenGateName}

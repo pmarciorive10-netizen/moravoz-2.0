@@ -16,6 +16,7 @@ import {
   BackHandler,
   Linking,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -27,6 +28,8 @@ import {
   SERVER_WAKING_AFTER_MS,
   apiErrorCode,
   changeMyPassword,
+  deleteMyAccount,
+  exportMyData,
   logoutAllFromServer,
   updateMyName,
   type SessionView,
@@ -38,7 +41,7 @@ import { GradientButton } from '../../app/GradientButton';
 // mão aqui: se o package.json mudar, a aba Mais acompanha).
 import mobilePackage from '../../../package.json';
 
-export type AccountFormView = 'edit-name' | 'change-password';
+export type AccountFormView = 'edit-name' | 'change-password' | 'delete-account';
 
 const PRIVACY_URL = 'https://moravoz.com.br/privacidade';
 const TERMS_URL = 'https://moravoz.com.br/termos';
@@ -126,6 +129,7 @@ interface AccountMenuProps {
   readonly token: string;
   readonly onEditName: () => void;
   readonly onChangePassword: () => void;
+  readonly onDeleteAccount: () => void;
   /**
    * Chamado depois do POST /auth/logout-all confirmado (ou de um
    * 401 que mostra que a sessão já estava encerrada): limpa a
@@ -138,11 +142,13 @@ export function AccountMenu({
   token,
   onEditName,
   onChangePassword,
+  onDeleteAccount,
   onLoggedOutAll,
 }: AccountMenuProps) {
   const [error, setError] = useState<string | null>(null);
   const [loggingOutAll, setLoggingOutAll] = useState(false);
-  const waking = useServerWaking(loggingOutAll);
+  const [exporting, setExporting] = useState(false);
+  const waking = useServerWaking(loggingOutAll || exporting);
 
   // Suporte só aparece com contato configurado (config/support.ts):
   // WhatsApp tem prioridade; sem nenhum dos dois, sem opção — o app
@@ -198,6 +204,30 @@ export function AccountMenu({
     }
   }
 
+  async function doExport() {
+    setError(null);
+    setExporting(true);
+    try {
+      const data = await exportMyData(token);
+      await Share.share({
+        title: 'Meus dados do MoraVoz',
+        message: JSON.stringify(data, null, 2),
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onLoggedOutAll();
+        return;
+      }
+      setError(
+        err instanceof ApiTimeoutError
+          ? 'O servidor demorou demais para responder. Verifique sua conexão e tente novamente.'
+          : 'Não foi possível exportar os seus dados. Verifique sua conexão e tente novamente.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
   function confirmLogoutAll() {
     Alert.alert(
       'Sair de todos os aparelhos',
@@ -221,7 +251,7 @@ export function AccountMenu({
           <Text style={styles.errorText}>{error}</Text>
         </View>
       ) : null}
-      {loggingOutAll && waking ? <WakingNotice /> : null}
+      {(loggingOutAll || exporting) && waking ? <WakingNotice /> : null}
       <Pressable
         style={styles.buttonSecondary}
         onPress={onEditName}
@@ -237,6 +267,24 @@ export function AccountMenu({
         accessibilityLabel="Trocar senha"
       >
         <Text style={styles.buttonSecondaryText}>Trocar senha</Text>
+      </Pressable>
+      <Pressable
+        style={styles.buttonSecondary}
+        onPress={() => void doExport()}
+        disabled={loggingOutAll || exporting}
+        accessibilityLabel="Exportar meus dados"
+      >
+        <Text style={styles.buttonSecondaryText}>
+          {exporting ? 'Exportando…' : 'Exportar meus dados'}
+        </Text>
+      </Pressable>
+      <Pressable
+        style={styles.buttonSecondary}
+        onPress={onDeleteAccount}
+        disabled={loggingOutAll || exporting}
+        accessibilityLabel="Excluir conta"
+      >
+        <Text style={accountStyles.dangerButtonText}>Excluir conta</Text>
       </Pressable>
       <Pressable
         style={styles.buttonSecondary}
@@ -331,6 +379,8 @@ interface AccountFormProps {
   readonly onSessionUpdated: (profile: SessionView) => void;
   /** 401 sem ser senha atual errada: a sessão morreu -> login. */
   readonly onSessionExpired: () => void;
+  /** Conta excluída confirmada: limpa a sessão local -> login. */
+  readonly onAccountDeleted: () => void;
 }
 
 export function AccountForm({
@@ -340,6 +390,7 @@ export function AccountForm({
   onBack,
   onSessionUpdated,
   onSessionExpired,
+  onAccountDeleted,
 }: AccountFormProps) {
   const [loading, setLoading] = useState(false);
   const waking = useServerWaking(loading);
@@ -352,6 +403,7 @@ export function AccountForm({
   // Trocar senha. As senhas vivem só neste estado, nunca são
   // guardadas nem registradas, e são limpas após a troca.
   const [currentPassword, setCurrentPassword] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
@@ -474,6 +526,63 @@ export function AccountForm({
     }
   }
 
+  async function submitDelete() {
+    if (!deletePassword) {
+      setError('Informe a sua senha para confirmar a exclusão.');
+      return;
+    }
+    setError(null);
+    setSuccess(null);
+    setLoading(true);
+    try {
+      await deleteMyAccount(token, deletePassword);
+      setDeletePassword('');
+      Alert.alert(
+        'Conta excluída',
+        'A sua conta foi excluída e todas as sessões foram encerradas.',
+        [{ text: 'OK', onPress: onAccountDeleted }],
+        { cancelable: false },
+      );
+    } catch (err) {
+      const code = apiErrorCode(err);
+      if (code === 'invalid_current_password') {
+        setError('A senha está incorreta. Confira e tente novamente.');
+      } else if (code === 'owner_cannot_delete_account') {
+        setError(
+          'A conta proprietária da plataforma não pode ser excluída por aqui.',
+        );
+      } else if (code === 'last_org_admin') {
+        const body = err instanceof ApiError ? err.body : null;
+        const message =
+          body && typeof body === 'object'
+            ? (body as { message?: unknown }).message
+            : null;
+        setError(
+          typeof message === 'string' && message
+            ? message
+            : 'Você é o único administrador de um imóvel. Convide outro administrador antes de excluir a conta.',
+        );
+      } else if (err instanceof ApiError && err.status === 401) {
+        onSessionExpired();
+        return;
+      } else if (err instanceof ApiTimeoutError) {
+        setError(
+          'O servidor demorou demais para responder e não foi possível confirmar a exclusão. Verifique sua conexão e tente novamente.',
+        );
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError(
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
+        );
+      } else {
+        setError(
+          'Não foi possível excluir a conta. Verifique sua conexão e tente novamente.',
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
   const email = session.email?.trim() ? session.email.trim() : null;
   const organizationName = session.organizationName?.trim()
     ? session.organizationName.trim()
@@ -492,7 +601,11 @@ export function AccountForm({
         <Text style={styles.buttonSecondaryText}>← Voltar</Text>
       </Pressable>
       <Text style={styles.homeSectionTitle}>
-        {view === 'edit-name' ? 'Editar nome' : 'Trocar senha'}
+        {view === 'edit-name'
+          ? 'Editar nome'
+          : view === 'change-password'
+            ? 'Trocar senha'
+            : 'Excluir conta'}
       </Text>
       {error ? (
         <View style={styles.errorBox}>
@@ -506,7 +619,51 @@ export function AccountForm({
       ) : null}
       {loading && waking ? <WakingNotice /> : null}
 
-      {view === 'edit-name' ? (
+      {view === 'delete-account' ? (
+        <>
+          <View style={styles.infoBox}>
+            <Text style={styles.infoText}>
+              Excluir a conta é definitivo: o seu nome, e-mail e
+              vínculos são removidos, todas as sessões são encerradas
+              e os links e códigos de acesso criados por você são
+              revogados. Os registros de segurança do imóvel
+              (chamadas, aberturas do portão e ações de gestão) são
+              mantidos, como diz a Política de Privacidade. Se você
+              for o único administrador de um imóvel, convide outro
+              administrador antes.
+            </Text>
+          </View>
+          <PasswordField
+            label="Senha atual"
+            value={deletePassword}
+            onChangeText={setDeletePassword}
+            editable={!loading}
+          />
+          <Pressable
+            style={styles.buttonSecondary}
+            onPress={() =>
+              Alert.alert(
+                'Excluir conta definitivamente?',
+                'Não dá para desfazer. Você perderá o acesso a todos os imóveis vinculados a esta conta.',
+                [
+                  { text: 'Cancelar', style: 'cancel' },
+                  {
+                    text: 'Excluir conta',
+                    style: 'destructive',
+                    onPress: () => void submitDelete(),
+                  },
+                ],
+              )
+            }
+            disabled={loading}
+            accessibilityLabel="Excluir conta definitivamente"
+          >
+            <Text style={accountStyles.dangerButtonText}>
+              {loading ? 'Excluindo…' : 'Excluir conta definitivamente'}
+            </Text>
+          </Pressable>
+        </>
+      ) : view === 'edit-name' ? (
         <>
           <View style={[styles.card, accountStyles.readOnlyCard]}>
             <View style={styles.row}>

@@ -129,12 +129,11 @@ function isTenantSelectionBody(
  * morador continua entrando como morador (a escolha de imóvel do
  * 409 só lista vínculos do papel tentado).
  *
- * Nota: cada 401 conta para o rate-limit do login (5 falhas / 15 min
- * por email+IP), por isso uma senha errada gasta até 5 tentativas
- * num só toque em "Entrar" — o orçamento inteiro, e o toque
- * seguinte já cai em 429 ("Muitos pedidos") por até 15 min. É o
- * preço da cadeia; a correção de fundo é do backend (não contar
- * como falha o papel em falta quando a senha está certa).
+ * Nota: a cadeia já não queima o rate-limit do login (5 falhas /
+ * 15 min por email+IP). O backend só conta falhas de credencial:
+ * senha certa sem o papel tentado não conta, e a mesma senha
+ * errada repetida pela cadeia num só toque conta uma vez. Senhas
+ * erradas diferentes contam cada uma, como deve ser.
  */
 const LOGIN_ROLE_CHAIN: readonly MembershipRole[] = [
   'resident',
@@ -143,6 +142,26 @@ const LOGIN_ROLE_CHAIN: readonly MembershipRole[] = [
   'doorman',
   'org_admin',
 ];
+
+/**
+ * Mensagem do 429 do login: usa o `retryAfterSeconds` do corpo do
+ * erro quando o backend o envia ("Aguarde cerca de X min"); sem
+ * ele (backend antigo), a mensagem genérica de sempre.
+ */
+function loginRateLimitMessage(err: ApiError): string {
+  const body = err.body as { retryAfterSeconds?: unknown } | null;
+  const retryAfterSeconds =
+    body && typeof body === 'object' ? body.retryAfterSeconds : undefined;
+  if (
+    typeof retryAfterSeconds === 'number' &&
+    Number.isFinite(retryAfterSeconds) &&
+    retryAfterSeconds > 0
+  ) {
+    const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+    return `Muitas tentativas. Aguarde cerca de ${minutes} min e tente novamente.`;
+  }
+  return 'Muitas tentativas. Aguarde alguns minutos e tente novamente.';
+}
 
 interface LoginScreenProps {
   readonly onLoggedIn: (token: string, expiresInSeconds: number) => void;
@@ -230,7 +249,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
       } else if (err instanceof ApiError && err.status === 401) {
         setError('Email ou senha inválidos.');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
+        setError(loginRateLimitMessage(err));
       } else {
         setError('Não foi possível entrar. Verifique a conexão e tente novamente.');
       }

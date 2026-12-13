@@ -22,7 +22,7 @@ export default function PrivacidadePage() {
       <article className="legal">
         <h1>Política de Privacidade</h1>
         <p className="legal-updated">
-          Última atualização: 12 de dezembro de 2026.
+          Última atualização: 13 de dezembro de 2026.
         </p>
         <p>
           O MoraVoz é uma plataforma de portaria e controle de acesso:
@@ -192,7 +192,21 @@ export default function PrivacidadePage() {
           <li>se opor a um tratamento feito em desacordo com a LGPD.</li>
         </ul>
         <p>
-          Para exercer esses direitos, fale com o suporte pelo canal
+          Acesso e exclusão você faz direto na sua conta, sem
+          precisar pedir: em <Link href="/painel/conta">Minha conta</Link>{' '}
+          no painel, ou na aba Mais do aplicativo, estão{' '}
+          <strong>Exportar meus dados</strong> (uma cópia dos seus
+          dados pessoais em formato JSON) e{' '}
+          <strong>Excluir conta</strong> (com confirmação por senha).
+          Ao excluir, o seu nome, e-mail e vínculos são removidos,
+          todas as sessões são encerradas e os links e códigos de
+          acesso criados por você são revogados. Se você for o único
+          administrador de um imóvel, será preciso convidar outro
+          administrador antes; a conta proprietária da plataforma
+          não pode ser excluída por esse caminho.
+        </p>
+        <p>
+          Para os demais direitos, fale com o suporte pelo canal
           indicado no painel ou no aplicativo
           <SupportLink prefix=" (" suffix=")" />. Podemos pedir uma confirmação de identidade
           antes de atender ao pedido, para proteger a sua conta.

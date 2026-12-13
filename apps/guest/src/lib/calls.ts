@@ -142,6 +142,50 @@ export function connectGuestCallSocket(
   });
 }
 
+/** Mídia local capturada para a chamada. */
+export interface LocalMediaCapture {
+  readonly stream: MediaStream;
+  /**
+   * `false` quando a chamada é só por voz (câmera negada ou
+   * indisponível): a stream não tem track de vídeo e a página
+   * mostra a prévia como "Sem câmera — só voz".
+   */
+  readonly hasCamera: boolean;
+}
+
+/**
+ * Captura o microfone e, se der, a câmera do visitante. Tenta
+ * vídeo+áudio primeiro; se falhar (câmera negada, ocupada ou
+ * ausente), cai para só áudio — negar a câmera nunca bloqueia a
+ * chamada. Só falha de vez quando nem o microfone se consegue
+ * capturar, e é aí que quem chama mostra o erro. Sem track de
+ * áudio a stream não serve (chamada muda), por isso uma captura
+ * só de vídeo também cai para a tentativa só de áudio.
+ */
+export async function captureLocalMedia(): Promise<LocalMediaCapture> {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: true,
+      audio: true,
+    });
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error('Captura sem microfone.');
+    }
+    return { stream, hasCamera: stream.getVideoTracks().length > 0 };
+  } catch {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: false,
+      audio: true,
+    });
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error('Captura sem microfone.');
+    }
+    return { stream, hasCamera: false };
+  }
+}
+
 /**
  * Cria a ligação WebRTC (P2P direto, com TURN como fallback). Antes
  * de criar a ligação, busca as credenciais TURN efémeras do backend
@@ -166,6 +210,13 @@ export async function createPeerConnection(
   const pc = new RTCPeerConnection({ iceServers });
   for (const track of localStream.getTracks()) {
     pc.addTrack(track, localStream);
+  }
+  if (localStream.getVideoTracks().length === 0) {
+    // Visitante só por voz (sem câmera): a oferta tem de trazer
+    // mesmo assim uma linha de vídeo, só para receber. Sem ela, a
+    // resposta do morador não tinha onde pôr o vídeo dele e o
+    // visitante nunca o via, mesmo com a câmera do morador ligada.
+    pc.addTransceiver('video', { direction: 'recvonly' });
   }
   pc.ontrack = (event) => {
     const [remoteStream] = event.streams;

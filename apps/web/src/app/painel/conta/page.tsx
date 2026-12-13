@@ -13,6 +13,8 @@ import {
   ApiTimeoutError,
   apiErrorCode,
   changePassword,
+  deleteMyAccount,
+  exportMyData,
   getSession,
   logoutAllSessions,
   updateProfileName,
@@ -35,7 +37,14 @@ import {
  * /painel — alcançável pelo topo/menu de cada painel.
  */
 
-type BusyAction = 'load' | 'name' | 'password' | 'logout-all' | null;
+type BusyAction =
+  | 'load'
+  | 'name'
+  | 'password'
+  | 'logout-all'
+  | 'export'
+  | 'delete'
+  | null;
 
 export default function ContaPage() {
   const router = useRouter();
@@ -57,6 +66,11 @@ export default function ContaPage() {
 
   const [confirmingLogoutAll, setConfirmingLogoutAll] = useState(false);
   const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
+
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const waking = useServerWaking(busy !== null);
 
@@ -224,6 +238,97 @@ export default function ContaPage() {
       } else {
         setLogoutAllError(
           'Não foi possível encerrar as sessões agora. Tente novamente.',
+        );
+      }
+      setBusy(null);
+    }
+  }
+
+  async function onExport() {
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    setExportError(null);
+    setBusy('export');
+    try {
+      const data = await exportMyData(token);
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'meus-dados-moravoz.json';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSession();
+        router.replace('/login');
+        return;
+      }
+      setExportError(
+        err instanceof ApiTimeoutError
+          ? 'O servidor demorou demais para responder. Tente novamente.'
+          : 'Não foi possível exportar os seus dados agora. Tente novamente.',
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function onDeleteAccount() {
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    if (deletePassword === '') {
+      setDeleteError('Informe a sua senha para confirmar a exclusão.');
+      return;
+    }
+    setDeleteError(null);
+    setBusy('delete');
+    try {
+      await deleteMyAccount(token, deletePassword);
+      clearSession();
+      router.replace('/login');
+    } catch (err) {
+      const code = apiErrorCode(err);
+      if (code === 'invalid_current_password') {
+        setDeleteError('A senha está incorreta. Confira e tente novamente.');
+      } else if (code === 'owner_cannot_delete_account') {
+        setDeleteError(
+          'A conta proprietária da plataforma não pode ser excluída por aqui.',
+        );
+      } else if (code === 'last_org_admin') {
+        const body = err instanceof ApiError ? err.body : null;
+        const message =
+          body && typeof body === 'object'
+            ? (body as { message?: unknown }).message
+            : null;
+        setDeleteError(
+          typeof message === 'string' && message
+            ? message
+            : 'Você é o único administrador de um imóvel. Convide outro administrador antes de excluir a conta.',
+        );
+      } else if (err instanceof ApiError && err.status === 401) {
+        clearSession();
+        router.replace('/login');
+        return;
+      } else if (err instanceof ApiError && err.status === 429) {
+        setDeleteError(
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
+        );
+      } else if (err instanceof ApiTimeoutError) {
+        setDeleteError(
+          'O servidor demorou demais para responder e não foi possível confirmar a exclusão. Tente novamente.',
+        );
+      } else {
+        setDeleteError(
+          'Não foi possível excluir a conta agora. Tente novamente.',
         );
       }
       setBusy(null);
@@ -422,6 +527,96 @@ export default function ContaPage() {
                 disabled={busy !== null}
               >
                 Sair de todos os aparelhos
+              </button>
+            )}
+
+            <h2>Meus dados</h2>
+            <p>
+              Baixe uma cópia dos seus dados pessoais em formato JSON:
+              perfil, vínculos, chamadas que você atendeu, comandos de
+              portão, ações de gestão, convites, links e códigos que
+              você criou e notificações. A foto do visitante não vai
+              embutida; ela está no histórico do imóvel e é apagada
+              após 25 dias.
+            </p>
+            {exportError ? (
+              <div className="alert alert-error" role="alert">
+                {exportError}
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void onExport()}
+              disabled={busy !== null}
+            >
+              {busy === 'export' ? 'Exportando…' : 'Exportar meus dados'}
+            </button>
+
+            <h2>Excluir conta</h2>
+            <p>
+              Excluir a conta é definitivo: o seu nome, e-mail e
+              vínculos são removidos, todas as sessões são encerradas
+              e os links e códigos de acesso criados por você são
+              revogados. Os registros de segurança do imóvel
+              (chamadas, aberturas do portão e ações de gestão) são
+              mantidos, como diz a Política de Privacidade. Se você
+              for o único administrador de um imóvel, convide outro
+              administrador antes.
+            </p>
+            {deleteError ? (
+              <div className="alert alert-error" role="alert">
+                {deleteError}
+              </div>
+            ) : null}
+            <PasswordField
+              id="conta-excluir-senha"
+              label="Senha atual"
+              value={deletePassword}
+              onChange={setDeletePassword}
+              autoComplete="current-password"
+              disabled={busy !== null}
+            />
+            {confirmingDelete ? (
+              <div
+                className="alert alert-error"
+                role="alertdialog"
+                aria-label="Confirmar exclusão da conta"
+              >
+                <p style={{ marginTop: 0 }}>
+                  <strong>Excluir conta definitivamente?</strong> Não
+                  dá para desfazer. Você perderá o acesso a todos os
+                  imóveis vinculados a esta conta.
+                </p>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => void onDeleteAccount()}
+                    disabled={busy !== null}
+                  >
+                    {busy === 'delete'
+                      ? 'Excluindo…'
+                      : 'Sim, excluir minha conta'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setConfirmingDelete(false)}
+                    disabled={busy !== null}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setConfirmingDelete(true)}
+                disabled={busy !== null}
+              >
+                Excluir conta
               </button>
             )}
 

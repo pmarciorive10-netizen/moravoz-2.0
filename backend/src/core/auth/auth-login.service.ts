@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import type { TenantId } from '@moravoz/shared-types';
 import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.service';
 import { DatabaseAccessService } from '../database/database-access.service';
@@ -126,6 +127,22 @@ export function validateLoginInput(body: unknown): LoginInput {
   return { email: normalizedEmail, password, tenantId: normalizedTenantId, role: normalizedRole };
 }
 
+/**
+ * Resultado da verificação de credenciais, distinguindo o que conta
+ * para o rate-limit do que não conta:
+ * - `credential_failure`: e-mail inexistente, senha errada ou conta
+ *   suspensa (mesmo com a senha certa — mais seguro contar) -> conta;
+ * - `no_access`: senha CERTA e conta ativa, mas sem nenhum vínculo
+ *   ativo -> 401 genérico SEM contar (não é tentativa de adivinhar
+ *   senha; contar bloquearia quem só está sem acesso);
+ * - `ok`: senha certa com vínculo(s) (ou proprietário).
+ * Para o cliente, as duas falhas são o mesmo 401 genérico.
+ */
+type CredentialVerification =
+  | { readonly kind: 'ok'; readonly lookup: CredentialLookup }
+  | { readonly kind: 'credential_failure' }
+  | { readonly kind: 'no_access' };
+
 interface CredentialLookup {
   readonly userId: string;
   /** TRUE só para o proprietário (`users.is_global_admin`). */
@@ -156,7 +173,14 @@ interface MembershipRow {
  * 401 com a MESMA mensagem genérica — sem revelar se o e-mail existe,
  * se a senha estava errada ou se o vínculo está inativo):
  *
- * 1. Rate-limit por e-mail+IP (`LoginRateLimiter`); esgotado -> 429.
+ * 1. Rate-limit por e-mail+IP (`LoginRateLimiter`); esgotado -> 429
+ *    com `retryAfterSeconds`. Só contam falhas de credencial
+ *    (e-mail inexistente, senha errada, conta suspensa), e a mesma
+ *    senha errada repetida em sucessão rápida — a cadeia de papéis
+ *    do app num só toque — conta uma vez (impressão SHA-256 da
+ *    senha, nunca a senha). Senha certa sem o papel/tenant pedido,
+ *    ou sem nenhum vínculo ativo, é o mesmo 401 genérico mas NÃO
+ *    conta: não é tentativa de adivinhar a senha.
  * 2. Consulta de credencial em `DatabaseAccessService.withCredentialLookup`
  *    (pool dedicado `moravoz_global_admin` — ver o comentário nesse
  *    método: o pool comum não consegue ler `users` sem tenant ativo por
@@ -219,11 +243,18 @@ export class AuthLoginService {
     this.rateLimiter.checkAllowed(rateLimitKey);
 
     try {
-      const lookup = await this.verifyCredentials(normalizedInput);
-      if (!lookup) {
-        await this.registerFailure(rateLimitKey);
+      const verification = await this.verifyCredentials(normalizedInput);
+      if (verification.kind === 'credential_failure') {
+        await this.registerFailure(rateLimitKey, normalizedInput.password);
         throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
       }
+      if (verification.kind === 'no_access') {
+        // Senha certa, conta ativa, nenhum vínculo ativo: mesmo 401
+        // genérico, mas sem contar para o rate-limit.
+        this.logger.warn('AuthLoginService', 'Tentativa de login falhou');
+        throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
+      }
+      const lookup = verification.lookup;
 
       if (lookup.isGlobalAdmin) {
         // Proprietário: sem vínculo, sem seleção de tenant.
@@ -238,8 +269,11 @@ export class AuthLoginService {
 
       const chosen = this.selectMembership(lookup, input.tenantId, input.role);
       if (chosen === 'NOT_FOUND') {
-        // tenantId/papel pedido não é um vínculo ativo do usuário.
-        await this.registerFailure(rateLimitKey);
+        // tenantId/papel pedido não é um vínculo ativo do usuário. A
+        // senha estava certa, por isso NÃO conta para o rate-limit
+        // (a cadeia de papéis do app passa por aqui a cada papel que
+        // o usuário não tem); o 401 continua o mesmo genérico.
+        this.logger.warn('AuthLoginService', 'Tentativa de login falhou');
         throw new UnauthorizedException(GENERIC_LOGIN_FAILURE_MESSAGE);
       }
       if (!chosen) {
@@ -383,11 +417,14 @@ export class AuthLoginService {
   }
 
   /**
-   * Verifica e-mail/senha/vínculos. Devolve `null` em QUALQUER falha
-   * (usuário inexistente, senha errada, conta suspensa, sem vínculo
-   * ativo) — o chamador responde sempre com o mesmo 401 genérico.
+   * Verifica e-mail/senha/vínculos. Distingue falha de credencial
+   * (conta para o rate-limit) de senha certa sem acesso (não conta)
+   * — ver `CredentialVerification`. O chamador responde sempre com
+   * o mesmo 401 genérico nas duas.
    */
-  private async verifyCredentials(input: LoginInput): Promise<CredentialLookup | null> {
+  private async verifyCredentials(
+    input: LoginInput,
+  ): Promise<CredentialVerification> {
     return this.databaseAccessService.withCredentialLookup(async (executor) => {
       const userResult = await executor.query<UserRow>(
         'SELECT id, email, password_hash, status, is_global_admin FROM moravoz_core.users WHERE email = $1',
@@ -398,21 +435,30 @@ export class AuthLoginService {
         // Conta inexistente: gasta o mesmo custo de verificação para não
         // revelar por tempo se o e-mail existe.
         await verifyPassword(input.password, null);
-        return null;
+        return { kind: 'credential_failure' };
       }
 
       const passwordOk = await verifyPassword(
         input.password,
         typeof userRow.password_hash === 'string' ? userRow.password_hash : null,
       );
-      if (!passwordOk || userRow.status !== 'active') {
-        return null;
+      if (!passwordOk) {
+        return { kind: 'credential_failure' };
+      }
+      if (userRow.status !== 'active') {
+        // Conta suspensa, mesmo com a senha certa: conta como falha
+        // de credencial (mais seguro — não vira oráculo de senha
+        // certa sem custo para quem a tenta adivinhar).
+        return { kind: 'credential_failure' };
       }
 
       // Proprietário: entra sem vínculo (os vínculos, se existirem, não
       // são consultados — a conta entra sempre como proprietária).
       if (userRow.is_global_admin === true) {
-        return { userId: userRow.id, isGlobalAdmin: true, memberships: [] };
+        return {
+          kind: 'ok',
+          lookup: { userId: userRow.id, isGlobalAdmin: true, memberships: [] },
+        };
       }
 
       // Nome do imóvel e código/bloco da unidade acompanham cada
@@ -457,10 +503,14 @@ export class AuthLoginService {
         }
       }
       if (memberships.length === 0) {
-        return null;
+        // Senha certa e conta ativa, mas nenhum vínculo ativo.
+        return { kind: 'no_access' };
       }
 
-      return { userId: userRow.id, isGlobalAdmin: false, memberships };
+      return {
+        kind: 'ok',
+        lookup: { userId: userRow.id, isGlobalAdmin: false, memberships },
+      };
     });
   }
 
@@ -494,9 +544,19 @@ export class AuthLoginService {
     return null;
   }
 
-  private async registerFailure(rateLimitKey: string): Promise<void> {
+  private async registerFailure(
+    rateLimitKey: string,
+    password: string,
+  ): Promise<void> {
     try {
-      await this.rateLimiter.registerFailure(rateLimitKey);
+      // Só a impressão SHA-256 da senha sai daqui (para o limitador
+      // reconhecer a repetição rápida da mesma senha errada na
+      // cadeia de papéis do app); a senha nunca é guardada nem
+      // registada.
+      const fingerprint = createHash('sha256')
+        .update(password, 'utf8')
+        .digest('hex');
+      await this.rateLimiter.registerFailure(rateLimitKey, fingerprint);
     } catch {
       // O atraso do limitador nunca pode transformar uma falha de login
       // noutro erro: o 401 genérico é o que sai.

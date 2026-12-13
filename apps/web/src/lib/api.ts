@@ -576,6 +576,72 @@ export async function logoutAllSessions(token: string): Promise<void> {
   });
 }
 
+/**
+ * GET /auth/me/export. Exporta os dados pessoais do próprio
+ * utilizador (LGPD) em JSON. A foto do visitante vai só
+ * referenciada, não embutida.
+ */
+export async function exportMyData(
+  token: string,
+): Promise<Record<string, unknown>> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/me/export`,
+      { method: 'GET', headers: { Authorization: `Bearer ${activeToken}` } },
+      PANEL_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Exportação de dados falhou (HTTP ${res.status}).`);
+    }
+    return body as Record<string, unknown>;
+  });
+}
+
+/**
+ * POST /auth/delete-account. Exclui a própria conta com confirmação
+ * por senha. Senha errada = 401 `invalid_current_password` (sem
+ * refresh/retry, como na troca de senha); proprietário ou último
+ * administrador = 409 com código próprio.
+ */
+export async function deleteMyAccount(
+  token: string,
+  password: string,
+): Promise<void> {
+  const attempt = async (activeToken: string): Promise<void> => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/delete-account`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({ password }),
+      },
+      PANEL_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(res.status, body, `Exclusão de conta falhou (HTTP ${res.status}).`);
+    }
+  };
+  try {
+    await attempt(token);
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      err.status === 401 &&
+      apiErrorCode(err) !== 'invalid_current_password'
+    ) {
+      const fresh = await refreshStoredSession();
+      await attempt(fresh);
+      return;
+    }
+    throw err;
+  }
+}
+
 /** Pedido de visita pendente (GET /guest/visits). */
 export interface PendingVisit {
   readonly id: string;
