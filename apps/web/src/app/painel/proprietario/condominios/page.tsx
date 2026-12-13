@@ -6,7 +6,7 @@ export default function CondominiosPage() {
       type="condominium"
       title="Condomínios"
       subtitle="Toque num cartão para ver unidades, moradores e módulos."
-      emptyText="Ainda não há condomínios registados."
+      emptyText="Ainda não há condomínios cadastrados."
     />
   );
 }

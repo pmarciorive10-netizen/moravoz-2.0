@@ -1155,7 +1155,7 @@ test('12. Sem a migration do CHECK, email novo falha com 409 legível (não 500)
   await assert.rejects(
     () => registerNewTechnician(stack, [TENANT_A]),
     (error) =>
-      httpStatus(error) === 409 && /migration pendente/.test(error.message),
+      httpStatus(error) === 409 && /migração pendente/.test(error.message),
   );
   // Conta existente continua a funcionar sem a migration.
   const result = await stack.technicianService.registerTechnician(

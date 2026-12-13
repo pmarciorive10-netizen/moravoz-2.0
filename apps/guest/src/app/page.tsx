@@ -50,9 +50,9 @@ function endReasonMessage(endReason: string): string {
     case 'rejected':
       return 'A chamada foi recusada.';
     case 'timeout':
-      return 'Ninguém atendeu. Tente de novo mais tarde.';
+      return 'Ninguém atendeu. Tente novamente mais tarde.';
     case 'callee_hangup':
-      return 'O morador desligou a chamada.';
+      return 'O morador encerrou a chamada.';
     case 'caller_hangup':
       return 'Chamada encerrada.';
     default:
@@ -226,7 +226,7 @@ function GuestPageInner() {
       });
     } catch {
       setCallError(
-        'Não foi possível usar a câmara e o microfone. Verifique a permissão do navegador e tente de novo.',
+        'Não foi possível usar a câmera e o microfone. Verifique a permissão do navegador e tente novamente.',
       );
       setCallStage('idle');
       return;
@@ -246,7 +246,7 @@ function GuestPageInner() {
     } catch (err) {
       cleanupCall();
       if (err instanceof ApiError && err.status === 404) {
-        setCallError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setCallError('Convite inválido ou expirado. Confira o código e tente novamente.');
       } else if (err instanceof ApiError && err.status === 409) {
         // Sem moradores disponíveis ou sem ponto de chamada: a
         // mensagem do servidor distingue os dois casos.
@@ -266,7 +266,7 @@ function GuestPageInner() {
           setUnitAvailable(false);
         }
       } else {
-        setCallError('Não foi possível iniciar a chamada. Verifique a ligação e tente de novo.');
+        setCallError('Não foi possível iniciar a chamada. Verifique a conexão e tente novamente.');
       }
       setCallStage('idle');
       return;
@@ -318,7 +318,7 @@ function GuestPageInner() {
         });
         setCallStage('in-call');
       } catch {
-        setCallError('Não foi possível estabelecer a ligação de vídeo.');
+        setCallError('Não foi possível estabelecer a conexão de vídeo.');
         setCallStage('ended');
         cleanupCall();
       }
@@ -350,7 +350,7 @@ function GuestPageInner() {
       cleanupCall();
     });
     socket.on('connect_error', () => {
-      setCallError('Não foi possível ligar ao servidor de chamadas. Tente de novo.');
+      setCallError('Não foi possível conectar ao servidor de chamadas. Tente novamente.');
       setCallStage('idle');
       cleanupCall();
     });
@@ -450,14 +450,14 @@ function GuestPageInner() {
         // Sem resposta em 90 s: ligação/servidor, nunca convite
         // inválido — o convite nem chegou a ser verificado.
         setError(
-          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+          'O servidor demorou demais para responder. Verifique a sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 404) {
-        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setError('Convite inválido ou expirado. Confira o código e tente novamente.');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
       } else {
-        setError('Não foi possível verificar o convite. Verifique a ligação e tente de novo.');
+        setError('Não foi possível verificar o convite. Verifique a conexão e tente novamente.');
       }
       setStage('code');
     } finally {
@@ -506,15 +506,15 @@ function GuestPageInner() {
     } catch (err) {
       if (err instanceof ApiTimeoutError) {
         setError(
-          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+          'O servidor demorou demais para responder. Verifique a sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 404) {
-        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setError('Convite inválido ou expirado. Confira o código e tente novamente.');
         setStage('code');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
       } else {
-        setError('Não foi possível verificar esta unidade. Verifique a ligação e tente de novo.');
+        setError('Não foi possível verificar esta unidade. Verifique a conexão e tente novamente.');
       }
     } finally {
       window.clearTimeout(wakingTimer);
@@ -547,15 +547,15 @@ function GuestPageInner() {
     } catch (err) {
       if (err instanceof ApiTimeoutError) {
         setError(
-          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+          'O servidor demorou demais para responder. Verifique a sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 404) {
-        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setError('Convite inválido ou expirado. Confira o código e tente novamente.');
         setStage('code');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
       } else {
-        setError('Não foi possível verificar de novo. Verifique a ligação e tente novamente.');
+        setError('Não foi possível verificar novamente. Verifique a conexão e tente novamente.');
       }
     } finally {
       window.clearTimeout(wakingTimer);
@@ -599,7 +599,7 @@ function GuestPageInner() {
   async function submitAccessCode(event: FormEvent) {
     event.preventDefault();
     if (!token) {
-      setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+      setError('Convite inválido ou expirado. Confira o código e tente novamente.');
       setStage('code');
       return;
     }
@@ -617,10 +617,10 @@ function GuestPageInner() {
       if (err instanceof ApiError && err.status === 401) {
         setError('Código inválido ou expirado.');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Demasiadas tentativas. Tenta novamente mais tarde.');
+        setError('Muitas tentativas. Tenta novamente mais tarde.');
       } else {
         setError(
-          'Não foi possível abrir a porta. Verifique a ligação e tente de novo.',
+          'Não foi possível abrir a porta. Verifique a conexão e tente novamente.',
         );
       }
     } finally {
@@ -646,7 +646,7 @@ function GuestPageInner() {
   async function confirmCall(event: FormEvent) {
     event.preventDefault();
     if (!token) {
-      setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+      setError('Convite inválido ou expirado. Confira o código e tente novamente.');
       setStage('code');
       return;
     }
@@ -660,12 +660,12 @@ function GuestPageInner() {
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        setError('Convite inválido ou expirado. Confira o código e tente de novo.');
+        setError('Convite inválido ou expirado. Confira o código e tente novamente.');
         setStage('code');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
       } else {
-        setError('Não foi possível registar a visita. Verifique a ligação e tente de novo.');
+        setError('Não foi possível registrar a visita. Verifique a conexão e tente novamente.');
       }
       setLoading(false);
       return;
@@ -697,7 +697,7 @@ function GuestPageInner() {
         <p className="subtitle">
           {isSeasonalHouse
             ? 'Casa de temporada MoraVoz. Digite a senha da estadia para abrir a porta.'
-            : 'Você foi convidado para um condomínio MoraVoz. Confirme o convite e ligue para a unidade.'}
+            : 'Chame a unidade por voz e vídeo e fale com o morador.'}
         </p>
 
         {stage === 'loading' ? (
@@ -761,16 +761,16 @@ function GuestPageInner() {
             {accessCodeOutcome ? (
               <>
                 <div className="alert alert-success" role="status">
-                  Código aceite.
+                  Código aceito.
                 </div>
                 {accessCodeOutcome.result === 'device_offline' ||
                 accessCodeOutcome.status === 'device_offline' ? (
                   <p>
-                    Comando registado, mas nenhum módulo ligado — a porta
+                    Comando registrado, mas nenhum módulo conectado — a porta
                     não abriu.
                   </p>
                 ) : (
-                  <p>A porta está a abrir.</p>
+                  <p>A porta está abrindo.</p>
                 )}
                 <div className="actions-row">
                   <button
@@ -818,8 +818,8 @@ function GuestPageInner() {
         {stage === 'units' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
-              Você foi convidado para o {invitation.organizationName}.
-              Escolha a unidade para onde vai.
+              Você chegou ao {invitation.organizationName}.
+              Escolha a unidade para onde você vai.
             </div>
             <ul className="session-list">
               <li>
@@ -877,7 +877,7 @@ function GuestPageInner() {
         {stage === 'confirm' && invitation ? (
           <>
             <div className="alert alert-info" role="status">
-              Você foi convidado para o {invitation.organizationName},{' '}
+              Você chegou ao {invitation.organizationName},{' '}
               {displayUnitLabel}.
             </div>
             <ul className="session-list">
@@ -897,16 +897,16 @@ function GuestPageInner() {
             {unitAvailable === false ? (
               <div className="alert alert-error" role="alert">
                 Não há moradores disponíveis nesta unidade no momento.
-                Fale com o síndico ou tente de novo mais tarde.
+                Fale com o síndico ou tente novamente mais tarde.
               </div>
             ) : (
               <form onSubmit={confirmCall}>
                 <p>
                   A chamada toca para os moradores da unidade. Quem
-                  atender fala consigo e pode abrir o portão.
+                  atender fala com você e pode abrir o portão.
                 </p>
                 <p className="subtitle">
-                  Durante a chamada, uma foto sua pode ser registada e
+                  Durante a chamada, uma foto sua pode ser registrada e
                   guardada no histórico do imóvel, para segurança dos
                   moradores.
                 </p>
@@ -915,7 +915,7 @@ function GuestPageInner() {
                   className="btn btn-primary"
                   disabled={loading}
                 >
-                  Ligar para a unidade
+                  Chamar a unidade
                 </button>
               </form>
             )}
@@ -959,12 +959,12 @@ function GuestPageInner() {
                 <div className="waiting-avatar" aria-hidden="true">
                   {initials(invitation.organizationName)}
                 </div>
-                <p className="waiting-name">A chamar a unidade…</p>
+                <p className="waiting-name">Chamando a unidade…</p>
                 <p className="waiting-org">
                   {invitation.organizationName} — {displayUnitLabel}
                 </p>
                 <p className="waiting-status">
-                  A tocar nos moradores da unidade…
+                  Tocando para os moradores da unidade…
                 </p>
                 <p className="waiting-timer">
                   {formatRingTime(ringSeconds)}
@@ -981,7 +981,7 @@ function GuestPageInner() {
 
             {callStage === 'in-call' ? (
               <>
-                <p role="status">Ligação estabelecida.</p>
+                <p role="status">Chamada conectada.</p>
                 <div className="video-area">
                   <video
                     ref={remoteVideoRef}
@@ -1008,7 +1008,7 @@ function GuestPageInner() {
                     className="btn btn-secondary"
                     onClick={() => hangupCall()}
                   >
-                    Desligar
+                    Encerrar
                   </button>
                 </div>
               </>
@@ -1018,7 +1018,7 @@ function GuestPageInner() {
               <>
                 {callEndMessage ? <p>{callEndMessage}</p> : null}
                 <p>
-                  Pode chamar a unidade por voz e vídeo. Um morador
+                  Você pode chamar a unidade por voz e vídeo. Um morador
                   atende no aplicativo e depois abre o portão — esta
                   página não abre o portão.
                 </p>
@@ -1029,7 +1029,7 @@ function GuestPageInner() {
                     onClick={() => void startCall()}
                     disabled={unitAvailable === false}
                   >
-                    Ligar de novo
+                    Chamar novamente
                   </button>
                   <button
                     type="button"

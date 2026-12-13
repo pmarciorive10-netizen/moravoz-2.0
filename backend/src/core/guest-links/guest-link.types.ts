@@ -87,7 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseGuestLinkDate(value: unknown, field: string): Date {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new BadRequestException(
-      `O campo "${field}" tem de ser uma data ISO (ex.: 2026-12-12T15:00:00.000Z).`,
+      `O campo "${field}" precisa ser uma data ISO (ex.: 2026-12-12T15:00:00.000Z).`,
     );
   }
   const parsed = new Date(value);
@@ -112,12 +112,12 @@ export function validateCreateGuestLinkInput(
   body: unknown,
 ): CreateGuestLinkInput {
   if (!isRecord(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   let unitId: string | null = null;
   if (body.unitId !== undefined && body.unitId !== null) {
     if (typeof body.unitId !== 'string' || body.unitId.trim().length === 0) {
-      throw new BadRequestException('O campo "unitId" tem de ser um UUID válido.');
+      throw new BadRequestException('O campo "unitId" precisa ser um UUID válido.');
     }
     unitId = body.unitId.trim();
   }
@@ -127,14 +127,14 @@ export function validateCreateGuestLinkInput(
   const visitorName = body.visitorName.trim();
   if (visitorName.length < 2 || visitorName.length > 80) {
     throw new BadRequestException(
-      'O campo "visitorName" tem de ter entre 2 e 80 caracteres.',
+      'O campo "visitorName" precisa ter entre 2 e 80 caracteres.',
     );
   }
   const validFrom = parseGuestLinkDate(body.validFrom, 'validFrom');
   const validUntil = parseGuestLinkDate(body.validUntil, 'validUntil');
   if (validUntil.getTime() <= validFrom.getTime()) {
     throw new BadRequestException(
-      'A data de fim da validade tem de ser posterior à data de início.',
+      'A data de fim da validade precisa ser posterior à data de início.',
     );
   }
   let maxUses: number | null = null;
@@ -145,7 +145,7 @@ export function validateCreateGuestLinkInput(
       body.maxUses < 1
     ) {
       throw new BadRequestException(
-        'O campo "maxUses" tem de ser um número inteiro maior ou igual a 1.',
+        'O campo "maxUses" precisa ser um número inteiro maior ou igual a 1.',
       );
     }
     maxUses = body.maxUses;
@@ -154,7 +154,7 @@ export function validateCreateGuestLinkInput(
   if (body.visitorEmail !== undefined && body.visitorEmail !== null) {
     if (typeof body.visitorEmail !== 'string') {
       throw new BadRequestException(
-        'O campo "visitorEmail" tem de ser um email válido.',
+        'O campo "visitorEmail" precisa ser um email válido.',
       );
     }
     const normalized = body.visitorEmail.trim().toLowerCase();
@@ -164,7 +164,7 @@ export function validateCreateGuestLinkInput(
       !EMAIL_REGEX.test(normalized)
     ) {
       throw new BadRequestException(
-        'O campo "visitorEmail" tem de ser um email válido.',
+        'O campo "visitorEmail" precisa ser um email válido.',
       );
     }
     visitorEmail = normalized;

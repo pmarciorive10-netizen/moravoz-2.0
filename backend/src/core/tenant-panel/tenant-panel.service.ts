@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthSessionService } from '../auth/auth-session.service';
-import type { VerifiedAuthSession } from '../auth/auth.types';
+import { roleLabel, type VerifiedAuthSession } from '../auth/auth.types';
 import type { QueryExecutor } from '../database/database.types';
 import { hashInvitationToken } from '../guest/guest-token';
 import {
@@ -241,7 +241,7 @@ const ORGANIZATION_SELECT = `
 
 function parseOptionalUnitId(body: unknown): string | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const unitId = (body as Record<string, unknown>).unitId;
   if (unitId === undefined || unitId === null) {
@@ -251,11 +251,11 @@ function parseOptionalUnitId(body: unknown): string | null {
     if (typeof unitId === 'string') {
       return null;
     }
-    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade.');
+    throw new BadRequestException('O campo "unitId" precisa ser um identificador de unidade.');
   }
   const trimmed = unitId.trim();
   if (!STANDARD_UUID_REGEX.test(trimmed)) {
-    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade válido.');
+    throw new BadRequestException('O campo "unitId" precisa ser um identificador de unidade válido.');
   }
   return trimmed.toLowerCase();
 }
@@ -482,7 +482,7 @@ export class TenantPanelService {
           entityName: member.full_name,
           details:
             `${org.name} · ${member.full_name} (${member.email}) — ` +
-            `${member.role}${member.unit_code ? ` · unidade ${member.unit_code}` : ''}`,
+            `${roleLabel(member.role)}${member.unit_code ? ` · unidade ${member.unit_code}` : ''}`,
         });
         return view;
       },
@@ -529,7 +529,7 @@ export class TenantPanelService {
           }
           if (row.status !== 'active' && row.status !== 'active') {
             throw new BadRequestException(
-              'O módulo tem de estar ativo para ser o padrão do ponto.',
+              'O módulo precisa estar ativo para ser o padrão do ponto.',
             );
           }
         }
@@ -1267,7 +1267,7 @@ export class TenantPanelService {
         ? issuerRow.full_name.trim()
         : null;
     if (!issuerEmail) {
-      throw new NotFoundException('Utilizador não encontrado.');
+      throw new NotFoundException('Usuário não encontrado.');
     }
     await executor.query(
       `-- tenant-panel:revoke-fixed-qr-invitation
@@ -1384,7 +1384,7 @@ export class TenantPanelService {
         ? issuerRow.full_name.trim()
         : null;
     if (!issuerEmail) {
-      throw new NotFoundException('Utilizador não encontrado.');
+      throw new NotFoundException('Usuário não encontrado.');
     }
     await executor.query(
       `-- tenant-panel:revoke-fixed-invitation

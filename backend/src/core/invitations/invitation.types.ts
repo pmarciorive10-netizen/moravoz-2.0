@@ -166,7 +166,7 @@ function readPassword(body: Record<string, unknown>): string {
     body['password'].length > MAX_PASSWORD_LENGTH
   ) {
     throw new BadRequestException(
-      `A senha tem de ter entre ${MIN_PASSWORD_LENGTH} e ${MAX_PASSWORD_LENGTH} caracteres.`,
+      `A senha precisa ter entre ${MIN_PASSWORD_LENGTH} e ${MAX_PASSWORD_LENGTH} caracteres.`,
     );
   }
   return body['password'];
@@ -210,7 +210,7 @@ export function validateCreateInvitationInput(body: unknown): CreateInvitationIn
   const fullName = raw['fullName'].trim();
   if (fullName.length < 2 || fullName.length > 160) {
     throw new BadRequestException(
-      'Nome completo tem de ter entre 2 e 160 caracteres.',
+      'Nome completo precisa ter entre 2 e 160 caracteres.',
     );
   }
 

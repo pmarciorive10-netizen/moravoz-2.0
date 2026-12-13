@@ -786,7 +786,7 @@ export function App() {
     const permitted = await requestCallPermissions();
     if (!permitted) {
       setCallError(
-        'A chamada precisa da permissão da câmara e do microfone. Ative nas definições do aparelho e tente de novo.',
+        'A chamada precisa da permissão da câmera e do microfone. Ative nas configurações do aparelho e tente novamente.',
       );
       setAccepting(false);
       acceptingRef.current = false;
@@ -797,7 +797,7 @@ export function App() {
       stream = await captureLocalMedia();
     } catch {
       setCallError(
-        'Não foi possível usar a câmara e o microfone. Verifique as permissões e tente de novo.',
+        'Não foi possível usar a câmera e o microfone. Verifique as permissões e tente novamente.',
       );
       setAccepting(false);
       acceptingRef.current = false;
@@ -988,7 +988,7 @@ export function App() {
         accepting={accepting}
         error={callError}
         status={
-          acceptQueued ? 'A ligar ao servidor de chamadas…' : null
+          acceptQueued ? 'Conectando ao servidor de chamadas…' : null
         }
         onAccept={() => void acceptCall()}
         onDecline={declineCall}

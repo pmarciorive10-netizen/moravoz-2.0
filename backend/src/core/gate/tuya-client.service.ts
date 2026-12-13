@@ -384,7 +384,7 @@ export class TuyaClientService {
         // até o Marcio renovar o trial (ver gate-tuya.md).
         this.logger.warn(
           'TuyaClient',
-          'Assinatura IoT Core da Tuya expirada (trial por renovar no console da Tuya).',
+          'Assinatura IoT Core da Tuya expirada (o trial precisa ser renovado no console da Tuya).',
           { code },
         );
         return { ok: false, reason: 'tuya_service_expired', code };

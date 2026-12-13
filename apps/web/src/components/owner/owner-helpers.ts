@@ -40,7 +40,7 @@ export function apiErrorMessage(err: unknown, fallback: string): string {
     if (err.status === 401) return 'Sessão expirada. Entre novamente.';
     if (err.status === 403) return 'Sem permissão para esta ação.';
     if (err.status === 404) return 'Não encontrado.';
-    if (err.status === 409) return 'Já existe um registo com estes dados.';
+    if (err.status === 409) return 'Já existe um registro com esses dados.';
   }
   return fallback;
 }

@@ -279,7 +279,7 @@ export class PushService {
     } catch {
       this.logger.warn(
         'PushService',
-        'Falha ao registar a notificação guardada da chamada (o push continua).',
+        'Falha ao registrar a notificação guardada da chamada (o push continua).',
         { callId: call.callId },
       );
       return 0;

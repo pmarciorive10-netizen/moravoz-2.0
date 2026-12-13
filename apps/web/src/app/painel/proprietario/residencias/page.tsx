@@ -6,7 +6,7 @@ export default function ResidenciasPage() {
       type="residence"
       title="Residências"
       subtitle="Residências individuais (uma unidade por imóvel)."
-      emptyText="Ainda não há residências registadas."
+      emptyText="Ainda não há residências cadastradas."
     />
   );
 }

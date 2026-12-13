@@ -111,7 +111,7 @@ export class TuyaGateCommandService {
     if (!this.tuyaClient.isEnabled()) {
       this.logger.warn(
         'TuyaGateCommand',
-        'Integração Tuya não configurada: comando de abertura do portão registado apenas na auditoria, sem envio ao módulo.',
+        'Integração Tuya não configurada: comando de abertura do portão registrado apenas na auditoria, sem envio ao módulo.',
         { deviceId: command.deviceId },
       );
       return notOk('tuya_not_configured', null);
@@ -136,7 +136,7 @@ export class TuyaGateCommandService {
     if (device.data.online === false) {
       this.logger.warn(
         'TuyaGateCommand',
-        'Módulo Tuya offline na nuvem: comando de abertura do portão registado apenas na auditoria, sem envio ao módulo.',
+        'Módulo Tuya offline na nuvem: comando de abertura do portão registrado apenas na auditoria, sem envio ao módulo.',
         { deviceId: command.deviceId },
       );
       return notOk('tuya_device_offline', false);
@@ -174,7 +174,7 @@ export class TuyaGateCommandService {
       // Marcio desliga o canal no app Izy/Mibo Smart.
       this.logger.error(
         'TuyaGateCommand',
-        'A nuvem Tuya aceitou ligar o canal mas FALHOU a desligar: o relé pode ter ficado ligado. Desligar o canal no app Izy/Mibo Smart.',
+        'A nuvem Tuya aceitou ligar o canal mas FALHOU ao desligar: o relé pode ter ficado ligado. Desligue o canal no app Izy/Mibo Smart.',
         { deviceId: command.deviceId, switchCode: command.switchCode },
       );
       return notOk(switchedOff.reason, deviceOnline);
@@ -182,7 +182,7 @@ export class TuyaGateCommandService {
     if (!switchedOff.data.accepted) {
       this.logger.error(
         'TuyaGateCommand',
-        'A nuvem Tuya não aceitou o comando de desligar o canal: o relé pode ter ficado ligado. Desligar o canal no app Izy/Mibo Smart.',
+        'A nuvem Tuya não aceitou o comando de desligar o canal: o relé pode ter ficado ligado. Desligue o canal no app Izy/Mibo Smart.',
         { deviceId: command.deviceId, switchCode: command.switchCode },
       );
       return notOk('pulse_failed', deviceOnline);

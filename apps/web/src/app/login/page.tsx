@@ -74,7 +74,7 @@ export default function LoginPage() {
         // Sem resposta em 90 s: problema de ligação/servidor, nunca
         // de credenciais — a senha nem chegou a ser verificada.
         setError(
-          'O servidor demorou demais para responder. Verifique a sua ligação e tente novamente.',
+          'O servidor demorou demais para responder. Verifique a sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError) {
         if (err.status === 401) {

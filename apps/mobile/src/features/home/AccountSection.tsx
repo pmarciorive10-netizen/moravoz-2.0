@@ -183,15 +183,15 @@ export function AccountMenu({
       // a sessão continua aqui e a mensagem diz isso.
       if (err instanceof ApiTimeoutError) {
         setError(
-          'O servidor demorou demais para responder e não foi possível confirmar a saída de todos os aparelhos. Verifique sua conexão e tente de novo.',
+          'O servidor demorou demais para responder e não foi possível confirmar a saída de todos os aparelhos. Verifique sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 429) {
         setError(
-          'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
         );
       } else {
         setError(
-          'Não foi possível sair de todos os aparelhos. Verifique sua conexão e tente de novo.',
+          'Não foi possível sair de todos os aparelhos. Verifique sua conexão e tente novamente.',
         );
       }
       setLoggingOutAll(false);
@@ -396,17 +396,17 @@ export function AccountForm({
       }
       if (err instanceof ApiTimeoutError) {
         setError(
-          'O servidor demorou demais para responder e não foi possível confirmar a alteração. Verifique sua conexão e tente de novo.',
+          'O servidor demorou demais para responder e não foi possível confirmar a alteração. Verifique sua conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 429) {
         setError(
-          'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 400) {
-        setError('Confira o nome informado e tente de novo.');
+        setError('Confira o nome informado e tente novamente.');
       } else {
         setError(
-          'Não foi possível salvar o nome. Verifique sua conexão e tente de novo.',
+          'Não foi possível salvar o nome. Verifique sua conexão e tente novamente.',
         );
       }
     } finally {
@@ -448,17 +448,17 @@ export function AccountForm({
       if (apiErrorCode(err) === 'invalid_current_password') {
         // 401 distinto do servidor: é a senha atual, não a sessão
         // nem o servidor acordando.
-        setError('A senha atual está incorreta. Confira e tente de novo.');
+        setError('A senha atual está incorreta. Confira e tente novamente.');
       } else if (err instanceof ApiError && err.status === 401) {
         onSessionExpired();
         return;
       } else if (err instanceof ApiTimeoutError) {
         setError(
-          'O servidor demorou demais para responder e não foi possível confirmar a troca de senha. Verifique sua conexão e tente de novo. Se a senha atual for recusada na nova tentativa, é sinal de que a troca já tinha sido feita: nesse caso, a senha válida é a nova.',
+          'O servidor demorou demais para responder e não foi possível confirmar a troca de senha. Verifique sua conexão e tente novamente. Se a senha atual for recusada na nova tentativa, é sinal de que a troca já tinha sido feita: nesse caso, a senha válida é a nova.',
         );
       } else if (err instanceof ApiError && err.status === 429) {
         setError(
-          'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 400) {
         setError(
@@ -466,7 +466,7 @@ export function AccountForm({
         );
       } else {
         setError(
-          'Não foi possível trocar a senha. Verifique sua conexão e tente de novo.',
+          'Não foi possível trocar a senha. Verifique sua conexão e tente novamente.',
         );
       }
     } finally {

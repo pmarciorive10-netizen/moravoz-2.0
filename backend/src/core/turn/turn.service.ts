@@ -55,7 +55,7 @@ export class TurnService {
         signal: AbortSignal.timeout(turn.requestTimeoutMs),
       });
       if (!response.ok) {
-        this.logger.warn('turn', 'Cloudflare TURN indisponível (HTTP não-2xx); a usar só STUN.', {
+        this.logger.warn('turn', 'Cloudflare TURN indisponível (HTTP não-2xx); usando só STUN.', {
           status: response.status,
         });
         return {
@@ -67,7 +67,7 @@ export class TurnService {
       try {
         body = (await response.json()) as unknown;
       } catch {
-        this.logger.warn('turn', 'Resposta da Cloudflare TURN sem JSON válido; a usar só STUN.');
+        this.logger.warn('turn', 'Resposta da Cloudflare TURN sem JSON válido; usando só STUN.');
         return {
           iceServers: STUN_ONLY_ICE_SERVERS,
           ttlSeconds: turn.credentialTtlSeconds,
@@ -75,7 +75,7 @@ export class TurnService {
       }
       const servers = parseCloudflareIceServers(body);
       if (!servers) {
-        this.logger.warn('turn', 'Resposta da Cloudflare TURN malformada; a usar só STUN.');
+        this.logger.warn('turn', 'Resposta da Cloudflare TURN malformada; usando só STUN.');
         return {
           iceServers: STUN_ONLY_ICE_SERVERS,
           ttlSeconds: turn.credentialTtlSeconds,
@@ -86,7 +86,7 @@ export class TurnService {
         ttlSeconds: turn.credentialTtlSeconds,
       };
     } catch (error) {
-      this.logger.warn('turn', 'Falha ao gerar credenciais TURN; a usar só STUN.', {
+      this.logger.warn('turn', 'Falha ao gerar credenciais TURN; usando só STUN.', {
         reason: error instanceof Error ? error.name : 'unknown',
       });
       return {

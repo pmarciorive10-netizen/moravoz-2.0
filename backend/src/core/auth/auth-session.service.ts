@@ -329,7 +329,7 @@ export class AuthSessionService {
       session.role !== 'technician'
     ) {
       throw new ForbiddenException(
-        'O seu papel não permite gerir este imóvel.',
+        'O seu papel não permite gerenciar este imóvel.',
       );
     }
     return this.withNeonValidatedSession(rawToken, operation);

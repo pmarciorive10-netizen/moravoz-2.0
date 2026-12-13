@@ -10,7 +10,7 @@ async function bootstrap(): Promise<void> {
 
   await app.listen(configService.port);
 
-  logger.info('Main', 'API MoraVoz 2.0 em execução', {
+  logger.info('Main', 'API MoraVoz em execução', {
     port: configService.port,
     nodeEnv: configService.nodeEnv,
   });

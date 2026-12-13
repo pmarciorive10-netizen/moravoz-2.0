@@ -76,14 +76,14 @@ export function CallScreen({
             />
           ) : (
             <View style={styles.videoLocalOff}>
-              <Text style={styles.videoLocalOffText}>Câmara desligada</Text>
+              <Text style={styles.videoLocalOffText}>Câmera desligada</Text>
             </View>
           )
         ) : null}
       </View>
       {!remoteStream ? (
         <Text style={styles.bodyText}>
-          Ligando o vídeo com o visitante…
+          Conectando o vídeo com o visitante…
         </Text>
       ) : null}
       {gateResult ? (
@@ -111,7 +111,7 @@ export function CallScreen({
         </Text>
       </Pressable>
       <Pressable style={styles.buttonDanger} onPress={onHangup}>
-        <Text style={styles.buttonDangerText}>Desligar</Text>
+        <Text style={styles.buttonDangerText}>Encerrar</Text>
       </Pressable>
     </View>
   );

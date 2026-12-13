@@ -195,7 +195,7 @@ function NovoImovelForm() {
         {createdResult.seasonalLink ? (
           <div className="owner-panel">
             <div className="owner-link-label">
-              Link do QR — imprima-o no QR instalado na entrada
+              Link do QR — imprima e coloque na entrada
             </div>
             <div className="owner-link-box">
               <code>{createdResult.seasonalLink}</code>
@@ -232,7 +232,7 @@ function NovoImovelForm() {
                   ) : (
                     <>
                       <span>
-                        {' — o email não foi enviado; partilhe o link agora (só aparece aqui):'}
+                        {' — o email não foi enviado; compartilhe o link agora (só aparece aqui):'}
                       </span>
                       <div className="owner-link-box" style={{ marginTop: 6 }}>
                         <code>{invitation.invitationUrl}</code>
@@ -301,7 +301,7 @@ function NovoImovelForm() {
               ? `Cadastrar ${ORGANIZATION_TYPE_LABELS[type].toLowerCase()}`
               : 'Cadastrar imóvel'}
           </h2>
-          <p>Os dados do imóvel, a localização e a fotografia da entrada.</p>
+          <p>Os dados do imóvel, a localização e a foto da entrada.</p>
         </div>
       </div>
 
@@ -355,7 +355,7 @@ function NovoImovelForm() {
 
           <ImageUploadField
             id="novo-logo"
-            label="Logótipo"
+            label="Logotipo"
             hint="aparece na página do visitante"
             value={logoUrl}
             onChange={setLogoUrl}
@@ -399,7 +399,7 @@ function NovoImovelForm() {
 
           <ImageUploadField
             id="novo-foto"
-            label="Fotografia da entrada"
+            label="Foto da entrada"
             value={entrancePhotoUrl}
             onChange={setEntrancePhotoUrl}
             disabled={loading}
@@ -409,7 +409,7 @@ function NovoImovelForm() {
         <div style={{ marginTop: 24 }}>
           <h3 style={{ margin: '0 0 4px' }}>Administrador e moradores</h3>
           <p className="owner-hint" style={{ margin: '0 0 12px' }}>
-            Opcional — em branco, o dono gere o imóvel e os moradores podem
+            Opcional — em branco, o dono gerencia o imóvel e os moradores podem
             ser adicionados depois, na edição. Cada email recebe um convite
             (válido por 7 dias): quem ainda não tem conta cria a senha; quem
             já tem conta só vincula este imóvel à conta que já usa.
@@ -426,7 +426,7 @@ function NovoImovelForm() {
                 disabled={loading}
               />
               <p className="owner-hint">
-                Gere só este imóvel, na página web.
+                Gerencia só este imóvel, na página web.
               </p>
             </div>
             <div className="owner-field">
@@ -449,7 +449,7 @@ function NovoImovelForm() {
             </label>
             <p className="owner-hint" style={{ margin: '0 0 8px' }}>
               {type === 'seasonal_house'
-                ? 'Quem gere a casa e as senhas dos hóspedes — não recebem chamadas.'
+                ? 'Quem gerencia a casa e as senhas dos hóspedes — não recebem chamadas.'
                 : type === 'condominium'
                   ? 'Um por unidade — indique o código da unidade de cada morador. A unidade é criada automaticamente se ainda não existir.'
                   : 'Quem mora na residência — cada um recebe o convite para entrar no aplicativo.'}

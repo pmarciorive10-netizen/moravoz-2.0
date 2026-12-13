@@ -154,18 +154,18 @@ const VISITOR_PHOTO_PATTERN =
  */
 export function validateVisitorPhotoDataUrl(value: unknown): string {
   if (typeof value !== 'string') {
-    throw new BadRequestException('A foto do visitante tem de ser texto.');
+    throw new BadRequestException('A foto do visitante precisa ser texto.');
   }
   const trimmed = value.trim();
   if (trimmed.length > VISITOR_PHOTO_MAX_LENGTH) {
     throw new BadRequestException(
-      `A foto do visitante é demasiado grande (máx. ${VISITOR_PHOTO_MAX_LENGTH}).`,
+      `A foto do visitante é grande demais (máx. ${VISITOR_PHOTO_MAX_LENGTH}).`,
     );
   }
   const match = VISITOR_PHOTO_PATTERN.exec(trimmed);
   if (!match) {
     throw new BadRequestException(
-      'A foto do visitante tem de ser um JPEG embutido (data:image/jpeg;base64,…).',
+      'A foto do visitante precisa ser um JPEG embutido (data:image/jpeg;base64,…).',
     );
   }
   const base64 = match[1] as string;
@@ -879,7 +879,7 @@ export class CallService {
           current.answered_by_user_id !== session.userId
         ) {
           throw new ForbiddenException(
-            'Só quem atendeu pode desligar a chamada.',
+            'Só quem atendeu pode encerrar a chamada.',
           );
         }
         return this.transitionToEnded(executor, current, 'resident');

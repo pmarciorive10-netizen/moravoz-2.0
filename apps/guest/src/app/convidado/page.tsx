@@ -145,7 +145,7 @@ function ConvidadoPageInner() {
         setState('rate-limited');
       } else {
         setOpenError(
-          'Não foi possível abrir a porta. Verifique a ligação e tente de novo.',
+          'Não foi possível abrir a porta. Verifique a conexão e tente novamente.',
         );
       }
     } finally {
@@ -167,13 +167,13 @@ function ConvidadoPageInner() {
           </p>
         </div>
 
-        {state === 'loading' ? <p role="status">A verificar o link…</p> : null}
+        {state === 'loading' ? <p role="status">Verificando o link…</p> : null}
 
         {state === 'no-token' ? (
           <div className="alert alert-info" role="status">
             Abra o link que recebeu do morador para abrir o portão. Se
-            chegou aqui por engano, peça ao morador que lhe envie o link
-            de novo.
+            chegou aqui por engano, peça ao morador para enviar o link
+            novamente.
           </div>
         ) : null}
 
@@ -196,15 +196,15 @@ function ConvidadoPageInner() {
 
         {state === 'rate-limited' ? (
           <div className="alert alert-error" role="alert">
-            Demasiadas tentativas — tenta de novo daqui a uns minutos.
+            Muitas tentativas — tente novamente daqui a uns minutos.
           </div>
         ) : null}
 
         {state === 'error' ? (
           <>
             <div className="alert alert-error" role="alert">
-              Não foi possível verificar o link. Verifique a ligação e
-              tente de novo.
+              Não foi possível verificar o link. Verifique a conexão e
+              tente novamente.
             </div>
             <button
               type="button"
@@ -247,14 +247,14 @@ function ConvidadoPageInner() {
 
             {outcome === 'dispatched' ? (
               <div className="alert alert-success" role="status">
-                Porta aberta. O portão está a abrir.
+                Comando enviado. O portão está abrindo.
               </div>
             ) : null}
 
             {outcome === 'device_offline' ? (
               <>
                 <div className="alert alert-info" role="status">
-                  Comando registado, mas não há módulo ligado — a porta
+                  Comando registrado, mas não há módulo conectado — a porta
                   não abriu.
                 </div>
                 <button
@@ -263,7 +263,7 @@ function ConvidadoPageInner() {
                   onClick={openGate}
                   disabled={opening}
                 >
-                  {opening ? 'A abrir…' : 'Tentar novamente'}
+                  {opening ? 'Abrindo…' : 'Tentar novamente'}
                 </button>
               </>
             ) : null}
@@ -275,7 +275,7 @@ function ConvidadoPageInner() {
                 onClick={openGate}
                 disabled={opening}
               >
-                {opening ? 'A abrir…' : 'Abrir Portão'}
+                {opening ? 'Abrindo…' : 'Abrir Portão'}
               </button>
             ) : null}
           </>
@@ -291,7 +291,7 @@ export default function ConvidadoPage() {
       fallback={
         <div className="container">
           <div className="card">
-            <p>A verificar o link…</p>
+            <p>Verificando o link…</p>
           </div>
         </div>
       }

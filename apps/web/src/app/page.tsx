@@ -12,7 +12,7 @@ export default function HomePage() {
           <h1>MoraVoz</h1>
           <p className="slogan">{MORAVOZ_BRAND.slogan}</p>
           <p>
-            A plataforma para condomínios que liga a portaria ao morador: o
+            A plataforma para condomínios que conecta a portaria ao morador: o
             visitante chega, escaneia o QR e fala com o morador por voz e
             vídeo. O morador autoriza a abertura do portão direto pelo app.
           </p>

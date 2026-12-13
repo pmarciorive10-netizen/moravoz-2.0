@@ -6,7 +6,7 @@ export default function TemporadasPage() {
       type="seasonal_house"
       title="Casas de temporada"
       subtitle="Aluguer por diária ou temporada."
-      emptyText="Ainda não há casas de temporada registadas."
+      emptyText="Ainda não há casas de temporada cadastradas."
     />
   );
 }

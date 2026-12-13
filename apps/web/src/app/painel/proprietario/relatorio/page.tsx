@@ -63,7 +63,7 @@ export default function RelatorioPage() {
           <p>
             Tudo o que aconteceu na gestão: as suas ações e as do
             administrador de cada imóvel — o que mudou, o que foi adicionado
-            ou removido, quem fez e quando. Este registo é permanente.
+            ou removido, quem fez e quando. Este registro é permanente.
           </p>
         </div>
       </div>

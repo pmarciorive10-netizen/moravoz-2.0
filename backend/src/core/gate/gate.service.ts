@@ -138,19 +138,19 @@ export interface GateDeviceView {
  */
 const TUYA_RESULT_MESSAGES: Record<TuyaPulseReason, string> = {
   tuya_not_configured:
-    'A integração Tuya não está configurada no backend (TUYA_ACCESS_ID/TUYA_ACCESS_SECRET): o comando foi registado na auditoria, mas o portão não abriu.',
+    'A integração Tuya não está configurada no backend (TUYA_ACCESS_ID/TUYA_ACCESS_SECRET): o comando foi registrado na auditoria, mas o portão não abriu.',
   tuya_device_offline:
-    'O módulo Tuya está offline na nuvem: o comando foi registado na auditoria, mas o portão não abriu.',
+    'O módulo Tuya está offline na nuvem: o comando foi registrado na auditoria, mas o portão não abriu.',
   tuya_device_not_found:
-    'O módulo Tuya não foi encontrado no projeto cloud: o comando foi registado na auditoria, mas o portão não abriu.',
+    'O módulo Tuya não foi encontrado no projeto da nuvem Tuya: o comando foi registrado na auditoria, mas o portão não abriu.',
   tuya_request_failed:
-    'Não foi possível falar com a nuvem Tuya: o comando foi registado na auditoria, mas o portão não abriu.',
+    'Não foi possível falar com a nuvem Tuya: o comando foi registrado na auditoria, mas o portão não abriu.',
   tuya_auth_failed:
-    'A nuvem Tuya recusou a autenticação (Access ID/Secret inválidos ou token expirado): o comando foi registado na auditoria, mas o portão não abriu.',
+    'A nuvem Tuya recusou a autenticação (Access ID/Secret inválidos ou token expirado): o comando foi registrado na auditoria, mas o portão não abriu.',
   tuya_service_expired:
-    'A assinatura IoT Core da Tuya expirou (trial por renovar no console da Tuya): o comando foi registado na auditoria, mas o portão não abriu.',
+    'A assinatura IoT Core da Tuya expirou (o trial precisa ser renovado no console da Tuya): o comando foi registrado na auditoria, mas o portão não abriu.',
   pulse_failed:
-    'O pulso Tuya não se completou (o canal pode ter ficado ligado — desliga-o no app Izy/Mibo Smart): o comando foi registado na auditoria.',
+    'O pulso Tuya não se completou (o canal pode ter ficado ligado — desligue-o no app Izy/Mibo Smart): o comando foi registrado na auditoria.',
 };
 
 interface CallGateRow {
@@ -476,8 +476,8 @@ export class GateService {
       message: publish.published
         ? 'Comando enviado ao dispositivo do portão.'
         : publish.reason === 'publish_failed'
-          ? 'Não foi possível enviar o comando ao dispositivo do portão: o comando foi registado na auditoria, mas o portão não abriu.'
-          : 'Nenhum dispositivo de portão ligado: o comando foi registado na auditoria, mas o portão não abriu.',
+          ? 'Não foi possível enviar o comando ao dispositivo do portão: o comando foi registrado na auditoria, mas o portão não abriu.'
+          : 'Nenhum dispositivo de portão conectado: o comando foi registrado na auditoria, mas o portão não abriu.',
     };
   }
 
@@ -525,7 +525,7 @@ export class GateService {
         resultCode: 'tuya_request_failed',
         deviceOnline: null,
         message:
-          'O dispositivo Tuya não tem device id nem canal configurados: o comando foi registado na auditoria, mas o portão não abriu.',
+          'O dispositivo Tuya não tem device id nem canal configurados: o comando foi registrado na auditoria, mas o portão não abriu.',
       };
     }
     const pulse = await this.tuyaGateCommandService.pulseGateCommand({
@@ -562,12 +562,12 @@ export class GateService {
       resultCode,
       deviceOnline: pulse.deviceOnline,
       message: pulse.ok
-        ? 'Comando aceite pela nuvem Tuya: o canal foi ligado e desligado. ' +
+        ? 'Comando aceito pela nuvem Tuya: o canal foi ligado e desligado. ' +
           'Isto NÃO confirma que o relé executou — confirma o estado do módulo no app Izy/Mibo Smart.' +
           (pulse.switchOffAfterPulse === true
-            ? ' A leitura a seguir confirmou o canal desligado.'
+            ? ' A leitura seguinte confirmou o canal desligado.'
             : pulse.switchOffAfterPulse === false
-              ? ' Atenção: a leitura a seguir encontrou o canal ainda ligado — desliga-o no app.'
+              ? ' Atenção: a leitura seguinte encontrou o canal ainda ligado — desligue-o no app.'
               : '')
         : TUYA_RESULT_MESSAGES[pulse.reason],
     };
@@ -665,7 +665,7 @@ export class GateService {
         call.answered_by_user_id !== userId
       ) {
         throw new ConflictException(
-          'A chamada tem de estar atendida por si para abrir o portão.',
+          'A chamada precisa estar atendida por você para abrir o portão.',
         );
       }
       qrCallPointId = call.qr_call_point_id;

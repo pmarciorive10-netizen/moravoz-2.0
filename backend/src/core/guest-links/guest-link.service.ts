@@ -426,7 +426,7 @@ export class GuestLinkService {
       !(GUEST_LINK_MANAGE_ROLES as readonly string[]).includes(session.role)
     ) {
       throw new ForbiddenException(
-        'O seu papel não permite gerir links de convidado.',
+        'O seu papel não permite gerenciar links de convidado.',
       );
     }
   }

@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { AuthSessionService } from '../auth/auth-session.service';
-import type { VerifiedOwnerSession } from '../auth/auth.types';
+import { roleLabel, type VerifiedOwnerSession } from '../auth/auth.types';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
 import { hashInvitationToken } from '../guest/guest-token';
@@ -33,6 +33,9 @@ import {
 } from '../calls/call.service';
 import {
   ACTIVATION_TYPE_LABELS,
+  DEVICE_STATUS_LABELS,
+  GATE_DEVICE_PROVIDER_LABELS,
+  ORGANIZATION_STATUS_LABELS,
   ORGANIZATION_TYPE_LABELS,
   PLAN_LABELS,
   assertGateDeviceTuyaCoherence,
@@ -367,7 +370,7 @@ export class AdminService {
       if (type !== undefined && type !== null && type !== '') {
         if (!isOrganizationType(type)) {
           throw new BadRequestException(
-            'O filtro "tipo" tem de ser "condominium", "residence" ou "seasonal_house".',
+            'O filtro "tipo" precisa ser "condominium", "residence" ou "seasonal_house".',
           );
         }
         typeFilter = type;
@@ -620,7 +623,7 @@ export class AdminService {
       }
       if (!inserted) {
         throw new ConflictException(
-          'Não foi possível registar a unidade.',
+          'Não foi possível cadastrar a unidade.',
         );
       }
       await this.insertAudit(executor, session, {
@@ -869,7 +872,7 @@ export class AdminService {
         };
         if ((merged.latitude === null) !== (merged.longitude === null)) {
           throw new BadRequestException(
-            'A latitude e a longitude têm de ser informadas juntas.',
+            'A latitude e a longitude precisam ser informadas juntas.',
           );
         }
         await executor.query(
@@ -1188,7 +1191,7 @@ export class AdminService {
         entityName: org.name,
         details:
           `Membro ${member.full_name} (${member.email}) removido do imóvel` +
-          ` — papel ${member.role}, acesso revogado.`,
+          ` — papel ${roleLabel(member.role)}, acesso revogado.`,
       });
       return view;
     });
@@ -1423,7 +1426,9 @@ export class AdminService {
         changes.push(`Nome: ${current.name} → ${merged.name}`);
       }
       if (merged.provider !== current.provider) {
-        changes.push(`Provedor: ${current.provider} → ${merged.provider}`);
+        changes.push(
+          `Provedor: ${GATE_DEVICE_PROVIDER_LABELS[current.provider]} → ${GATE_DEVICE_PROVIDER_LABELS[merged.provider]}`,
+        );
       }
       if (merged.tuyaSwitchCode !== current.tuyaSwitchCode) {
         changes.push(
@@ -1442,7 +1447,7 @@ export class AdminService {
       }
       if (merged.status !== current.status) {
         changes.push(
-          `Estado: ${merged.status === 'disabled' ? 'desativado' : merged.status}`,
+          `Estado: ${DEVICE_STATUS_LABELS[merged.status] ?? merged.status}`,
         );
       }
       if (changes.length > 0) {
@@ -1513,7 +1518,7 @@ export class AdminService {
       if (category !== undefined && category !== null && category !== '') {
         if (!isAuditCategory(category)) {
           throw new BadRequestException(
-            'O filtro "categoria" tem de ser "add", "edit" ou "remove".',
+            'O filtro "categoria" precisa ser "add", "edit" ou "remove".',
           );
         }
         categoryFilter = category;
@@ -2101,7 +2106,7 @@ export class AdminService {
         ? ownerRow.full_name.trim()
         : null;
     if (!ownerEmail) {
-      throw new NotFoundException('Utilizador proprietário não encontrado.');
+      throw new NotFoundException('Usuário proprietário não encontrado.');
     }
     await executor.query(
       `-- admin:revoke-fixed-qr-invitation
@@ -2222,7 +2227,7 @@ export class AdminService {
         ? ownerRow.full_name.trim()
         : null;
     if (!ownerEmail) {
-      throw new NotFoundException('Utilizador proprietário não encontrado.');
+      throw new NotFoundException('Usuário proprietário não encontrado.');
     }
     await executor.query(
       `-- admin:revoke-fixed-invitation
@@ -2399,14 +2404,14 @@ export class AdminService {
       );
     }
     if (merged.logoUrl !== current.logoUrl) {
-      changes.push('Logótipo alterado');
+      changes.push('Logotipo alterado');
     }
     if (merged.entrancePhotoUrl !== current.entrancePhotoUrl) {
       changes.push('Foto da entrada alterada');
     }
     if (merged.status !== current.status) {
       changes.push(
-        `Estado: ${merged.status === 'suspended' ? 'suspenso' : merged.status}`,
+        `Estado: ${ORGANIZATION_STATUS_LABELS[merged.status] ?? merged.status}`,
       );
     }
     return changes;
@@ -2458,7 +2463,7 @@ export class AdminService {
  */
 function parseOptionalUnitId(body: unknown): string | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const unitId = (body as Record<string, unknown>).unitId;
   if (unitId === undefined || unitId === null) {
@@ -2468,11 +2473,11 @@ function parseOptionalUnitId(body: unknown): string | null {
     if (typeof unitId === 'string') {
       return null;
     }
-    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade.');
+    throw new BadRequestException('O campo "unitId" precisa ser um identificador de unidade.');
   }
   const trimmed = unitId.trim();
   if (!STANDARD_UUID_REGEX.test(trimmed)) {
-    throw new BadRequestException('O campo "unitId" tem de ser um identificador de unidade válido.');
+    throw new BadRequestException('O campo "unitId" precisa ser um identificador de unidade válido.');
   }
   return trimmed.toLowerCase();
 }
@@ -2486,7 +2491,7 @@ const QR_IMAGE_DATA_URL_MAX_LENGTH = 300_000;
  */
 function parseQrImageDataUrl(body: unknown): string {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const dataUrl = (body as Record<string, unknown>).qrImageDataUrl;
   if (typeof dataUrl !== 'string' || dataUrl.length === 0) {
@@ -2495,11 +2500,11 @@ function parseQrImageDataUrl(body: unknown): string {
   const prefix = 'data:image/png;base64,';
   if (!dataUrl.startsWith(prefix)) {
     throw new BadRequestException(
-      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em data URL.',
+      'O campo "qrImageDataUrl" precisa ser uma imagem PNG em data URL.',
     );
   }
   if (dataUrl.length > QR_IMAGE_DATA_URL_MAX_LENGTH) {
-    throw new BadRequestException('A imagem do QR é demasiado grande para guardar.');
+    throw new BadRequestException('A imagem do QR é grande demais para salvar.');
   }
   const payload = dataUrl.slice(prefix.length);
   if (
@@ -2508,7 +2513,7 @@ function parseQrImageDataUrl(body: unknown): string {
     !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)
   ) {
     throw new BadRequestException(
-      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em base64 válida.',
+      'O campo "qrImageDataUrl" precisa ser uma imagem PNG em base64 válida.',
     );
   }
   return dataUrl;

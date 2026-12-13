@@ -431,7 +431,7 @@ export class AccessCodeService {
       !(ACCESS_CODE_MANAGE_ROLES as readonly string[]).includes(session.role)
     ) {
       throw new ForbiddenException(
-        'O seu papel não permite gerir senhas de acesso.',
+        'O seu papel não permite gerenciar senhas de acesso.',
       );
     }
   }

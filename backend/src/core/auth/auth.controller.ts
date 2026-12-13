@@ -118,7 +118,7 @@ export class AuthController {
     const result = await this.authLoginService.login(input, clientIp(request));
     if ('requiresTenantSelection' in result) {
       throw new ConflictException({
-        message: 'Escolha a empresa para entrar.',
+        message: 'Escolha o imóvel para entrar.',
         memberships: result.memberships,
       });
     }

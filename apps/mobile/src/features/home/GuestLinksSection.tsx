@@ -167,7 +167,7 @@ function formatValidUntil(iso: string): string {
 function shareMessage(link: CreatedGuestLink): string {
   return (
     `Olá! Aqui está o seu link de convidado do MoraVoz: ${link.url} ` +
-    `(${formatValidUntil(link.validUntil)}). Abre o link e toca em ` +
+    `(${formatValidUntil(link.validUntil)}). Abra o link e toque em ` +
     `"Abrir Portão".`
   );
 }
@@ -244,7 +244,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
     setActionError(null);
     const name = visitorName.trim();
     if (!name) {
-      setFormError('Escreve o nome do visitante.');
+      setFormError('Escreva o nome do visitante.');
       return;
     }
     // Email opcional: vazio = fluxo manual de hoje; preenchido tem
@@ -260,7 +260,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
     const explicitUntilValue = explicitUntil.trim();
     if (!explicitFromValue || !explicitUntilValue) {
       setFormError(
-        'Preenche o período de validade (Válido de e Válido até) ou escolhe uma duração rápida.',
+        'Preencha o período de validade (Válido de e Válido até) ou escolha uma duração rápida.',
       );
       return;
     }
@@ -281,7 +281,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
     const fromIso = parsedFrom;
     const untilIso = parsedUntil;
     if (new Date(untilIso).getTime() <= new Date(fromIso).getTime()) {
-      setFormError('A data de fim tem de ser depois da data de início.');
+      setFormError('A data de fim precisa ser depois da data de início.');
       return;
     }
     setCreating(true);
@@ -302,7 +302,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
         setAllowed(false);
         return;
       }
-      setFormError('Não foi possível criar o link. Tenta de novo.');
+      setFormError('Não foi possível criar o link. Tente novamente.');
     } finally {
       setCreating(false);
     }
@@ -319,7 +319,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
         setAllowed(false);
         return;
       }
-      setActionError('Não foi possível revogar o link. Tenta de novo.');
+      setActionError('Não foi possível revogar o link. Tente novamente.');
     } finally {
       setRevokingId(null);
     }
@@ -344,7 +344,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
     try {
       await Share.share({ message });
     } catch {
-      setActionError('Não foi possível abrir a partilha.');
+      setActionError('Não foi possível abrir o compartilhamento.');
     }
   }
 
@@ -386,11 +386,11 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
     <>
       <Text style={styles.sectionTitle}>Visitante</Text>
       <Text style={styles.bodyText}>
-        Cria um link para o visitante abrir o portão sem chamada — ele
+        Crie um link para o visitante abrir o portão sem chamada — ele
         abre o link e toca em “Abrir Portão”. O link só funciona dentro
-        da validade. Se preencheres o email do visitante, o link é
-        enviado por email; senão, partilha-o por WhatsApp ou pela
-        partilha do sistema.
+        da validade. Se você preencher o email do visitante, o link é
+        enviado por email; senão, compartilhe-o por WhatsApp ou pela
+        compartilhamento do sistema.
       </Text>
 
       {created ? (
@@ -408,12 +408,12 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
           ) : null}
           {created.emailSent === false && createdVisitorEmail ? (
             <Text style={styles.warningText}>
-              O email não está configurado — partilha o link manualmente.
+              O email não está configurado — compartilhe o link manualmente.
             </Text>
           ) : null}
           <Text style={styles.warningText}>
-            Envia este link agora — ele só aparece uma vez. Depois de
-            saíres deste ecrã, não volta a aparecer.
+            Envie este link agora — ele só aparece uma vez. Depois que
+            você sair desta tela, ele não volta a aparecer.
           </Text>
           <GradientButton
             label="Enviar por WhatsApp"
@@ -429,7 +429,7 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
             style={styles.buttonSecondary}
             onPress={() => void shareSystem(shareMessage(created))}
           >
-            <Text style={styles.buttonSecondaryText}>Partilhar</Text>
+            <Text style={styles.buttonSecondaryText}>Compartilhar</Text>
           </Pressable>
           <Pressable
             style={styles.buttonSecondary}

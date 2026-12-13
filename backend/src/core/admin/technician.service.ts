@@ -311,7 +311,7 @@ export class TechnicianService {
     let user = await this.readUserByEmail(executor, input.email);
     if (user && (user.status === 'suspended' || user.status === 'archived')) {
       throw new ConflictException(
-        'Não é possível registar este e-mail como técnico.',
+        'Não é possível cadastrar este e-mail como técnico.',
       );
     }
     const existingAccount =
@@ -397,7 +397,7 @@ export class TechnicianService {
       // O utilizador pode ter sido criado agora pelo convite.
       user = await this.readUserByEmail(executor, input.email);
       if (!user) {
-        throw new NotFoundException('Não foi possível registar o técnico.');
+        throw new NotFoundException('Não foi possível cadastrar o técnico.');
       }
       for (const org of organizations.slice(1)) {
         const changed = await this.upsertActiveMembership(
@@ -410,7 +410,7 @@ export class TechnicianService {
     }
 
     if (!user) {
-      throw new NotFoundException('Não foi possível registar o técnico.');
+      throw new NotFoundException('Não foi possível cadastrar o técnico.');
     }
 
     for (const org of organizations) {
@@ -484,10 +484,10 @@ export class TechnicianService {
         (error as { code?: unknown }).code === '23514'
       ) {
         throw new ConflictException(
-          'A base de dados ainda não aceita convites de técnico ' +
-            '(migration pendente de aprovação). Registe o técnico ' +
+          'O banco de dados ainda não aceita convites de técnico ' +
+            '(migração pendente de aprovação). Cadastre o técnico ' +
             'com um email que já tenha conta MoraVoz, ou aguarde a ' +
-            'migration.',
+            'migração.',
         );
       }
       throw error;

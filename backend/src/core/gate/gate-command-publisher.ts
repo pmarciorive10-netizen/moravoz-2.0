@@ -188,7 +188,7 @@ export class DisabledGateCommandPublisher implements GateCommandPublisher {
   async publishGateCommand(command: GateCommand): Promise<GatePublishResult> {
     this.logger.warn(
       'GateCommandPublisher',
-      'MQTT não configurado: comando de abertura do portão registado apenas na auditoria, sem envio ao dispositivo.',
+      'MQTT não configurado: comando de abertura do portão registrado apenas na auditoria, sem envio ao dispositivo.',
       {
         commandId: command.commandId,
         tenantId: command.tenantId,
@@ -265,7 +265,7 @@ export class MqttGateCommandPublisher
     if (!mqtt.enabled || !mqtt.brokerUrl) {
       this.logger.warn(
         'GateCommandPublisher',
-        'MQTT não configurado: comando de abertura do portão registado apenas na auditoria, sem envio ao dispositivo.',
+        'MQTT não configurado: comando de abertura do portão registrado apenas na auditoria, sem envio ao dispositivo.',
         {
           commandId: command.commandId,
           tenantId: command.tenantId,
@@ -279,7 +279,7 @@ export class MqttGateCommandPublisher
       if (!client || !client.connected) {
         this.logger.warn(
           'GateCommandPublisher',
-          'Sem ligação ao broker MQTT: comando registado apenas na auditoria.',
+          'Sem conexão com o broker MQTT: comando registrado apenas na auditoria.',
           {
             commandId: command.commandId,
             tenantId: command.tenantId,
@@ -306,7 +306,7 @@ export class MqttGateCommandPublisher
     } catch {
       this.logger.warn(
         'GateCommandPublisher',
-        'Falha ao publicar o comando no broker MQTT: comando registado apenas na auditoria.',
+        'Falha ao publicar o comando no broker MQTT: comando registrado apenas na auditoria.',
         {
           commandId: command.commandId,
           tenantId: command.tenantId,
@@ -399,14 +399,14 @@ export class MqttGateCommandPublisher
     client.on('reconnect', () => {
       this.logger.info(
         'GateCommandPublisher',
-        'A religar ao broker MQTT.',
+        'Reconectando ao broker MQTT.',
         {},
       );
     });
     client.on('offline', () => {
       this.logger.warn(
         'GateCommandPublisher',
-        'Broker MQTT offline: os comandos ficam registados como device_offline até religar.',
+        'Broker MQTT offline: os comandos ficam registrados como device_offline até reconectar.',
         {},
       );
     });
@@ -571,7 +571,7 @@ export class MqttGateCommandPublisher
     if (!this.ackHandler) {
       this.logger.info(
         'GateCommandPublisher',
-        'Ack do portão recebido sem recetor registado (ignorado).',
+        'Ack do portão recebido sem receptor registrado (ignorado).',
         { commandId: ack.commandId, tenantId: ack.tenantId },
       );
       return;
@@ -581,7 +581,7 @@ export class MqttGateCommandPublisher
     } catch {
       this.logger.warn(
         'GateCommandPublisher',
-        'Falha ao registar o ack do portão (o comando já foi enviado).',
+        'Falha ao registrar o ack do portão (o comando já foi enviado).',
         { commandId: ack.commandId, tenantId: ack.tenantId },
       );
     }

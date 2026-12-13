@@ -35,7 +35,7 @@ function parseNotificationsLimit(limitRaw: string | undefined): number {
     parsed > MAX_NOTIFICATIONS_LIMIT
   ) {
     throw new BadRequestException(
-      'O limite das notificações tem de ser um número inteiro entre 1 e 100.',
+      'O limite das notificações precisa ser um número inteiro entre 1 e 100.',
     );
   }
   return parsed;

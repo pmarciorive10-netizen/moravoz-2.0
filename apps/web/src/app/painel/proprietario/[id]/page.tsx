@@ -232,8 +232,8 @@ function QrSection({
         .replace(/^-|-$/g, '') || 'acesso';
     const fileName = `qr-${slug}.png`;
     const message = link
-      ? `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR ou abra o link: ${link}`
-      : `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR.`;
+      ? `QR de acesso — ${qrCaption}. Aponte a câmera do celular para o QR ou abra o link: ${link}`
+      : `QR de acesso — ${qrCaption}. Aponte a câmera do celular para o QR.`;
     try {
       const blob = await (await fetch(qrImage)).blob();
       const file = new File([blob], fileName, { type: 'image/png' });
@@ -267,7 +267,7 @@ function QrSection({
     anchor.href = qrImage;
     anchor.download = fileName;
     anchor.click();
-    setShareNote('A imagem do QR foi descarregada — anexe-a na conversa do WhatsApp.');
+    setShareNote('A imagem do QR foi baixada — anexe-a na conversa do WhatsApp.');
   }
 
   return (
@@ -308,11 +308,11 @@ function QrSection({
             />
             <div className="owner-qr-caption">
               <b>{qrCaption}</b>
-              <span>Aponte a câmara do telemóvel para o QR.</span>
+              <span>Aponte a câmera do celular para o QR.</span>
             </div>
           </div>
         ) : link ? (
-          <p className="owner-empty">A gerar a imagem do QR…</p>
+          <p className="owner-empty">Gerando a imagem do QR…</p>
         ) : (
           <>
             {existsText ? (
@@ -701,7 +701,7 @@ export default function ImovelDetailPage() {
           );
         }
         if (manual.length > 0) {
-          parts.push('partilhe os links abaixo — o email não foi enviado');
+          parts.push('compartilhe os links abaixo — o email não foi enviado');
         }
         setNotice(`Dados do imóvel atualizados. ${parts.join('; ')}.`);
       } else if (skipped.length > 0) {
@@ -739,11 +739,11 @@ export default function ImovelDetailPage() {
       setDevHardwareUid('');
       setDevCode('');
       setDevWifi('');
-      setNotice(`Módulo ${created.deviceCode} registado.`);
+      setNotice(`Módulo ${created.deviceCode} cadastrado.`);
       const refreshed = await getOrganization(token, org.id);
       setOrg(refreshed);
     } catch (err: unknown) {
-      setError(apiErrorMessage(err, 'Não foi possível registar o módulo.'));
+      setError(apiErrorMessage(err, 'Não foi possível cadastrar o módulo.'));
     } finally {
       setSavingDevice(false);
     }
@@ -807,7 +807,7 @@ export default function ImovelDetailPage() {
     if (!token || !org) return;
     if (
       !window.confirm(
-        `Remover "${org.name}"? O imóvel fica arquivado (deixa de aparecer nas listas) e a remoção fica registada no Relatório.`,
+        `Remover "${org.name}"? O imóvel fica arquivado (deixa de aparecer nas listas) e a remoção fica registrada no Relatório.`,
       )
     ) {
       return;
@@ -839,7 +839,7 @@ export default function ImovelDetailPage() {
     if (
       seasonalLink &&
       !window.confirm(
-        'Gerar um novo link? O link atual deixa de funcionar e tem de imprimir um QR novo.',
+        'Gerar um novo link? O link atual deixa de funcionar e precisa imprimir um QR novo.',
       )
     ) {
       return;
@@ -880,10 +880,10 @@ export default function ImovelDetailPage() {
       setUnits((current) => [created, ...current]);
       setUnitCode('');
       setUnitBlock('');
-      setNotice(`Unidade ${unitLabel(created)} registada.`);
+      setNotice(`Unidade ${unitLabel(created)} cadastrada.`);
     } catch (err: unknown) {
       setError(
-        apiErrorMessage(err, 'Não foi possível registar a unidade.'),
+        apiErrorMessage(err, 'Não foi possível cadastrar a unidade.'),
       );
     } finally {
       setSavingUnit(false);
@@ -896,7 +896,7 @@ export default function ImovelDetailPage() {
     if (
       qrLink &&
       !window.confirm(
-        'Gerar um novo QR? O QR atual deixa de funcionar e tem de imprimir um QR novo.',
+        'Gerar um novo QR? O QR atual deixa de funcionar e precisa imprimir um QR novo.',
       )
     ) {
       return;
@@ -944,7 +944,7 @@ export default function ImovelDetailPage() {
         );
       } catch {
         setError(
-          'O QR foi gerado, mas não foi possível guardá-lo para enviar depois — gere um novo QR quando quiser enviá-lo.',
+          'O QR foi gerado, mas não foi possível salvá-lo para enviar depois — gere um novo QR quando quiser enviá-lo.',
         );
       }
     },
@@ -1036,7 +1036,7 @@ export default function ImovelDetailPage() {
         // Sem serviço de email configurado, o link é a única via: mostra-se
         // uma vez, nesta sessão, para partilhar manualmente.
         setRevealedInvitations([created]);
-        setNotice('Convite criado. O email não foi enviado — partilhe o link abaixo.');
+        setNotice('Convite criado. O email não foi enviado — compartilhe o link abaixo.');
       }
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível criar o convite.'));
@@ -1050,7 +1050,7 @@ export default function ImovelDetailPage() {
     if (!token || !org) return;
     if (
       !window.confirm(
-        `Remover ${member.fullName} (${roleLabel(member.role)}) deste imóvel? O acesso é cortado de imediato. O histórico fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
+        `Remover ${member.fullName} (${roleLabel(member.role)}) deste imóvel? O acesso é cortado imediatamente. O histórico fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
       )
     ) {
       return;
@@ -1106,7 +1106,7 @@ export default function ImovelDetailPage() {
         // partilha manual — como na criação do convite.
         setRevealedInvitations([resent]);
         setInvitationActionNotice(
-          'Convite reenviado. O email não foi enviado — partilhe o link novo abaixo. O link antigo deixou de funcionar.',
+          'Convite reenviado. O email não foi enviado — compartilhe o link novo abaixo. O link antigo deixou de funcionar.',
         );
       }
     } catch (err: unknown) {
@@ -1233,7 +1233,7 @@ export default function ImovelDetailPage() {
               {org.declaredUnitCount !== null
                 ? `${org.declaredUnitCount} declaradas`
                 : '—'}
-              {` · ${org.unitCount} registadas`}
+              {` · ${org.unitCount} cadastradas`}
             </b>
           </div>
         )}
@@ -1289,7 +1289,7 @@ export default function ImovelDetailPage() {
       <div className="owner-rows">
         {units.length === 0 ? (
           <p className="owner-empty">
-            Ainda não há unidades registadas neste imóvel.
+            Ainda não há unidades cadastradas neste imóvel.
           </p>
         ) : !units.some((unit) =>
             matchesSearch(unitSearch, unit.code, unit.block, unitLabel(unit)),
@@ -1318,7 +1318,7 @@ export default function ImovelDetailPage() {
       <>
           <div className="owner-section-head" style={{ marginTop: 20 }}>
             <div>
-              <h2>Registar unidade</h2>
+              <h2>Cadastrar unidade</h2>
               <p>
                 O morador só pode ser convidado depois de a unidade
                 existir.
@@ -1357,7 +1357,7 @@ export default function ImovelDetailPage() {
                 className="owner-btn owner-btn-primary"
                 disabled={savingUnit}
               >
-                {savingUnit ? 'Registando…' : 'Registar unidade'}
+                {savingUnit ? 'Cadastrando…' : 'Cadastrar unidade'}
               </button>
             </div>
           </form>
@@ -1370,8 +1370,8 @@ export default function ImovelDetailPage() {
           title="Link e QR da casa de temporada"
           description="O hóspede lê o QR na entrada, digita a senha da estadia e o portão abre — sem chamada para ninguém."
           link={seasonalLink}
-          linkLabel="Link do QR — imprima-o no QR instalado na entrada"
-          emptyText="O link do QR só aparece no momento da criação do imóvel ou ao gerar um novo link: por segurança, o token não fica guardado e o detalhe não consegue recuperar o link antigo."
+          linkLabel="Link do QR — imprima e coloque na entrada"
+          emptyText="O link do QR só aparece no momento da criação do imóvel ou ao gerar um novo link: por segurança, o token não fica guardado, então não é possível recuperar o link antigo aqui."
           regenerateHint="Gerar um novo link invalida este — o QR impresso deixa de funcionar até ser substituído."
           existsText={null}
           generating={generatingLink}
@@ -1390,14 +1390,14 @@ export default function ImovelDetailPage() {
           }
           description={
             org.type === 'condominium'
-              ? 'O visitante lê o QR na entrada, escolhe a unidade e o morador, e a chamada começa.'
-              : 'O visitante lê o QR em frente à casa e liga logo ao morador.'
+              ? 'O visitante escaneia o QR na entrada, escolhe a unidade e a chamada toca para todos os moradores dela.'
+              : 'O visitante escaneia o QR em frente à casa e chama o morador direto.'
           }
           link={qrLink}
-          linkLabel="Link do QR — imprima-o no QR instalado na entrada"
+          linkLabel="Link do QR — imprima e coloque na entrada"
           emptyText={
             qrStatus?.exists
-              ? 'O link do QR só aparece no momento da geração: por segurança, o token não fica guardado. A imagem do QR fica guardada para enviar quando quiser — se este QR foi gerado antes dessa opção existir, gere um novo QR para guardar a imagem.'
+              ? 'O link do QR só aparece no momento da geração: por segurança, o token não fica guardado. A imagem do QR fica guardada para enviar quando quiser — se este QR foi gerado antes dessa opção existir, gere um novo QR para salvar a imagem.'
               : 'Ainda não há QR neste imóvel. Gere o QR para obter o link e a imagem para imprimir e colocar na entrada.'
           }
           regenerateHint="Gerar um novo QR invalida este — o QR impresso deixa de funcionar até ser substituído."
@@ -1417,7 +1417,7 @@ export default function ImovelDetailPage() {
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
           <h2>Editar dados do imóvel</h2>
-          <p>As alterações ficam registadas no Relatório.</p>
+          <p>As alterações ficam registradas no Relatório.</p>
         </div>
       </div>
       <form className="owner-form-card" onSubmit={onSaveEdit}>
@@ -1467,7 +1467,7 @@ export default function ImovelDetailPage() {
           </div>
           <ImageUploadField
             id="edit-logo"
-            label="Logótipo"
+            label="Logotipo"
             hint="aparece na página do visitante"
             value={editLogoUrl}
             onChange={setEditLogoUrl}
@@ -1475,7 +1475,7 @@ export default function ImovelDetailPage() {
           />
           <ImageUploadField
             id="edit-foto"
-            label="Fotografia da entrada"
+            label="Foto da entrada"
             value={editPhotoUrl}
             onChange={setEditPhotoUrl}
             disabled={savingEdit}
@@ -1487,7 +1487,7 @@ export default function ImovelDetailPage() {
           <p className="owner-hint" style={{ margin: '0 0 12px' }}>
             Só emails novos recebem convite — quem já foi convidado ou já é
             membro deste imóvel é ignorado, sem novo convite. Os convites
-            já enviados aparecem na secção “Convidar morador / síndico”
+            já enviados aparecem na seção “Convidar morador / síndico”
             abaixo.
           </p>
           <div className="owner-form-grid">
@@ -1504,7 +1504,7 @@ export default function ImovelDetailPage() {
                 disabled={savingEdit}
               />
               <p className="owner-hint">
-                Gere só este imóvel, na página web.
+                Gerencia só este imóvel, na página web.
               </p>
             </div>
             <div className="owner-field">
@@ -1527,7 +1527,7 @@ export default function ImovelDetailPage() {
             </label>
             <p className="owner-hint" style={{ margin: '0 0 8px' }}>
               {org?.type === 'seasonal_house'
-                ? 'Quem gere a casa e as senhas dos hóspedes — não recebem chamadas.'
+                ? 'Quem gerencia a casa e as senhas dos hóspedes — não recebem chamadas.'
                 : org?.type === 'condominium'
                   ? 'Indique a unidade de cada morador novo.'
                   : 'Quem mora na residência — cada um recebe o convite para entrar no aplicativo.'}
@@ -1595,7 +1595,7 @@ export default function ImovelDetailPage() {
                       }
                       disabled={savingEdit}
                     >
-                      <option value="">Escolher unidade…</option>
+                      <option value="">Escolha a unidade…</option>
                       {units.map((unit) => (
                         <option key={unit.id} value={unit.id}>
                           {unitLabel(unit)}
@@ -1658,7 +1658,7 @@ export default function ImovelDetailPage() {
             className="owner-btn owner-btn-primary"
             disabled={savingEdit}
           >
-            {savingEdit ? 'Guardando…' : 'Guardar alterações'}
+            {savingEdit ? 'Salvando…' : 'Salvar alterações'}
           </button>
         </div>
       </form>
@@ -1927,7 +1927,7 @@ export default function ImovelDetailPage() {
           <p>
             As últimas chamadas dos visitantes às unidades, com quem
             atendeu. Quando a chamada é atendida, uma foto do
-            visitante fica guardada no registo — toque na foto para
+            visitante fica guardada no registro — toque na foto para
             ampliar.
           </p>
         </div>
@@ -1939,7 +1939,7 @@ export default function ImovelDetailPage() {
           <h2>Convidar morador / síndico · {invitations.length}</h2>
           <p>
             O convidado recebe o link de primeiro acesso e define a
-            própria senha — ninguém se regista sozinho.
+            própria senha — ninguém se cadastra sozinho.
           </p>
         </div>
       </div>
@@ -1963,8 +1963,8 @@ export default function ImovelDetailPage() {
           <div>
             <b>
               {revealedInvitations.length === 1
-                ? `Link de convite de “${revealedInvitations[0]?.fullName}” — partilhe-o agora`
-                : 'Links de convite — partilhe-os agora'}
+                ? `Link de convite de “${revealedInvitations[0]?.fullName}” — compartilhe-o agora`
+                : 'Links de convite — compartilhe-os agora'}
             </b>
             <p>
               O email não foi enviado (serviço de email não configurado).
@@ -2107,7 +2107,7 @@ export default function ImovelDetailPage() {
           <p>
             O convidado define a senha na página de primeiro acesso, se
             ainda não tiver conta; quem já tem conta só vincula o imóvel
-            à conta que já usa. O convite expira se não for aceite a tempo.
+            à conta que já usa. O convite expira se não for aceito a tempo.
           </p>
         </div>
       </div>
@@ -2190,8 +2190,8 @@ export default function ImovelDetailPage() {
                   <p className="owner-hint">{unitsError}</p>
                 ) : units.length === 0 ? (
                   <p className="owner-hint">
-                    Ainda não há unidades registadas neste imóvel — o
-                    morador só pode ser convidado depois de registar a
+                    Ainda não há unidades cadastradas neste imóvel — o
+                    morador só pode ser convidado depois de cadastrar a
                     unidade.
                   </p>
                 ) : null}
@@ -2226,7 +2226,7 @@ export default function ImovelDetailPage() {
       <div className="owner-rows">
         {devices.length === 0 ? (
           <p className="owner-empty">
-            Ainda não há módulos registados neste imóvel.
+            Ainda não há módulos cadastrados neste imóvel.
           </p>
         ) : (
           devices.map((device) => (
@@ -2279,8 +2279,8 @@ export default function ImovelDetailPage() {
 
       <div className="owner-section-head" style={{ marginTop: 20 }}>
         <div>
-          <h2>Registar módulo</h2>
-          <p>O módulo é identificado no registo e fica ligado a este imóvel.</p>
+          <h2>Cadastrar módulo</h2>
+          <p>O módulo é identificado no registro e fica ligado a este imóvel.</p>
         </div>
       </div>
       <form className="owner-form-card" onSubmit={onAddDevice}>
@@ -2366,7 +2366,7 @@ export default function ImovelDetailPage() {
             className="owner-btn owner-btn-primary"
             disabled={savingDevice}
           >
-            {savingDevice ? 'Registando…' : 'Registar módulo'}
+            {savingDevice ? 'Cadastrando…' : 'Cadastrar módulo'}
           </button>
         </div>
       </form>

@@ -712,7 +712,7 @@ test('10. Filtro global: 409 do login preserva a lista de empresas no corpo', ()
 
   filter.catch(
     new ConflictException({
-      message: 'Escolha a empresa para entrar.',
+      message: 'Escolha o imóvel para entrar.',
       memberships: [
         {
           tenantId: TENANT_A,
@@ -729,7 +729,7 @@ test('10. Filtro global: 409 do login preserva a lista de empresas no corpo', ()
 
   assert.equal(captured.statusCode, 409);
   assert.equal(captured.body.code, 'HTTP_409');
-  assert.equal(captured.body.message, 'Escolha a empresa para entrar.');
+  assert.equal(captured.body.message, 'Escolha o imóvel para entrar.');
   assert.deepEqual(captured.body.memberships, [
     {
       tenantId: TENANT_A,

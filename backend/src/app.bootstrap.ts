@@ -73,7 +73,7 @@ export async function createBackendApp(
 
   app.enableShutdownHooks();
 
-  logger.info('Bootstrap', 'Backend MoraVoz 2.0 configurado', {
+  logger.info('Bootstrap', 'Backend MoraVoz configurado', {
     config: configService.getSafeSummary(),
   });
 

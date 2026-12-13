@@ -116,7 +116,7 @@ export function validateSetQrPointDefaultDeviceInput(
   body: unknown,
 ): { deviceId: string | null } {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const deviceId = (body as Record<string, unknown>).deviceId;
   if (deviceId === undefined || deviceId === null) {
@@ -124,7 +124,7 @@ export function validateSetQrPointDefaultDeviceInput(
   }
   if (typeof deviceId !== 'string') {
     throw new BadRequestException(
-      'O campo "deviceId" tem de ser um identificador de módulo.',
+      'O campo "deviceId" precisa ser um identificador de módulo.',
     );
   }
   const trimmed = deviceId.trim();
@@ -133,7 +133,7 @@ export function validateSetQrPointDefaultDeviceInput(
   }
   if (!STANDARD_UUID_REGEX.test(trimmed)) {
     throw new BadRequestException(
-      'O campo "deviceId" tem de ser um identificador de módulo válido.',
+      'O campo "deviceId" precisa ser um identificador de módulo válido.',
     );
   }
   return { deviceId: trimmed.toLowerCase() };
@@ -154,7 +154,7 @@ export const QR_IMAGE_DATA_URL_MAX_LENGTH = 300_000;
  */
 export function validateSaveQrImageInput(body: unknown): string {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const dataUrl = (body as Record<string, unknown>).qrImageDataUrl;
   if (typeof dataUrl !== 'string' || dataUrl.length === 0) {
@@ -163,11 +163,11 @@ export function validateSaveQrImageInput(body: unknown): string {
   const prefix = 'data:image/png;base64,';
   if (!dataUrl.startsWith(prefix)) {
     throw new BadRequestException(
-      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em data URL.',
+      'O campo "qrImageDataUrl" precisa ser uma imagem PNG em data URL.',
     );
   }
   if (dataUrl.length > QR_IMAGE_DATA_URL_MAX_LENGTH) {
-    throw new BadRequestException('A imagem do QR é demasiado grande para guardar.');
+    throw new BadRequestException('A imagem do QR é grande demais para salvar.');
   }
   const payload = dataUrl.slice(prefix.length);
   if (
@@ -176,7 +176,7 @@ export function validateSaveQrImageInput(body: unknown): string {
     !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)
   ) {
     throw new BadRequestException(
-      'O campo "qrImageDataUrl" tem de ser uma imagem PNG em base64 válida.',
+      'O campo "qrImageDataUrl" precisa ser uma imagem PNG em base64 válida.',
     );
   }
   return dataUrl;
@@ -282,7 +282,7 @@ function parseAddressParts(value: unknown): string | null {
   }
   if (typeof value !== 'object' || Array.isArray(value)) {
     throw new BadRequestException(
-      'O campo "endereço" tem de ser um objeto com rua, número, bairro, cidade e estado (UF).',
+      'O campo "endereço" precisa ser um objeto com rua, número, bairro, cidade e estado (UF).',
     );
   }
   const record = value as Record<string, unknown>;
@@ -307,7 +307,7 @@ function parseAddressParts(value: unknown): string | null {
     }
     if (typeof raw !== 'string') {
       throw new BadRequestException(
-        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço tem de ser texto.`,
+        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço precisa ser texto.`,
       );
     }
     const trimmed = raw.trim();
@@ -318,7 +318,7 @@ function parseAddressParts(value: unknown): string | null {
         !(BRAZILIAN_UFS as readonly string[]).includes(uf)
       ) {
         throw new BadRequestException(
-          'O campo "estado (UF)" do endereço tem de ser uma UF válida (ex.: RN).',
+          'O campo "estado (UF)" do endereço precisa ser uma UF válida (ex.: RN).',
         );
       }
       parts.state = uf;
@@ -327,7 +327,7 @@ function parseAddressParts(value: unknown): string | null {
     const limit = ADDRESS_PART_LIMITS[key] as number;
     if (trimmed.length > limit) {
       throw new BadRequestException(
-        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço é demasiado longo (máx. ${limit}).`,
+        `O campo "${ADDRESS_PART_LABELS[key]}" do endereço é longo demais (máx. ${limit}).`,
       );
     }
     parts[key] = trimmed;
@@ -335,7 +335,7 @@ function parseAddressParts(value: unknown): string | null {
   const composed = composeTenantAddress(parts);
   if (composed !== null && composed.length > 500) {
     throw new BadRequestException(
-      'O endereço é demasiado longo (máx. 500 caracteres).',
+      'O endereço é longo demais (máx. 500 caracteres).',
     );
   }
   return composed;
@@ -351,7 +351,7 @@ export function validateUpdateTenantOrganizationInput(
   body: unknown,
 ): UpdateTenantOrganizationInput {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const record = body as Record<string, unknown>;
   for (const key of Object.keys(record)) {
@@ -461,13 +461,13 @@ export function validateCreateTenantGateDeviceInput(
   body: unknown,
 ): CreateGateDeviceInput {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-    throw new BadRequestException('O corpo do pedido tem de ser um objeto JSON.');
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
   }
   const record = { ...(body as Record<string, unknown>) };
   for (const key of Object.keys(record)) {
     if (!(CREATE_GATE_DEVICE_FIELDS as readonly string[]).includes(key)) {
       throw new BadRequestException(
-        `O campo "${key}" não é aceite no registo de módulo pelo painel do imóvel. ` +
+        `O campo "${key}" não é aceito no cadastro de módulo pelo painel do imóvel. ` +
           'Credenciais nunca vão no formulário (são da plataforma) e o imóvel vem sempre da sessão.',
       );
     }

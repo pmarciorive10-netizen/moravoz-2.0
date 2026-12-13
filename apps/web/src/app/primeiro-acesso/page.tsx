@@ -129,7 +129,7 @@ function PrimeiroAcessoForm() {
           que recebeu ou peça um novo convite.
         </div>
       ) : checking ? (
-        <p className="subtitle">A verificar o convite…</p>
+        <p className="subtitle">Verificando o convite…</p>
       ) : lookupFailed || !lookup ? (
         <div className="alert alert-error" role="alert">
           Convite inválido ou expirado. Peça um novo convite a quem o
@@ -186,7 +186,7 @@ function PrimeiroAcessoForm() {
               />
             </div>
             <p className="subtitle">
-              A senha tem de ter pelo menos {MIN_PASSWORD_LENGTH} carateres.
+              A senha precisa ter pelo menos {MIN_PASSWORD_LENGTH} caracteres.
             </p>
             <button type="submit" className="btn btn-primary" disabled={loading}>
               {loading ? 'Criando conta…' : 'Criar conta'}

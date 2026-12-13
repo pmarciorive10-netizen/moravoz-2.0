@@ -373,7 +373,7 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const socket = client as SocketWithCallData;
     const data = socket.data as CallSocketData | undefined;
     if (!data) {
-      return { ok: false, error: 'Ligação não autenticada.' };
+      return { ok: false, error: 'Conexão não autenticada.' };
     }
     const { callId } = (payload ?? {}) as { callId?: unknown };
     if (typeof callId !== 'string' || !callId) {
@@ -411,7 +411,7 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     const socket = client as SocketWithCallData;
     const data = socket.data as CallSocketData | undefined;
     if (!data) {
-      return { ok: false, error: 'Ligação não autenticada.' };
+      return { ok: false, error: 'Conexão não autenticada.' };
     }
     const { callId, type, data: signalData } = (payload ?? {}) as {
       callId?: unknown;

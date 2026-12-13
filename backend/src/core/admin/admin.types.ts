@@ -94,6 +94,12 @@ export const GATE_DEVICE_PROVIDERS = ['mqtt', 'tuya'] as const;
 
 export type GateDeviceProvider = (typeof GATE_DEVICE_PROVIDERS)[number];
 
+/** Rótulos pt-BR do provedor para texto visível (Relatório). */
+export const GATE_DEVICE_PROVIDER_LABELS: Record<GateDeviceProvider, string> = {
+  mqtt: 'MQTT',
+  tuya: 'Tuya',
+};
+
 export function isGateDeviceProvider(
   value: unknown,
 ): value is GateDeviceProvider {
@@ -122,6 +128,21 @@ export const EDITABLE_DEVICE_STATUSES = [
 ] as const;
 
 export type EditableDeviceStatus = (typeof EDITABLE_DEVICE_STATUSES)[number];
+
+/** Rótulos pt-BR do estado do módulo para texto visível (Relatório). */
+export const DEVICE_STATUS_LABELS: Record<string, string> = {
+  provisioning: 'em provisionamento',
+  active: 'ativo',
+  maintenance: 'em manutenção',
+  disabled: 'desativado',
+  revoked: 'revogado',
+};
+
+/** Rótulos pt-BR do estado do imóvel para texto visível (Relatório). */
+export const ORGANIZATION_STATUS_LABELS: Record<string, string> = {
+  active: 'ativo',
+  suspended: 'suspenso',
+};
 
 export function isEditableDeviceStatus(
   value: unknown,
@@ -457,14 +478,14 @@ function optionalTrimmedString(
     return null;
   }
   if (typeof value !== 'string') {
-    throw badRequest(`O campo "${field}" tem de ser texto.`);
+    throw badRequest(`O campo "${field}" precisa ser texto.`);
   }
   const trimmed = value.trim();
   if (trimmed.length === 0) {
     return null;
   }
   if (trimmed.length > maxLength) {
-    throw badRequest(`O campo "${field}" é demasiado longo (máx. ${maxLength}).`);
+    throw badRequest(`O campo "${field}" é longo demais (máx. ${maxLength}).`);
   }
   return trimmed;
 }
@@ -491,7 +512,7 @@ export function optionalImageUrl(value: unknown, field: string): string | null {
     return null;
   }
   if (typeof value !== 'string') {
-    throw badRequest(`O campo "${field}" tem de ser texto.`);
+    throw badRequest(`O campo "${field}" precisa ser texto.`);
   }
   const trimmed = value.trim();
   if (trimmed.length === 0) {
@@ -499,7 +520,7 @@ export function optionalImageUrl(value: unknown, field: string): string | null {
   }
   if (trimmed.length > IMAGE_URL_MAX_LENGTH) {
     throw badRequest(
-      `O campo "${field}" é demasiado longo (máx. ${IMAGE_URL_MAX_LENGTH}).`,
+      `O campo "${field}" é longo demais (máx. ${IMAGE_URL_MAX_LENGTH}).`,
     );
   }
   if (
@@ -508,7 +529,7 @@ export function optionalImageUrl(value: unknown, field: string): string | null {
     !IMAGE_DATA_URL_PATTERN.test(trimmed)
   ) {
     throw badRequest(
-      `O campo "${field}" tem de ser um URL (http/https) ou uma imagem embutida (JPEG, PNG, WebP ou GIF).`,
+      `O campo "${field}" precisa ser um URL (http/https) ou uma imagem embutida (JPEG, PNG, WebP ou GIF).`,
     );
   }
   return trimmed;
@@ -526,7 +547,7 @@ export function requiredTrimmedString(
   const trimmed = value.trim();
   if (trimmed.length < minLength || trimmed.length > maxLength) {
     throw badRequest(
-      `O campo "${field}" tem de ter entre ${minLength} e ${maxLength} caracteres.`,
+      `O campo "${field}" precisa ter entre ${minLength} e ${maxLength} caracteres.`,
     );
   }
   return trimmed;
@@ -543,7 +564,7 @@ function optionalNumber(
   }
   const parsed = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
-    throw badRequest(`O campo "${field}" tem de ser um número entre ${min} e ${max}.`);
+    throw badRequest(`O campo "${field}" precisa ser um número entre ${min} e ${max}.`);
   }
   return parsed;
 }
@@ -559,7 +580,7 @@ function optionalInteger(
   }
   const parsed = typeof value === 'number' ? value : Number(value);
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
-    throw badRequest(`O campo "${field}" tem de ser um inteiro entre ${min} e ${max}.`);
+    throw badRequest(`O campo "${field}" precisa ser um inteiro entre ${min} e ${max}.`);
   }
   return parsed;
 }
@@ -584,7 +605,7 @@ export function slugifyOrganizationName(name: string): string {
     .replace(/-+$/g, '');
   if (slug.length < 2) {
     throw badRequest(
-      'O nome do imóvel tem de ter pelo menos 2 letras ou números para gerar um identificador.',
+      'O nome do imóvel precisa ter pelo menos 2 letras ou números para gerar um identificador.',
     );
   }
   return slug;
@@ -619,7 +640,7 @@ function parseRegistrationContact(
   if (value === undefined || value === null) return null;
   if (typeof value === 'string' && value.trim() === '') return null;
   if (!isRecord(value)) {
-    throw badRequest(`O campo "${field}" tem de ser um objeto com "email".`);
+    throw badRequest(`O campo "${field}" precisa ser um objeto com "email".`);
   }
   if (typeof value.email !== 'string') {
     throw badRequest(`O campo "${field}" precisa de um email.`);
@@ -635,15 +656,15 @@ function parseRegistrationContact(
   let fullName: string | null = null;
   if (value.fullName !== undefined && value.fullName !== null) {
     if (typeof value.fullName !== 'string') {
-      throw badRequest(`O campo "nome" de "${field}" tem de ser texto.`);
+      throw badRequest(`O campo "nome" de "${field}" precisa ser texto.`);
     }
     fullName = value.fullName.trim();
     if (fullName.length === 0) fullName = null;
     if (fullName !== null && fullName.length < 2) {
-      throw badRequest(`O nome de "${field}" é demasiado curto.`);
+      throw badRequest(`O nome de "${field}" é curto demais.`);
     }
     if (fullName !== null && fullName.length > 160) {
-      throw badRequest(`O nome de "${field}" é demasiado longo (máx. 160).`);
+      throw badRequest(`O nome de "${field}" é longo demais (máx. 160).`);
     }
   }
   return { email, fullName: fullName ?? deriveFullNameFromEmail(email) };
@@ -656,7 +677,7 @@ function parseRegistrationContacts(
 ): ResidentRegistrationContactInput[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) {
-    throw badRequest(`O campo "${field}" tem de ser uma lista de emails.`);
+    throw badRequest(`O campo "${field}" precisa ser uma lista de emails.`);
   }
   if (value.length > MAX_REGISTRATION_CONTACTS) {
     throw badRequest(
@@ -679,12 +700,12 @@ function parseRegistrationContacts(
       item.unitCode !== null
     ) {
       if (typeof item.unitCode !== 'string' || item.unitCode.trim().length === 0) {
-        throw badRequest(`O campo "unidade" de "${field}" tem de ser texto.`);
+        throw badRequest(`O campo "unidade" de "${field}" precisa ser texto.`);
       }
       unitCode = item.unitCode.trim();
       if (unitCode.length > 64) {
         throw badRequest(
-          `O código da unidade em "${field}" é demasiado longo (máx. 64).`,
+          `O código da unidade em "${field}" é longo demais (máx. 64).`,
         );
       }
     }
@@ -702,32 +723,32 @@ export function validateCreateOrganizationInput(
   body: unknown,
 ): CreateOrganizationInput {
   if (!isRecord(body)) {
-    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+    throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
   }
   const name = requiredTrimmedString(body.name, 'nome', 2, 160);
   if (!isOrganizationType(body.type)) {
     throw badRequest(
-      'O campo "tipo" tem de ser "condominium", "residence" ou "seasonal_house".',
+      'O campo "tipo" precisa ser "condominium", "residence" ou "seasonal_house".',
     );
   }
   let plan: Plan = 'basic';
   if (body.plan !== undefined && body.plan !== null) {
     if (!isPlan(body.plan)) {
-      throw badRequest('O campo "plano" tem de ser "basic", "professional" ou "business".');
+      throw badRequest('O campo "plano" precisa ser "basic", "professional" ou "business".');
     }
     plan = body.plan;
   }
   const latitude = optionalNumber(body.latitude, 'latitude', -90, 90);
   const longitude = optionalNumber(body.longitude, 'longitude', -180, 180);
   if ((latitude === null) !== (longitude === null)) {
-    throw badRequest('A latitude e a longitude têm de ser informadas juntas.');
+    throw badRequest('A latitude e a longitude precisam ser informadas juntas.');
   }
   const documentNumber = optionalTrimmedString(body.documentNumber, 'documento', 32);
   if (
     documentNumber !== null &&
     !/^[0-9A-Za-z.-]{8,32}$/.test(documentNumber)
   ) {
-    throw badRequest('O campo "documento" tem de ter 8 a 32 caracteres (letras, números, "." ou "-").');
+    throw badRequest('O campo "documento" precisa ter 8 a 32 caracteres (letras, números, "." ou "-").');
   }
   const timezone = optionalTrimmedString(body.timezone, 'fuso horário', 64) ?? 'America/Sao_Paulo';
   // Pessoas a convidar na criação (passo 2): administrador + moradores.
@@ -752,7 +773,7 @@ export function validateCreateOrganizationInput(
     name,
     type: body.type,
     plan,
-    logoUrl: optionalImageUrl(body.logoUrl, 'logótipo'),
+    logoUrl: optionalImageUrl(body.logoUrl, 'logotipo'),
     address: optionalTrimmedString(body.address, 'endereço', 500),
     latitude,
     longitude,
@@ -769,7 +790,7 @@ export function validateUpdateOrganizationInput(
   body: unknown,
 ): UpdateOrganizationInput {
   if (!isRecord(body)) {
-    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+    throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
   }
   const patch: Mutable<UpdateOrganizationInput> = {};
   if (body.name !== undefined) {
@@ -777,12 +798,12 @@ export function validateUpdateOrganizationInput(
   }
   if (body.plan !== undefined) {
     if (!isPlan(body.plan)) {
-      throw badRequest('O campo "plano" tem de ser "basic", "professional" ou "business".');
+      throw badRequest('O campo "plano" precisa ser "basic", "professional" ou "business".');
     }
     patch.plan = body.plan;
   }
   if (body.logoUrl !== undefined) {
-    patch.logoUrl = optionalImageUrl(body.logoUrl, 'logótipo');
+    patch.logoUrl = optionalImageUrl(body.logoUrl, 'logotipo');
   }
   if (body.address !== undefined) {
     patch.address = optionalTrimmedString(body.address, 'endereço', 500);
@@ -801,7 +822,7 @@ export function validateUpdateOrganizationInput(
   }
   if (body.status !== undefined) {
     if (body.status !== 'active' && body.status !== 'suspended') {
-      throw badRequest('O campo "estado" tem de ser "active" ou "suspended".');
+      throw badRequest('O campo "estado" precisa ser "active" ou "suspended".');
     }
     patch.status = body.status;
   }
@@ -850,21 +871,21 @@ export function assertGateDeviceTuyaCoherence(input: {
   const tuyaSwitchCode = input.tuyaSwitchCode ?? null;
   if (input.provider === 'tuya') {
     if (input.deviceType !== 'tuya_switch') {
-      throw badRequest('Um módulo "tuya" tem de ter o tipo "tuya_switch".');
+      throw badRequest('Um módulo "tuya" precisa ter o tipo "tuya_switch".');
     }
     if (!tuyaDeviceId) {
       throw badRequest(
-        'Um módulo "tuya" tem de ter o "device id" da Tuya.',
+        'Um módulo "tuya" precisa ter o "device id" da Tuya.',
       );
     }
     if (!tuyaSwitchCode) {
       throw badRequest(
-        'Um módulo "tuya" tem de ter o canal Tuya ("switch_1" ou "switch_2").',
+        'Um módulo "tuya" precisa ter o canal Tuya ("switch_1" ou "switch_2").',
       );
     }
     if (tuyaSwitchCode !== `switch_${input.relayChannel}`) {
       throw badRequest(
-        'O canal Tuya tem de corresponder ao canal do relé (ex.: canal 1 → "switch_1").',
+        'O canal Tuya precisa corresponder ao canal do relé (ex.: canal 1 → "switch_1").',
       );
     }
     return;
@@ -883,7 +904,7 @@ export function validateCreateGateDeviceInput(
   body: unknown,
 ): CreateGateDeviceInput {
   if (!isRecord(body)) {
-    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+    throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
   }
   const name = requiredTrimmedString(body.name, 'nome', 2, 120);
   const hardwareUid = requiredTrimmedString(body.hardwareUid, 'identificador do hardware', 6, 64);
@@ -903,14 +924,14 @@ export function validateCreateGateDeviceInput(
   }
   if (!isActivationType(body.activationType)) {
     throw badRequest(
-      'O campo "tipo de acionamento" tem de ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
+      'O campo "tipo de acionamento" precisa ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
     );
   }
   let provider: GateDeviceProvider = 'mqtt';
   if (body.provider !== undefined && body.provider !== null) {
     if (!isGateDeviceProvider(body.provider)) {
       throw badRequest(
-        'O campo "provedor" tem de ser "mqtt" ou "tuya".',
+        'O campo "provedor" precisa ser "mqtt" ou "tuya".',
       );
     }
     provider = body.provider;
@@ -919,7 +940,7 @@ export function validateCreateGateDeviceInput(
   if (body.deviceType !== undefined && body.deviceType !== null) {
     if (!isDeviceType(body.deviceType)) {
       throw badRequest(
-        'O campo "tipo de módulo" tem de ser "esp32_relay", "esp32_intercom_bridge", "access_controller" ou "tuya_switch".',
+        'O campo "tipo de módulo" precisa ser "esp32_relay", "esp32_intercom_bridge", "access_controller" ou "tuya_switch".',
       );
     }
     deviceType = body.deviceType;
@@ -943,7 +964,7 @@ export function validateCreateGateDeviceInput(
   const tuyaSwitchCode = optionalTrimmedString(body.tuyaSwitchCode, 'canal Tuya', 16);
   if (tuyaSwitchCode !== null && !isTuyaSwitchCode(tuyaSwitchCode)) {
     throw badRequest(
-      'O campo "canal Tuya" tem de ser "switch_1", "switch_2" (ou outro "switch_N").',
+      'O campo "canal Tuya" precisa ser "switch_1", "switch_2" (ou outro "switch_N").',
     );
   }
   assertGateDeviceTuyaCoherence({
@@ -973,7 +994,7 @@ export function validateUpdateGateDeviceInput(
   body: unknown,
 ): UpdateGateDeviceInput {
   if (!isRecord(body)) {
-    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+    throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
   }
   const patch: Mutable<UpdateGateDeviceInput> = {};
   if (body.name !== undefined) {
@@ -982,7 +1003,7 @@ export function validateUpdateGateDeviceInput(
   if (body.provider !== undefined) {
     if (!isGateDeviceProvider(body.provider)) {
       throw badRequest(
-        'O campo "provedor" tem de ser "mqtt" ou "tuya".',
+        'O campo "provedor" precisa ser "mqtt" ou "tuya".',
       );
     }
     patch.provider = body.provider;
@@ -1000,7 +1021,7 @@ export function validateUpdateGateDeviceInput(
     const tuyaSwitchCode = optionalTrimmedString(body.tuyaSwitchCode, 'canal Tuya', 16);
     if (tuyaSwitchCode !== null && !isTuyaSwitchCode(tuyaSwitchCode)) {
       throw badRequest(
-        'O campo "canal Tuya" tem de ser "switch_1", "switch_2" (ou outro "switch_N").',
+        'O campo "canal Tuya" precisa ser "switch_1", "switch_2" (ou outro "switch_N").',
       );
     }
     patch.tuyaSwitchCode = tuyaSwitchCode;
@@ -1008,7 +1029,7 @@ export function validateUpdateGateDeviceInput(
   if (body.activationType !== undefined) {
     if (!isActivationType(body.activationType)) {
       throw badRequest(
-        'O campo "tipo de acionamento" tem de ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
+        'O campo "tipo de acionamento" precisa ser "dry_contact_pulse", "active_pulse" ou "ppa_motor".',
       );
     }
     patch.activationType = body.activationType;
@@ -1029,7 +1050,7 @@ export function validateUpdateGateDeviceInput(
   if (body.status !== undefined) {
     if (!isEditableDeviceStatus(body.status)) {
       throw badRequest(
-        'O campo "estado" tem de ser "provisioning", "active", "maintenance" ou "disabled".',
+        'O campo "estado" precisa ser "provisioning", "active", "maintenance" ou "disabled".',
       );
     }
     patch.status = body.status;
@@ -1042,14 +1063,14 @@ export function validateUpdateGateDeviceInput(
 
 export function validateCreateUnitInput(body: unknown): CreateUnitInput {
   if (!isRecord(body)) {
-    throw badRequest('O corpo do pedido tem de ser um objeto JSON.');
+    throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
   }
   const code = requiredTrimmedString(body.code, 'código da unidade', 1, 40);
   let unitType: UnitType = 'apartment';
   if (body.unitType !== undefined && body.unitType !== null) {
     if (!isUnitType(body.unitType)) {
       throw badRequest(
-        'O campo "tipo de unidade" tem de ser "apartment", "house", "lot", "commercial_room" ou "common_area".',
+        'O campo "tipo de unidade" precisa ser "apartment", "house", "lot", "commercial_room" ou "common_area".',
       );
     }
     unitType = body.unitType;

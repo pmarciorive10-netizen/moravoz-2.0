@@ -68,7 +68,7 @@ export default function EsqueciSenhaPage() {
         <h1>Esqueci a senha</h1>
         {sent ? (
           <div className="alert alert-info" role="status">
-            Se o email existir na plataforma, vais receber as instruções
+            Se o email existir na plataforma, você vai receber as instruções
             para redefinir a senha.
           </div>
         ) : (

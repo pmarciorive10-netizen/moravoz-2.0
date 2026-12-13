@@ -208,7 +208,7 @@ export function AccessCodesSection({ token, unitId }: AccessCodesSectionProps) {
       setFormError(
         unitLookupDone
           ? 'Não foi possível identificar a unidade desta casa para criar o código. Fale com o suporte MoraVoz.'
-          : 'Aguarde um instante e tente de novo — ainda estamos identificando a unidade da casa.',
+          : 'Aguarde um instante e tente novamente — ainda estamos identificando a unidade da casa.',
       );
       return;
     }
@@ -242,7 +242,7 @@ export function AccessCodesSection({ token, unitId }: AccessCodesSectionProps) {
         await loadCodes();
         return;
       }
-      setFormError('Não foi possível criar o código. Tente de novo.');
+      setFormError('Não foi possível criar o código. Tente novamente.');
     } finally {
       setCreating(false);
     }
@@ -259,7 +259,7 @@ export function AccessCodesSection({ token, unitId }: AccessCodesSectionProps) {
         setAllowed(false);
         return;
       }
-      setActionError('Não foi possível revogar o código. Tente de novo.');
+      setActionError('Não foi possível revogar o código. Tente novamente.');
     } finally {
       setRevokingId(null);
     }

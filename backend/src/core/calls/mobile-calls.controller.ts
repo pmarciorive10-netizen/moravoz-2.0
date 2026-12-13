@@ -32,7 +32,7 @@ function parseHistoryLimit(limitRaw: string | undefined): number {
   const parsed = Number(limitRaw);
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_HISTORY_LIMIT) {
     throw new BadRequestException(
-      'O limite do histórico tem de ser um número inteiro entre 1 e 100.',
+      'O limite do histórico precisa ser um número inteiro entre 1 e 100.',
     );
   }
   return parsed;

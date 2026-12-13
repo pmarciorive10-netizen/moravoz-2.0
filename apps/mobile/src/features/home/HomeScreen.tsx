@@ -273,7 +273,7 @@ const NOTIFICATION_OUTCOME_LABELS: Record<
   MobileNotification['outcome'],
   string
 > = {
-  ringing: 'A tocar',
+  ringing: 'Tocando',
   answered: 'Atendida',
   missed: 'Perdida',
   canceled: 'Cancelada',
@@ -683,7 +683,7 @@ export function HomeScreen({
         if (!cancelled) {
           setError(
             err instanceof ApiTimeoutError
-              ? 'O servidor demorou demais para responder. Verifique a ligação e tente de novo.'
+              ? 'O servidor demorou demais para responder. Verifique a conexão e tente novamente.'
               : 'Não foi possível carregar os dados da sessão.',
           );
         }
@@ -1025,7 +1025,7 @@ export function HomeScreen({
           }
         />
         <Text style={styles.heroStatusText}>
-          {signalingConnected ? 'Sistema Online' : 'A ligar ao servidor…'}
+          {signalingConnected ? 'Sistema Online' : 'Conectando ao servidor…'}
         </Text>
       </View>
     </>
@@ -1136,9 +1136,9 @@ export function HomeScreen({
             {fullScreenIntentBlocked ? (
               <View style={styles.warningBox}>
                 <Text style={styles.warningText}>
-                  Para a chamada abrir em ecrã inteiro com o app fechado e
+                  Para a chamada abrir em tela cheia com o app fechado e
                   os botões Atender/Recusar aparecerem na notificação,
-                  ative as notificações de ecrã inteiro nas definições do
+                  ative as notificações em tela cheia nas configurações do
                   aparelho.
                 </Text>
                 <Pressable
@@ -1146,7 +1146,7 @@ export function HomeScreen({
                   onPress={() => openFullScreenIntentSettings()}
                 >
                   <Text style={styles.buttonSecondaryText}>
-                    Abrir definições
+                    Abrir configurações
                   </Text>
                 </Pressable>
               </View>
@@ -1324,7 +1324,7 @@ export function HomeScreen({
                       <View style={styles.homeCardTitleBlock}>
                         <Text style={styles.homeGateTitle}>Visitante</Text>
                         <Text style={styles.homeGateSubtitle}>
-                          Cria um link para o visitante abrir o portão sem
+                          Crie um link para o visitante abrir o portão sem
                           chamada.
                         </Text>
                       </View>
@@ -1421,7 +1421,7 @@ export function HomeScreen({
               </Text>
             ) : calls.length === 0 ? (
               <Text style={styles.bodyText}>
-                Nenhuma chamada registada.
+                Nenhuma chamada registrada.
               </Text>
             ) : (
               <View style={styles.homeListCard}>
@@ -1547,7 +1547,7 @@ export function HomeScreen({
                     onPress={() => openFullScreenIntentSettings()}
                   >
                     <Text style={styles.buttonSecondaryText}>
-                      Abrir definições de ecrã inteiro
+                      Abrir configurações de tela cheia
                     </Text>
                   </Pressable>
                 ) : null}

@@ -906,7 +906,7 @@ export async function registerPushToken(
       throw new ApiError(
         res.status,
         body,
-        `Registo do token push falhou (HTTP ${res.status}).`,
+        `Registro do token push falhou (HTTP ${res.status}).`,
       );
     }
   });

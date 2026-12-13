@@ -54,7 +54,7 @@ export class GuestRateLimiter {
     );
     if (timestamps.length >= this.maxRequests) {
       throw new HttpException(
-        'Muitos pedidos. Tente novamente mais tarde.',
+        'Muitas tentativas. Tente novamente mais tarde.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }

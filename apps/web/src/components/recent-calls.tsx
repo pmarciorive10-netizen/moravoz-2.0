@@ -60,7 +60,7 @@ export function RecentCallsList({
     );
   }
   if (calls.length === 0) {
-    return <p className="subtitle">Ainda não há chamadas registadas.</p>;
+    return <p className="subtitle">Ainda não há chamadas registradas.</p>;
   }
 
   return (

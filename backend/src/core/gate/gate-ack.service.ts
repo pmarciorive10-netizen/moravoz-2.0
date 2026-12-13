@@ -60,7 +60,7 @@ export class GateAckService {
     } catch (error) {
       this.logger.warn(
         'GateAckService',
-        'Falha ao registar o ack do portão (ack ignorado).',
+        'Falha ao registrar o ack do portão (ack ignorado).',
         { commandId: ack.commandId, tenantId: ack.tenantId },
       );
       return false;
@@ -133,7 +133,7 @@ export class GateAckService {
         // Ack duplicado (o módulo reenviou): já está registado.
         this.logger.info(
           'GateAckService',
-          'Ack duplicado do portão (já registado, ignorado).',
+          'Ack duplicado do portão (já registrado, ignorado).',
           { commandId: ack.commandId, tenantId: ack.tenantId },
         );
         return false;
@@ -150,7 +150,7 @@ export class GateAckService {
     );
     this.logger.info(
       'GateAckService',
-      'Ack do portão registado (device_ack).',
+      'Ack do portão registrado (device_ack).',
       {
         commandId: ack.commandId,
         tenantId: ack.tenantId,

@@ -139,7 +139,7 @@ function parseAuthJwtConfig(env: NodeJS.ProcessEnv, issues: string[]): AuthJwtCo
         const jwk = parsed as Record<string, unknown>;
         if ('d' in jwk) {
           issues.push(
-            'AUTH_JWT_PUBLIC_JWK não pode conter o campo privado "d" (utilize apenas a JWK pública)',
+            'AUTH_JWT_PUBLIC_JWK não pode conter o campo privado "d" (use apenas a JWK pública)',
           );
         }
         if (jwk['kty'] !== 'OKP' || jwk['crv'] !== 'Ed25519') {
@@ -333,7 +333,7 @@ function parseTuyaConfig(
     )
   ) {
     issues.push(
-      'TUYA_ENDPOINT tem de ser um host oficial da OpenAPI da Tuya (ex.: https://openapi.tuyaus.com)',
+      'TUYA_ENDPOINT precisa ser um host oficial da OpenAPI da Tuya (ex.: https://openapi.tuyaus.com)',
     );
   }
 
@@ -399,7 +399,7 @@ function parseMqttConfig(
     } else {
       if (parsed.username || parsed.password) {
         issues.push(
-          'MQTT_BROKER_URL não pode conter credenciais (utilize MQTT_USERNAME e MQTT_PASSWORD)',
+          'MQTT_BROKER_URL não pode conter credenciais (use MQTT_USERNAME e MQTT_PASSWORD)',
         );
       }
       if (parsed.protocol === 'mqtts:' || parsed.protocol === 'wss:') {
@@ -452,12 +452,12 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
     const normalizedDbUser = dbUser.toLowerCase();
     if (FORBIDDEN_APP_RUNTIME_ROLES.has(normalizedDbUser)) {
       issues.push(
-        'DATABASE_USER não pode usar role privilegiada ou administrativa (utilize moravoz_app)',
+        'DATABASE_USER não pode usar role privilegiada ou administrativa (use moravoz_app)',
       );
     }
     if (rawNodeEnv === 'production' && normalizedDbUser === 'postgres') {
       issues.push(
-        'DATABASE_USER não pode utilizar superusuário "postgres" em ambiente de produção',
+        'DATABASE_USER não pode usar o superusuário "postgres" em ambiente de produção',
       );
     }
   }
@@ -470,7 +470,7 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
     (rawSslMode === 'disable' || rawSslMode === 'prefer')
   ) {
     issues.push(
-      'DATABASE_SSL_MODE não pode ser "disable" nem "prefer" em ambiente de produção (utilize verify-full ou verify-ca)',
+      'DATABASE_SSL_MODE não pode ser "disable" nem "prefer" em ambiente de produção (use verify-full ou verify-ca)',
     );
   }
 
@@ -524,7 +524,7 @@ export function validateBackendEnv(env: NodeJS.ProcessEnv = process.env): AppCon
       }
       if (rawNodeEnv === 'production' && normalizedGlobalUser === 'postgres') {
         issues.push(
-          'GLOBAL_ADMIN_DATABASE_USER não pode utilizar superusuário "postgres" em ambiente de produção',
+          'GLOBAL_ADMIN_DATABASE_USER não pode usar o superusuário "postgres" em ambiente de produção',
         );
       }
 

@@ -337,7 +337,7 @@ export default function PainelPage() {
         // Sem serviço de email configurado, o link é a única via: mostra-se
         // uma vez, nesta sessão, para partilhar manualmente.
         setRevealedInvitation(created);
-        setInvitationNotice('Convite criado. O email não foi enviado — partilhe o link abaixo.');
+        setInvitationNotice('Convite criado. O email não foi enviado — compartilhe o link abaixo.');
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -384,7 +384,7 @@ export default function PainelPage() {
       } else {
         setRevealedInvitation(resent);
         setInvitationNotice(
-          'Convite reenviado. O email não foi enviado — partilhe o link novo abaixo. O link antigo deixou de funcionar.',
+          'Convite reenviado. O email não foi enviado — compartilhe o link novo abaixo. O link antigo deixou de funcionar.',
         );
       }
     } catch (err) {
@@ -522,7 +522,7 @@ export default function PainelPage() {
             <div className="actions-row">
               {canInvite ? (
                 <Link href="/painel/gestao" className="btn btn-secondary">
-                  Gerir o imóvel (moradores, módulos, QR e códigos)
+                  Gerenciar o imóvel (moradores, módulos, QR e códigos)
                 </Link>
               ) : null}
               <Link href="/painel/conta" className="btn btn-secondary">
@@ -656,8 +656,8 @@ export default function PainelPage() {
               </ul>
             )}
             <p className="subtitle">
-              Os pedidos chegam aqui quando um visitante envia o nome na
-              página de convidados. O morador atende a chamada no
+              Os pedidos chegam aqui quando um visitante chama uma
+              unidade pelo QR da entrada. O morador atende a chamada no
               aplicativo do celular.
             </p>
 
@@ -686,7 +686,7 @@ export default function PainelPage() {
                       </b>
                       <br />
                       O email não foi enviado (serviço de email não
-                      configurado). Este link só aparece uma vez — partilhe-o
+                      configurado). Este link só aparece uma vez — compartilhe-o
                       agora.
                     </div>
                     <p style={{ overflowWrap: 'anywhere' }}>
@@ -864,9 +864,9 @@ export default function PainelPage() {
                         <p className="subtitle">{unitsError}</p>
                       ) : units.length === 0 ? (
                         <p className="subtitle">
-                          Ainda não há unidades registadas neste condomínio
+                          Ainda não há unidades cadastradas neste condomínio
                           — o morador só pode ser convidado depois de
-                          registar a unidade.
+                          cadastrar a unidade.
                         </p>
                       ) : null}
                     </div>

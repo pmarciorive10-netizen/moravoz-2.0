@@ -13,7 +13,7 @@ import type { QueryResult } from 'pg';
 import { AuthSessionService } from '../auth/auth-session.service';
 import { AuthTokenService } from '../auth/auth-token.service';
 import { InvalidAuthTokenError } from '../auth/auth.errors';
-import type { MembershipRole } from '../auth/auth.types';
+import { roleLabel, type MembershipRole } from '../auth/auth.types';
 import { hashPassword } from '../auth/password-hash';
 import { DatabaseAccessService } from '../database/database-access.service';
 import type { QueryExecutor } from '../database/database.types';
@@ -454,7 +454,7 @@ export class InvitationService {
           entityName: created.view.fullName,
           details:
             `${created.organizationName} · ${created.view.fullName} ` +
-            `(${created.view.email}) — ${created.view.role}` +
+            `(${created.view.email}) — ${roleLabel(created.view.role)}` +
             (created.view.unitCode
               ? ` · unidade ${created.view.unitCode}`
               : ''),
@@ -522,7 +522,7 @@ export class InvitationService {
             entityName: revoked.fullName,
             details:
               `${revoked.organizationName} · ${revoked.fullName} ` +
-              `(${revoked.email}) — ${revoked.role}` +
+              `(${revoked.email}) — ${roleLabel(revoked.role)}` +
               (revoked.unitCode ? ` · unidade ${revoked.unitCode}` : ''),
           });
         }
@@ -571,7 +571,7 @@ export class InvitationService {
           entityName: resent.view.fullName,
           details:
             `${resent.organizationName} · ${resent.view.fullName} ` +
-            `(${resent.view.email}) — ${resent.view.role}` +
+            `(${resent.view.email}) — ${roleLabel(resent.view.role)}` +
             (resent.view.unitCode
               ? ` · unidade ${resent.view.unitCode}`
               : '') +
@@ -1320,7 +1320,7 @@ export class InvitationService {
       );
       user = inserted.rows[0] ?? null;
       if (!user) {
-        throw new NotFoundException('Não foi possível criar o utilizador.');
+        throw new NotFoundException('Não foi possível criar o usuário.');
       }
     }
 
@@ -1791,7 +1791,7 @@ export class InvitationService {
         resent.view.id,
         resent.view.fullName,
         `${resent.organizationName} · ${resent.view.fullName} ` +
-          `(${resent.view.email}) — ${resent.view.role}` +
+          `(${resent.view.email}) — ${roleLabel(resent.view.role)}` +
           (resent.view.unitCode
             ? ` · unidade ${resent.view.unitCode}`
             : '') +
@@ -1867,7 +1867,7 @@ export class InvitationService {
 
 function requireOrganizationId(organizationId: string): string {
   if (!STANDARD_UUID_REGEX.test(organizationId)) {
-    throw new BadRequestException('Identificador de empresa inválido.');
+    throw new BadRequestException('Identificador de imóvel inválido.');
   }
   return organizationId.toLowerCase();
 }

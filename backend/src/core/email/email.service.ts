@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { roleLabel } from '../auth/auth.types';
+
 /**
  * Resultado de um envio de email. `sent: false` significa que o email
  * NÃO saiu — o chamador (convite / reset) continua na mesma e devolve
@@ -121,18 +123,18 @@ export class EmailService {
     const text =
       `Olá ${input.toFullName},\n\n` +
       `${input.invitedByName} convidou você para ${input.organizationName} no MoraVoz ` +
-      `(papel: ${input.role}).\n\n` +
+      `(papel: ${roleLabel(input.role)}).\n\n` +
       `${actionText}\n\n` +
       `O link é válido por ${input.validDays} dias. Depois disso, peça um novo convite.\n\n` +
-      `Se não estava à espera deste convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
+      `Se você não estava esperando este convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
     const html =
       `<p>Olá ${escapeHtml(input.toFullName)},</p>` +
       `<p>${escapeHtml(input.invitedByName)} convidou você para ` +
       `<strong>${escapeHtml(input.organizationName)}</strong> no MoraVoz ` +
-      `(papel: ${escapeHtml(input.role)}).</p>` +
+      `(papel: ${escapeHtml(roleLabel(input.role))}).</p>` +
       `${actionHtml}` +
       `<p>O link é válido por ${input.validDays} dias. Depois disso, peça um novo convite.</p>` +
-      `<p>Se não estava à espera deste convite, ignore este email.</p>` +
+      `<p>Se você não estava esperando este convite, ignore este email.</p>` +
       `<p>MoraVoz — Sua casa sempre ao seu alcance.</p>`;
     return this.send({ toEmail: input.toEmail, subject, text, html });
   }
@@ -184,7 +186,7 @@ export class EmailService {
       `Você foi convidado para ${input.organizationName} (unidade ${input.unitCode}) no MoraVoz.\n\n` +
       `Para abrir o portão, abra este link:\n${input.guestLinkUrl}\n\n` +
       `O link é válido de ${validity}. Depois disso, peça um novo link a quem convidou você.\n\n` +
-      `Se não estava à espera deste convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
+      `Se você não estava esperando este convite, ignore este email.\n\nMoraVoz — Sua casa sempre ao seu alcance.`;
     const html =
       `<p>Olá ${escapeHtml(input.visitorName)},</p>` +
       `<p>Você foi convidado para <strong>${escapeHtml(input.organizationName)}</strong> ` +
@@ -192,7 +194,7 @@ export class EmailService {
       `<p>Para abrir o portão, abra este link:</p>` +
       `<p><a href="${escapeHtml(input.guestLinkUrl)}">${escapeHtml(input.guestLinkUrl)}</a></p>` +
       `<p>O link é válido de <strong>${escapeHtml(validity)}</strong>. Depois disso, peça um novo link a quem convidou você.</p>` +
-      `<p>Se não estava à espera deste convite, ignore este email.</p>` +
+      `<p>Se você não estava esperando este convite, ignore este email.</p>` +
       `<p>MoraVoz — Sua casa sempre ao seu alcance.</p>`;
     return this.send({ toEmail: input.toEmail, subject, text, html });
   }

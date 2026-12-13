@@ -515,7 +515,7 @@ export default function AddressPicker({
                 aria-label="Pesquisar endereço no mapa"
               />
               {status === 'loading' ? (
-                <p className="owner-hint">A carregar o mapa…</p>
+                <p className="owner-hint">Carregando o mapa…</p>
               ) : null}
               {status === 'error' ? (
                 <p className="owner-hint">

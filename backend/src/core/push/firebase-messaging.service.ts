@@ -273,7 +273,7 @@ export class FirebaseMessagingService {
     } catch {
       this.logger.warn(
         'FirebaseMessaging',
-        'Não foi possível iniciar o Firebase Admin (service account inválida ou ficheiro em falta): as chamadas recebidas chegam só por Socket.IO, sem notificação com o app fechado.',
+        'Não foi possível iniciar o Firebase Admin (service account inválida ou arquivo ausente): as chamadas recebidas chegam só por Socket.IO, sem notificação com o app fechado.',
       );
       this.messagingClient = null;
       return null;

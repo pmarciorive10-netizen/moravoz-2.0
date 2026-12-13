@@ -917,13 +917,19 @@ export function auditActorRoleLabel(role: string): string {
     case 'global_admin':
       return 'Administrador global';
     case 'org_admin':
-      return 'Administrador do imóvel';
+      return 'Administrador da organização';
     case 'syndic':
       return 'Síndico';
     case 'technician':
       return 'Técnico';
     case 'resident_owner':
-      return 'Morador-proprietário';
+      return 'Morador proprietário';
+    case 'resident':
+      return 'Morador';
+    case 'doorman':
+      return 'Porteiro';
+    case 'dependent':
+      return 'Dependente';
     default:
       return role;
   }
@@ -1413,7 +1419,7 @@ export type InvitationRole =
 
 export const INVITATION_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendente',
-  accepted: 'Aceite',
+  accepted: 'Aceito',
   revoked: 'Revogado',
   expired: 'Expirado',
 };

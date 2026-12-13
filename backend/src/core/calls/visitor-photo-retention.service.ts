@@ -118,7 +118,7 @@ export class VisitorPhotoRetentionService
       if (deleted > 0) {
         this.logger.info(
           'VisitorPhotoRetentionService',
-          `Retenção da foto do visitante: ${deleted} foto(s) com mais de ${VISITOR_PHOTO_RETENTION_DAYS} dias apagada(s); registos das chamadas mantidos.`,
+          `Retenção da foto do visitante: ${deleted} foto(s) com mais de ${VISITOR_PHOTO_RETENTION_DAYS} dias apagada(s); registros das chamadas mantidos.`,
         );
       }
       return deleted;

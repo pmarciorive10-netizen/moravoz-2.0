@@ -107,7 +107,7 @@ export function validateLoginInput(body: unknown): LoginInput {
   let normalizedTenantId: TenantId | null = null;
   if (tenantId !== undefined && tenantId !== null) {
     if (typeof tenantId !== 'string' || !STANDARD_UUID_REGEX.test(tenantId.trim())) {
-      throw new BadRequestException('Identificador de empresa (tenantId) inválido.');
+      throw new BadRequestException('Identificador de imóvel (tenantId) inválido.');
     }
     normalizedTenantId = tenantId.trim().toLowerCase();
   }
@@ -366,7 +366,7 @@ export class AuthLoginService {
     } catch {
       this.logger.warn(
         'AuthLoginService',
-        'Falha ao atualizar last_login_at / registar refresh token após login com sucesso',
+        'Falha ao atualizar last_login_at / registrar o refresh token após login com sucesso',
       );
     }
 

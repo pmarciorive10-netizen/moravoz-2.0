@@ -105,7 +105,7 @@ export function validateChangePasswordInput(
     newPassword.length > MAX_PASSWORD_LENGTH
   ) {
     throw new BadRequestException(
-      `A nova senha tem de ter entre ${MIN_PASSWORD_LENGTH} e ${MAX_PASSWORD_LENGTH} caracteres.`,
+      `A nova senha precisa ter entre ${MIN_PASSWORD_LENGTH} e ${MAX_PASSWORD_LENGTH} caracteres.`,
     );
   }
 
@@ -140,7 +140,7 @@ export function validateUpdateProfileInput(body: unknown): UpdateProfileInput {
   const trimmed = name.trim();
   if (trimmed.length < MIN_NAME_LENGTH || trimmed.length > MAX_NAME_LENGTH) {
     throw new BadRequestException(
-      `O nome tem de ter entre ${MIN_NAME_LENGTH} e ${MAX_NAME_LENGTH} caracteres.`,
+      `O nome precisa ter entre ${MIN_NAME_LENGTH} e ${MAX_NAME_LENGTH} caracteres.`,
     );
   }
   return { name: trimmed };

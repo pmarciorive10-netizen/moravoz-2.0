@@ -25,6 +25,26 @@ export function isMembershipRole(value: unknown): value is MembershipRole {
 }
 
 /**
+ * Rótulos pt-BR dos papéis para texto visível ao usuário (email de
+ * convite, detalhes do Relatório). O valor guardado continua sendo o
+ * código (`resident`, `org_admin`, …) — só a exibição muda.
+ */
+export const ROLE_LABELS: Record<string, string> = {
+  global_admin: 'Administrador global',
+  org_admin: 'Administrador da organização',
+  syndic: 'Síndico',
+  doorman: 'Porteiro',
+  technician: 'Técnico',
+  resident_owner: 'Morador proprietário',
+  resident: 'Morador',
+  dependent: 'Dependente',
+};
+
+export function roleLabel(role: string): string {
+  return ROLE_LABELS[role] ?? role;
+}
+
+/**
  * Papel do proprietário (administrador global MoraVoz). NÃO é um papel
  * de `organization_memberships`: o dono não tem vínculo com nenhuma
  * organização. Um token com este papel tem `tenant_id` ausente e

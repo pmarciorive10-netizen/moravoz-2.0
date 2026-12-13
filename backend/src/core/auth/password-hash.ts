@@ -129,7 +129,7 @@ export function isSupportedPasswordHashFormat(storedHash: unknown): boolean {
 
 function assertPlainPassword(plainPassword: unknown): asserts plainPassword is string {
   if (typeof plainPassword !== 'string' || plainPassword.length === 0) {
-    throw new TypeError('A senha tem de ser uma string não vazia.');
+    throw new TypeError('A senha precisa ser uma string não vazia.');
   }
   if (plainPassword.length > MAX_PLAIN_PASSWORD_LENGTH) {
     throw new RangeError(

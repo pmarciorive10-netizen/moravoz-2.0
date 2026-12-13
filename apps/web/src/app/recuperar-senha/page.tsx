@@ -102,7 +102,7 @@ function RecuperarSenhaForm() {
             />
           </div>
           <p className="subtitle">
-            A senha tem de ter pelo menos {MIN_PASSWORD_LENGTH} carateres.
+            A senha precisa ter pelo menos {MIN_PASSWORD_LENGTH} caracteres.
           </p>
           <button type="submit" className="btn btn-primary" disabled={loading}>
             {loading ? 'Redefinindo…' : 'Redefinir senha'}

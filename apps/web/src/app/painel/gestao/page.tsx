@@ -10,6 +10,7 @@ import {
   AUDIT_ACTION_LABELS,
   auditActorRoleLabel,
   ORGANIZATION_TYPE_LABELS,
+  PLAN_LABELS,
   accessCodeStatusLabel,
   createMobileAccessCode,
   createTenantGateDevice,
@@ -235,8 +236,8 @@ function QrSection({
         .replace(/^-|-$/g, '') || 'acesso';
     const fileName = `qr-${slug}.png`;
     const message = link
-      ? `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR ou abra o link: ${link}`
-      : `QR de acesso — ${qrCaption}. Aponte a câmara do telemóvel para o QR.`;
+      ? `QR de acesso — ${qrCaption}. Aponte a câmera do celular para o QR ou abra o link: ${link}`
+      : `QR de acesso — ${qrCaption}. Aponte a câmera do celular para o QR.`;
     try {
       const blob = await (await fetch(qrImage)).blob();
       const file = new File([blob], fileName, { type: 'image/png' });
@@ -270,7 +271,7 @@ function QrSection({
     anchor.href = qrImage;
     anchor.download = fileName;
     anchor.click();
-    setShareNote('A imagem do QR foi descarregada — anexe-a na conversa do WhatsApp.');
+    setShareNote('A imagem do QR foi baixada — anexe-a na conversa do WhatsApp.');
   }
 
   return (
@@ -318,12 +319,12 @@ function QrSection({
             <b>{qrCaption}</b>
             <br />
             <span className="subtitle">
-              Aponte a câmara do telemóvel para o QR.
+              Aponte a câmera do celular para o QR.
             </span>
           </p>
         </div>
       ) : link ? (
-        <p>A gerar a imagem do QR…</p>
+        <p>Gerando a imagem do QR…</p>
       ) : (
         <>
           {existsText ? (
@@ -387,6 +388,8 @@ function deviceStatusLabel(status: string): string {
 function memberStatusLabel(status: string): string {
   if (status === 'active') return 'Ativo';
   if (status === 'invited') return 'Convite pendente';
+  if (status === 'suspended') return 'Suspenso';
+  if (status === 'revoked') return 'Revogado';
   return status;
 }
 
@@ -516,7 +519,7 @@ export default function TenantPanelPage() {
         sessionData.role !== 'technician'
       ) {
         setError(
-          'Só o administrador, o síndico ou o técnico do imóvel pode gerir o imóvel.',
+          'Só o administrador, o síndico ou o técnico do imóvel pode gerenciar o imóvel.',
         );
         return;
       }
@@ -664,11 +667,11 @@ export default function TenantPanelPage() {
       setEditAddressParts(parseAddress(updated.address ?? ''));
       setEditPhotoUrl(updated.entrancePhotoUrl ?? '');
       setOrgNotice(
-        'Dados do imóvel guardados. O nome e a foto já aparecem no app do morador e na página do visitante.',
+        'Dados do imóvel salvos. O nome e a foto já aparecem no app do morador e na página do visitante.',
       );
     } catch (err: unknown) {
       setOrgError(
-        apiErrorMessage(err, 'Não foi possível guardar os dados do imóvel.'),
+        apiErrorMessage(err, 'Não foi possível salvar os dados do imóvel.'),
       );
     } finally {
       setSavingOrg(false);
@@ -719,7 +722,7 @@ export default function TenantPanelPage() {
       setInvitationNotice(
         created.emailSent
           ? `Convite enviado para ${created.email}.`
-          : `Convite criado para ${created.email} — partilhe o link abaixo, porque o email não foi enviado.`,
+          : `Convite criado para ${created.email} — compartilhe o link abaixo, porque o email não foi enviado.`,
       );
       setInvName('');
       setInvEmail('');
@@ -757,7 +760,7 @@ export default function TenantPanelPage() {
       setInvitationNotice(
         resent.emailSent
           ? `Convite reenviado por email para ${resent.email}. O link antigo deixou de funcionar.`
-          : `Convite reenviado para ${resent.email} — partilhe o link novo abaixo, porque o email não foi enviado. O link antigo deixou de funcionar.`,
+          : `Convite reenviado para ${resent.email} — compartilhe o link novo abaixo, porque o email não foi enviado. O link antigo deixou de funcionar.`,
       );
     } catch (err: unknown) {
       setInvitationActionError(
@@ -807,7 +810,7 @@ export default function TenantPanelPage() {
     if (!token) return;
     if (
       !window.confirm(
-        `Remover ${member.fullName} deste imóvel? O acesso é cortado de imediato (app, chamadas e portão). O histórico de visitas e chamadas fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
+        `Remover ${member.fullName} deste imóvel? O acesso é cortado imediatamente (app, chamadas e portão). O histórico de visitas e chamadas fica guardado, e convidar o mesmo email outra vez volta a dar acesso.`,
       )
     ) {
       return;
@@ -893,7 +896,7 @@ export default function TenantPanelPage() {
       setDevTuyaDeviceId('');
       setDevWifi('');
       setDeviceNotice(
-        `Módulo “${created.name}” (${created.deviceCode}) registado e já ativo. ` +
+        `Módulo “${created.name}” (${created.deviceCode}) cadastrado e já ativo. ` +
           'Já pode ser o módulo padrão de um ponto QR abaixo; a ativação é feita pelo dono do MoraVoz.',
       );
       // A contagem de módulos do resumo muda — reler o imóvel.
@@ -904,7 +907,7 @@ export default function TenantPanelPage() {
       }
     } catch (err: unknown) {
       setDeviceError(
-        apiErrorMessage(err, 'Não foi possível registar o módulo.'),
+        apiErrorMessage(err, 'Não foi possível cadastrar o módulo.'),
       );
     } finally {
       setSavingDevice(false);
@@ -917,7 +920,7 @@ export default function TenantPanelPage() {
     if (
       qrLink &&
       !window.confirm(
-        'Gerar um novo QR? O QR atual deixa de funcionar e tem de imprimir um QR novo.',
+        'Gerar um novo QR? O QR atual deixa de funcionar e precisa imprimir um QR novo.',
       )
     ) {
       return;
@@ -960,7 +963,7 @@ export default function TenantPanelPage() {
       );
     } catch {
       setError(
-        'O QR foi gerado, mas não foi possível guardá-lo para enviar depois — gere um novo QR quando quiser enviá-lo.',
+        'O QR foi gerado, mas não foi possível salvá-lo para enviar depois — gere um novo QR quando quiser enviá-lo.',
       );
     }
   }, []);
@@ -1156,13 +1159,13 @@ export default function TenantPanelPage() {
                 </li>
                 {org.address ? (
                   <li>
-                    <span className="label">Morada</span>
+                    <span className="label">Endereço</span>
                     <span className="value">{org.address}</span>
                   </li>
                 ) : null}
                 <li>
                   <span className="label">Plano</span>
-                  <span className="value">{org.plan}</span>
+                  <span className="value">{PLAN_LABELS[org.plan] ?? org.plan}</span>
                 </li>
                 <li>
                   <span className="label">Unidades</span>
@@ -1230,14 +1233,14 @@ export default function TenantPanelPage() {
                 className="btn btn-primary"
                 disabled={savingOrg}
               >
-                {savingOrg ? 'Guardando…' : 'Guardar dados do imóvel'}
+                {savingOrg ? 'Salvando…' : 'Salvar dados do imóvel'}
               </button>
             </form>
 
             <h2>Moradores · {members.length}</h2>
             <p>
               Quem vive no imóvel e quem já foi convidado. Remover um
-              morador corta o acesso de imediato e mantém o
+              morador corta o acesso imediatamente e mantém o
               histórico; administrador, síndico, porteiro e técnico
               só o dono do MoraVoz remove.
             </p>
@@ -1336,7 +1339,7 @@ export default function TenantPanelPage() {
                   </b>
                   <br />
                   O email não foi enviado (serviço de email não
-                  configurado). Este link só aparece uma vez — partilhe-o
+                  configurado). Este link só aparece uma vez — compartilhe-o
                   agora.
                 </div>
                 <p style={{ overflowWrap: 'anywhere' }}>
@@ -1514,8 +1517,8 @@ export default function TenantPanelPage() {
                     <p className="subtitle">{unitsError}</p>
                   ) : units.length === 0 ? (
                     <p className="subtitle">
-                      Ainda não há unidades registadas neste imóvel — o
-                      morador só pode ser convidado depois de registar a
+                      Ainda não há unidades cadastradas neste imóvel — o
+                      morador só pode ser convidado depois de cadastrar a
                       unidade.
                     </p>
                   ) : null}
@@ -1535,15 +1538,15 @@ export default function TenantPanelPage() {
               </button>
             </form>
             <p className="subtitle">
-              Convidar outro administrador ou síndico continua a ser feito
+              Convidar outro administrador ou síndico continua sendo feito
               pelo dono do MoraVoz, no cadastro do imóvel.
             </p>
 
             <h2>Módulos · {devices.length}</h2>
             <p>
-              Módulos do portão do imóvel. O técnico/instalador regista
+              Módulos do portão do imóvel. O técnico/instalador registra
               um módulo novo aqui, no local; ele já nasce ativo,
-              funcionando de imediato.
+              funcionando imediatamente.
             </p>
             {devicesError ? (
               <div className="alert alert-error" role="alert">
@@ -1576,7 +1579,7 @@ export default function TenantPanelPage() {
               "Sem sinal" quer dizer que não foi possível confirmar o
               estado do módulo agora — não é o mesmo que Offline.
             </p>
-            <h3>Registar módulo</h3>
+            <h3>Cadastrar módulo</h3>
             {deviceError ? (
               <div className="alert alert-error" role="alert">
                 {deviceError}
@@ -1673,7 +1676,7 @@ export default function TenantPanelPage() {
                     É o identificador único configurado no módulo ESP32
                     (o mesmo que está gravado na configuração/firmware
                     dele). Cada módulo tem o seu — um identificador já
-                    registado é recusado.
+                    cadastrado é recusado.
                   </p>
                 </div>
               )}
@@ -1730,7 +1733,7 @@ export default function TenantPanelPage() {
                 className="btn btn-primary"
                 disabled={savingDevice}
               >
-                {savingDevice ? 'Registando…' : 'Registar módulo'}
+                {savingDevice ? 'Cadastrando…' : 'Cadastrar módulo'}
               </button>
             </form>
 
@@ -1960,7 +1963,7 @@ export default function TenantPanelPage() {
                   </button>
                   {units.length !== 1 ? (
                     <p className="subtitle">
-                      A casa de temporada tem de ter uma única unidade para
+                      A casa de temporada precisa ter uma única unidade para
                       criar códigos.
                     </p>
                   ) : null}
@@ -1972,7 +1975,7 @@ export default function TenantPanelPage() {
             <p>
               As últimas chamadas dos visitantes às unidades, com quem
               atendeu. Quando a chamada é atendida, uma foto do
-              visitante fica guardada no registo — toque na foto para
+              visitante fica guardada no registro — toque na foto para
               ampliar.
             </p>
             <RecentCallsList calls={recentCalls} error={recentCallsError} />
@@ -1981,14 +1984,14 @@ export default function TenantPanelPage() {
             <p>
               As últimas ações de gestão neste imóvel — convites,
               remoções, QR, códigos e edições — com quem fez e
-              quando. O registo é permanente.
+              quando. O registro é permanente.
             </p>
             {auditError ? (
               <div className="alert alert-error" role="alert">
                 {auditError}
               </div>
             ) : auditEvents.length === 0 ? (
-              <p className="subtitle">Ainda não há atividade registada.</p>
+              <p className="subtitle">Ainda não há atividade registrada.</p>
             ) : (
               <ul className="session-list">
                 {auditEvents.map((event) => (

@@ -40,8 +40,9 @@ import {
 
 function technicianStatusLabel(status: string): { label: string; pill: string } {
   if (status === 'active') return { label: 'Ativo', pill: 'on' };
-  if (status === 'invited') return { label: 'Aguarda primeiro acesso', pill: 'warn' };
+  if (status === 'invited') return { label: 'Aguardando primeiro acesso', pill: 'warn' };
   if (status === 'suspended') return { label: 'Suspenso', pill: 'off' };
+  if (status === 'revoked') return { label: 'Revogado', pill: 'off' };
   return { label: status, pill: 'plain' };
 }
 
@@ -114,7 +115,7 @@ export default function TecnicosPage() {
     if (result.existingAccount) {
       parts.push(
         assignedCount > 0
-          ? `Acesso ativo de imediato em ${assignedCount} ${assignedCount === 1 ? 'imóvel' : 'imóveis'} (a conta já existia — sem email, a senha continua a mesma).`
+          ? `Acesso ativo imediatamente em ${assignedCount} ${assignedCount === 1 ? 'imóvel' : 'imóveis'} (a conta já existia — sem email, a senha continua a mesma).`
           : 'Este técnico já tinha acesso aos imóveis indicados.',
       );
     } else if (result.invitationPending) {
@@ -127,7 +128,7 @@ export default function TecnicosPage() {
       );
     } else {
       parts.push(
-        'Convite criado, mas o email não foi enviado — partilhe o link abaixo.',
+        'Convite criado, mas o email não foi enviado — compartilhe o link abaixo.',
       );
     }
     if (alreadyCount > 0 && assignedCount > 0) {
@@ -165,7 +166,7 @@ export default function TecnicosPage() {
       setSelected(new Set());
       await loadAll();
     } catch (err: unknown) {
-      setError(apiErrorMessage(err, 'Não foi possível registar o técnico.'));
+      setError(apiErrorMessage(err, 'Não foi possível cadastrar o técnico.'));
     } finally {
       setSaving(false);
     }
@@ -209,7 +210,7 @@ export default function TecnicosPage() {
     if (!token) return;
     if (
       !window.confirm(
-        `Remover ${technician.fullName} de ${organizationName}? O acesso a este imóvel é cortado de imediato.`,
+        `Remover ${technician.fullName} de ${organizationName}? O acesso a este imóvel é cortado imediatamente.`,
       )
     ) {
       return;
@@ -226,7 +227,7 @@ export default function TecnicosPage() {
       setNotice(
         result.needsNewInvitation
           ? `${technician.fullName} foi removido de ${organizationName}. Atenção: ainda não fez o primeiro acesso e ficou sem convite pendente — atribua um imóvel para gerar um convite novo.`
-          : `${technician.fullName} foi removido de ${organizationName}. O acesso foi cortado de imediato.`,
+          : `${technician.fullName} foi removido de ${organizationName}. O acesso foi cortado imediatamente.`,
       );
       await loadAll();
     } catch (err: unknown) {
@@ -253,7 +254,7 @@ export default function TecnicosPage() {
           <h2>Técnicos</h2>
           <p>
             O técnico só vê os imóveis que lhe atribuir aqui. Em cada imóvel
-            gere moradores, módulos, QR e códigos — sem excluir imóveis,
+            gerencia moradores, módulos, QR e códigos — sem excluir imóveis,
             moradores nem histórico, e sem abrir o portão.
           </p>
         </div>
@@ -298,9 +299,9 @@ export default function TecnicosPage() {
       <form className="owner-form-card" onSubmit={(event) => void onRegister(event)}>
         <div className="owner-panel-head">
           <div>
-            <h2>Registar técnico</h2>
+            <h2>Cadastrar técnico</h2>
             <p>
-              Conta que já existe ganha o acesso de imediato, sem email e sem
+              Conta que já existe ganha o acesso imediatamente, sem email e sem
               mudar a senha. Email novo recebe um só convite de primeiro acesso.
             </p>
           </div>
@@ -363,14 +364,14 @@ export default function TecnicosPage() {
             className="owner-btn owner-btn-primary"
             disabled={saving || organizations.length === 0}
           >
-            {saving ? 'A registar…' : 'Registar técnico'}
+            {saving ? 'Cadastrando…' : 'Cadastrar técnico'}
           </button>
         </div>
       </form>
 
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
-          <h2>Técnicos registados</h2>
+          <h2>Técnicos cadastrados</h2>
           <p>Quem tem acesso, a que imóveis, e o estado da conta.</p>
         </div>
       </div>
@@ -380,7 +381,7 @@ export default function TecnicosPage() {
 
       {!loading && technicians.length === 0 ? (
         <p className="owner-empty">
-          Ainda não há técnicos registados. Registe o primeiro no formulário
+          Ainda não há técnicos cadastrados. Cadastre o primeiro no formulário
           acima.
         </p>
       ) : null}
@@ -519,7 +520,7 @@ export default function TecnicosPage() {
                       onClick={() => void onAssign(technician)}
                     >
                       {busyKey === `assign:${technician.userId}`
-                        ? 'A atribuir…'
+                        ? 'Atribuindo…'
                         : 'Atribuir selecionados'}
                     </button>
                   </div>

@@ -163,16 +163,16 @@ export function validateRegisterTechnicianInput(
   let fullName: string | null = null;
   if (record['fullName'] !== undefined && record['fullName'] !== null) {
     if (typeof record['fullName'] !== 'string') {
-      throw new BadRequestException('O nome do técnico tem de ser texto.');
+      throw new BadRequestException('O nome do técnico precisa ser texto.');
     }
     fullName = record['fullName'].trim();
     if (fullName.length === 0) fullName = null;
     if (fullName !== null && fullName.length < 2) {
-      throw new BadRequestException('O nome do técnico é demasiado curto.');
+      throw new BadRequestException('O nome do técnico é curto demais.');
     }
     if (fullName !== null && fullName.length > 160) {
       throw new BadRequestException(
-        'O nome do técnico é demasiado longo (máx. 160).',
+        'O nome do técnico é longo demais (máx. 160).',
       );
     }
   }

@@ -192,14 +192,14 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         // Sem resposta em 90 s: problema de ligação/servidor, nunca
         // de credenciais — a senha nem chegou a ser verificada.
         setError(
-          'O servidor demorou demais para responder. Verifique a ligação e tente de novo.',
+          'O servidor demorou demais para responder. Verifique a conexão e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 401) {
         setError('Email ou senha inválidos.');
       } else if (err instanceof ApiError && err.status === 429) {
-        setError('Muitos pedidos. Aguarde alguns minutos e tente de novo.');
+        setError('Muitas tentativas. Aguarde alguns minutos e tente novamente.');
       } else {
-        setError('Não foi possível entrar. Verifique a ligação e tente de novo.');
+        setError('Não foi possível entrar. Verifique a conexão e tente novamente.');
       }
     } finally {
       clearTimeout(wakingTimer);
@@ -249,17 +249,17 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         setForgotError(
-          'Muitos pedidos. Aguarde alguns minutos e tente de novo.',
+          'Muitas tentativas. Aguarde alguns minutos e tente novamente.',
         );
       } else if (err instanceof ApiError && err.status === 400) {
         setForgotError('Informe um e-mail válido.');
       } else if (err instanceof ApiTimeoutError) {
         setForgotError(
-          'O servidor demorou demais para responder. Verifique a ligação e tente de novo.',
+          'O servidor demorou demais para responder. Verifique a conexão e tente novamente.',
         );
       } else {
         setForgotError(
-          'Não foi possível enviar o pedido. Verifique a ligação e tente de novo.',
+          'Não foi possível enviar o pedido. Verifique a conexão e tente novamente.',
         );
       }
     } finally {

@@ -134,7 +134,7 @@ export default function ProprietarioPage() {
           </div>
           {recentOrgs.length === 0 ? (
             <p className="owner-empty">
-              Ainda não há imóveis registados. Cadastre o primeiro condomínio,
+              Ainda não há imóveis cadastrados. Cadastre o primeiro condomínio,
               residência ou casa de temporada.
             </p>
           ) : (
@@ -186,7 +186,7 @@ export default function ProprietarioPage() {
             </Link>
           </div>
           {recentEvents.length === 0 ? (
-            <p className="owner-empty">Ainda não há eventos registados.</p>
+            <p className="owner-empty">Ainda não há eventos registrados.</p>
           ) : (
             recentEvents.map((event) => (
               <div key={event.id} className="owner-feed-item">

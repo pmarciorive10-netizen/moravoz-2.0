@@ -5,7 +5,7 @@ import SiteFooter from '../components/SiteFooter';
 export const metadata: Metadata = {
   title: 'MoraVoz — Acesso de visitante',
   description:
-    'Você foi convidado para um condomínio MoraVoz: confirme o convite, diga o seu nome e aguarde o morador.',
+    'Você chegou a um imóvel com MoraVoz: escolha a unidade, se houver, e chame o morador por voz e vídeo.',
 };
 
 export default function RootLayout({

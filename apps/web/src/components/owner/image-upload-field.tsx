@@ -109,7 +109,7 @@ export default function ImageUploadField({
     event.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      setError('O ficheiro tem de ser uma imagem (JPEG, PNG, WebP ou GIF).');
+      setError('O arquivo precisa ser uma imagem (JPEG, PNG, WebP ou GIF).');
       return;
     }
     setError(null);
@@ -121,10 +121,10 @@ export default function ImageUploadField({
     } catch (err: unknown) {
       if (err instanceof Error && err.message === 'too-big') {
         setError(
-          'A imagem continua demasiado grande mesmo depois de comprimir — escolhe uma imagem mais pequena.',
+          'A imagem continua grande demais mesmo depois de comprimir — escolha uma imagem menor.',
         );
       } else {
-        setError('Não foi possível ler esta imagem. Tenta outro ficheiro.');
+        setError('Não foi possível ler esta imagem. Tente outro arquivo.');
       }
     } finally {
       setProcessing(false);
@@ -160,7 +160,7 @@ export default function ImageUploadField({
             disabled={disabled || processing}
           >
             {processing
-              ? 'A comprimir…'
+              ? 'Comprimindo…'
               : value
                 ? 'Trocar imagem'
                 : 'Escolher imagem'}
