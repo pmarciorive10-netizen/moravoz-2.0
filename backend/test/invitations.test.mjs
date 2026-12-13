@@ -7,6 +7,7 @@ import {
   ConflictException,
   ForbiddenException,
   HttpException,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 
@@ -326,6 +327,58 @@ function handleInviteQuery(store, nextId, nowIso, text, params) {
       return { rows: [{ id: found.id }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
+  }
+  if (text.includes('invite:resend-load')) {
+    const [tenantId, id] = params;
+    const found = store.invitations.find((i) => i.tenant_id === tenantId && i.id === id);
+    if (!found) return { rows: [], rowCount: 0 };
+    const unit = found.unit_id ? store.units.find((u) => u.id === found.unit_id) : null;
+    const org = store.organizations.find((o) => o.id === tenantId);
+    return {
+      rows: [{
+        ...found,
+        organization_name: org ? org.name : '',
+        unit_code: unit ? unit.code : null,
+      }],
+      rowCount: 1,
+    };
+  }
+  if (text.includes('invite:resend-invitation')) {
+    const [tenantId, id, token_hash, valid_until, invited_by] = params;
+    const found = store.invitations.find((i) => i.tenant_id === tenantId && i.id === id);
+    if (!found || !['pending', 'expired'].includes(found.status)) {
+      return { rows: [], rowCount: 0 };
+    }
+    // Índice único de pendentes (tenant, email, role).
+    if (
+      store.invitations.some(
+        (i) =>
+          i.id !== id &&
+          i.tenant_id === tenantId &&
+          i.email === found.email &&
+          i.role === found.role &&
+          i.status === 'pending',
+      )
+    ) {
+      const error = new Error('duplicate key value violates unique constraint "uq_user_invitations_pending"');
+      error.code = '23505';
+      throw error;
+    }
+    found.token_hash = token_hash;
+    found.valid_until = valid_until;
+    found.status = 'pending';
+    found.invited_by = invited_by;
+    return { rows: [{ ...found }], rowCount: 1 };
+  }
+  if (text.includes('invite:insert-owner-audit-log')) {
+    const [actor_user_id, actor_name, entity_id, entity_name, details] = params;
+    (store.audit ??= []).push({
+      id: nextId(), tenant_id: null, actor_user_id, actor_name,
+      actor_role: 'global_admin', category: 'add',
+      action: 'member_invited', entity_type: 'invitation',
+      entity_id, entity_name, details, created_at: nowIso(),
+    });
+    return { rows: [], rowCount: 1 };
   }
   if (text.includes('invite:lookup-by-hash')) {
     const [tokenHash] = params;
@@ -1501,4 +1554,328 @@ test('aceitar convite pendente com vínculo revoked reativa (não marca aceite s
   const accepted = await stack.invitationService.acceptInvite({ token }, '127.0.0.1');
   assert.equal(accepted.accepted, true);
   assert.equal(membership.status, 'active');
+});
+
+// ---------------------------------------------------------------------------
+// Pacote 3 — reenvio de convite (dono e tenant) + listagem expirada
+// ---------------------------------------------------------------------------
+
+test('reenvio pelo dono: token roda, validade renova 7 dias, link antigo morre, email outra vez, auditoria', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const oldToken = tokenFromUrl(created.invitationUrl);
+  const oldHash = stack.store.invitations[0].token_hash;
+  const before = Date.now();
+
+  const resent = await stack.invitationService.resendInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    created.id,
+  );
+  assert.equal(resent.id, created.id);
+  assert.equal(resent.status, 'pending');
+  assert.equal(resent.emailSent, true);
+  const newToken = tokenFromUrl(resent.invitationUrl);
+  assert.ok(newToken && newToken !== oldToken);
+  const stored = stack.store.invitations[0];
+  assert.equal(stored.token_hash, hashInvitationToken(newToken));
+  assert.notEqual(stored.token_hash, oldHash);
+  assert.equal(stored.status, 'pending');
+  assert.equal(stored.invited_by, OWNER_ID);
+  const validMs = new Date(resent.validUntil).getTime();
+  assert.ok(validMs > before + 6.9 * 24 * 60 * 60 * 1000);
+  assert.ok(validMs < before + 7.1 * 24 * 60 * 60 * 1000);
+  assert.equal(stack.emailService.sent.length, 2);
+  assert.equal(stack.emailService.sent[1].invitationUrl, resent.invitationUrl);
+  // Conta nova (sem senha): o email continua a pedir para criar senha.
+  assert.equal(stack.emailService.sent[1].existingAccount, false);
+
+  // O link antigo já não serve; o novo aceita.
+  await assert.rejects(
+    () => stack.invitationService.lookupInvite({ token: oldToken }, '127.0.0.1'),
+    UnauthorizedException,
+  );
+  const accepted = await stack.invitationService.acceptInvite(
+    { token: newToken, password: NEW_PASSWORD },
+    '127.0.0.1',
+  );
+  assert.equal(accepted.accepted, true);
+
+  // Auditoria do dono: member_invited com reenvio nos detalhes.
+  const audit = (stack.store.audit ?? []).filter(
+    (a) => a.action === 'member_invited' && a.actor_role === 'global_admin',
+  );
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].tenant_id, null);
+  assert.equal(audit[0].entity_id, created.id);
+  assert.ok(audit[0].details.includes('reenvio do convite'));
+});
+
+test('listagem mostra pendente fora da validade como expired; reenvio desse convite funciona', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  // Pendente na base, mas fora da validade.
+  stack.store.invitations[0].valid_until = new Date(
+    Date.now() - 60 * 1000,
+  ).toISOString();
+
+  const listed = await stack.invitationService.listInvitationsForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+  );
+  assert.equal(listed[0].status, 'expired');
+  // A vista é calculada: a base continua pending.
+  assert.equal(stack.store.invitations[0].status, 'pending');
+
+  const resent = await stack.invitationService.resendInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    created.id,
+  );
+  assert.equal(resent.status, 'pending');
+  assert.ok(new Date(resent.validUntil).getTime() > Date.now());
+  const listedAfter = await stack.invitationService.listInvitationsForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+  );
+  assert.equal(listedAfter[0].status, 'pending');
+});
+
+test('reenvio de convite já marcado expired na base também funciona', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  stack.store.invitations[0].status = 'expired';
+  stack.store.invitations[0].valid_until = new Date(
+    Date.now() - 60 * 1000,
+  ).toISOString();
+  const resent = await stack.invitationService.resendInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    created.id,
+  );
+  assert.equal(resent.status, 'pending');
+  assert.equal(stack.store.invitations[0].status, 'pending');
+});
+
+test('reenvio de convite aceite ou revogado é 409; inexistente, outro imóvel ou malformado é 404', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const owner = ownerToken(stack.tokenService);
+
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        '99999999-9999-4999-8999-999999999999',
+      ),
+    NotFoundException,
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_B,
+        created.id,
+      ),
+    NotFoundException,
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        'nao-e-um-uuid',
+      ),
+    NotFoundException,
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        'nao-e-um-uuid',
+        created.id,
+      ),
+    NotFoundException,
+  );
+
+  await stack.invitationService.revokeInvitationForOwner(
+    owner,
+    TENANT_A,
+    created.id,
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        created.id,
+      ),
+    ConflictException,
+  );
+
+  const second = await inviteResident(stack, 'segundo@moravoz.local');
+  await stack.invitationService.acceptInvite(
+    { token: tokenFromUrl(second.invitationUrl), password: NEW_PASSWORD },
+    '127.0.0.1',
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        second.id,
+      ),
+    ConflictException,
+  );
+});
+
+test('síndico reenvia convite do próprio condomínio; outro condomínio é 404; papel de gestão é 403', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const syndicA = tenantToken(stack.tokenService, USER_SYNDIC, TENANT_A, 'syndic', null);
+  const syndicB = tenantToken(stack.tokenService, USER_SYNDIC, TENANT_B, 'syndic', null);
+
+  await assert.rejects(
+    () => stack.invitationService.resendInvitationForTenant(syndicB, created.id),
+    NotFoundException,
+  );
+  await assert.rejects(
+    () => stack.invitationService.resendInvitationForTenant(syndicA, 'nao-e-um-uuid'),
+    NotFoundException,
+  );
+
+  const resent = await stack.invitationService.resendInvitationForTenant(
+    syndicA,
+    created.id,
+  );
+  assert.equal(resent.status, 'pending');
+  assert.equal(resent.emailSent, true);
+  assert.equal(stack.store.invitations[0].invited_by, USER_SYNDIC);
+  const audit = (stack.store.audit ?? []).filter(
+    (a) => a.action === 'member_invited' && a.tenant_id === TENANT_A,
+  );
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].actor_role, 'syndic');
+  assert.ok(audit[0].details.includes('reenvio do convite'));
+
+  // Convite de síndico criado pelo dono: o tenant NÃO o reenvia
+  // (a URL de primeiro acesso desse papel não pode ir para o síndico).
+  const syndicInvite = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_A,
+    { email: 'sindico9@moravoz.local', fullName: 'Síndico Nove', role: 'syndic' },
+  );
+  await assert.rejects(
+    () => stack.invitationService.resendInvitationForTenant(syndicA, syndicInvite.id),
+    ForbiddenException,
+  );
+
+  // Morador não reenvia; token do dono não serve como tenant.
+  const residentToken = tenantToken(stack.tokenService, USER_RESIDENT, TENANT_A, 'resident', UNIT_A);
+  await assert.rejects(
+    () => stack.invitationService.resendInvitationForTenant(residentToken, created.id),
+    ForbiddenException,
+  );
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForTenant(
+        ownerToken(stack.tokenService),
+        created.id,
+      ),
+    (error) => error.name === 'InvalidAuthTokenError',
+  );
+});
+
+test('reenvio: limite de 3 em 15 min por convite responde 429', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const owner = ownerToken(stack.tokenService);
+  for (let i = 0; i < 3; i += 1) {
+    const resent = await stack.invitationService.resendInvitationForOwner(
+      owner,
+      TENANT_A,
+      created.id,
+    );
+    assert.equal(resent.status, 'pending');
+  }
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        created.id,
+      ),
+    (error) => error instanceof HttpException && error.getStatus() === 429,
+  );
+  // Outro convite não é afetado pelo limite deste.
+  const other = await inviteResident(stack, 'outro-limite@moravoz.local');
+  const resentOther = await stack.invitationService.resendInvitationForOwner(
+    owner,
+    TENANT_A,
+    other.id,
+  );
+  assert.equal(resentOther.status, 'pending');
+});
+
+test('reenvio com vínculo revogado volta a invited; vínculo já ativo é 409; imóvel arquivado é 404', async () => {
+  const stack = await makeStack();
+  const created = await inviteResident(stack);
+  const owner = ownerToken(stack.tokenService);
+  const user = stack.store.users.find((u) => u.email === 'novo@moravoz.local');
+  const membership = stack.store.memberships.find(
+    (m) => m.user_id === user.id && m.role === 'resident',
+  );
+  membership.status = 'revoked';
+
+  const resent = await stack.invitationService.resendInvitationForOwner(
+    owner,
+    TENANT_A,
+    created.id,
+  );
+  assert.equal(resent.status, 'pending');
+  assert.equal(membership.status, 'invited');
+
+  membership.status = 'active';
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        created.id,
+      ),
+    ConflictException,
+  );
+  membership.status = 'invited';
+
+  const org = stack.store.organizations.find((o) => o.id === TENANT_A);
+  org.status = 'archived';
+  await assert.rejects(
+    () =>
+      stack.invitationService.resendInvitationForOwner(
+        owner,
+        TENANT_A,
+        created.id,
+      ),
+    NotFoundException,
+  );
+});
+
+test('reenvio para conta existente: email usa o texto de conta existente', async () => {
+  const stack = await makeStack();
+  // Maria já tem conta ativa; convite para o condomínio B.
+  const created = await stack.invitationService.createInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    { email: 'maria@moravoz.local', fullName: 'Maria Moradora', role: 'resident', unitId: UNIT_B },
+  );
+  const resent = await stack.invitationService.resendInvitationForOwner(
+    ownerToken(stack.tokenService),
+    TENANT_B,
+    created.id,
+  );
+  assert.equal(resent.emailSent, true);
+  const last = stack.emailService.sent[stack.emailService.sent.length - 1];
+  assert.equal(last.existingAccount, true);
+  assert.equal(last.invitationUrl, resent.invitationUrl);
 });

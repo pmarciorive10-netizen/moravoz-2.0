@@ -18,6 +18,11 @@ import {
   ServerWakingNotice,
   useServerWaking,
 } from '@/components/server-waking';
+import {
+  ListSearchEmpty,
+  ListSearchInput,
+  matchesSearch,
+} from '@/components/list-search';
 
 /**
  * Técnicos (passo 4): só o proprietário regista técnicos e lhes
@@ -53,6 +58,7 @@ export default function TecnicosPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [revealedLink, setRevealedLink] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
 
   // Formulário de registo.
   const [name, setName] = useState('');
@@ -379,8 +385,39 @@ export default function TecnicosPage() {
         </p>
       ) : null}
 
+      {technicians.length > 0 ? (
+        <ListSearchInput
+          id="tecnicos-busca"
+          label="Buscar técnicos"
+          placeholder="Nome, email ou imóvel atribuído…"
+          value={search}
+          onChange={setSearch}
+          variant="owner"
+        />
+      ) : null}
+      {technicians.length > 0 &&
+      !technicians.some((technician) =>
+        matchesSearch(
+          search,
+          technician.fullName,
+          technician.email,
+          ...technician.assignments.map((a) => a.organizationName),
+        ),
+      ) ? (
+        <ListSearchEmpty query={search} variant="owner" />
+      ) : null}
+
       <div className="owner-simple-list">
-        {technicians.map((technician) => {
+        {technicians
+          .filter((technician) =>
+            matchesSearch(
+              search,
+              technician.fullName,
+              technician.email,
+              ...technician.assignments.map((a) => a.organizationName),
+            ),
+          )
+          .map((technician) => {
           const status = technicianStatusLabel(technician.status);
           const assignedIds = new Set(
             technician.assignments.map((a) => a.organizationId),

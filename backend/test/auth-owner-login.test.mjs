@@ -634,6 +634,7 @@ test('6. GET /auth/me do dono: 200 com tenantId null; sem a marca ou suspenso é
     fullName: 'Dono MoraVoz',
     email: null,
     organizationName: null,
+    organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });
@@ -820,6 +821,7 @@ test('11. HTTP (controller): login do dono devolve user.tenantId null e /auth/me
     fullName: 'Dono MoraVoz',
     email: null,
     organizationName: null,
+    organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });

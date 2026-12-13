@@ -43,7 +43,8 @@ export default function ProprietarioPage() {
     ])
       .then(([summaryResult, orgs, events]) => {
         setSummary(summaryResult);
-        setRecentOrgs(orgs.slice(0, 5));
+        // Arquivados nunca entram nas listas normais (têm página própria).
+        setRecentOrgs(orgs.filter((org) => org.status !== 'archived').slice(0, 5));
         setRecentEvents(events);
         setError(null);
       })

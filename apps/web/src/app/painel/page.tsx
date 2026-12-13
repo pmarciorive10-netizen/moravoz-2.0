@@ -3,13 +3,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ApiError, createMobileInvitation, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantGateDevices, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type TenantGateDevice, type UnitView } from '@/lib/api';
+import { ApiError, createMobileInvitation, effectiveInvitationStatus, getSession, invitationRoleRequiresUnit, invitationStatusLabel, listMobileInvitations, listPendingVisits, listTenantGateDevices, listTenantUnits, logoutFromServer, onAccessTokenRefreshed, openGate, resendMobileInvitation, revokeMobileInvitation, unitLabel, type CreatedInvitation, type GateOpenResult, type InvitationRole, type InvitationView, type PendingVisit, type SessionView, type TenantGateDevice, type UnitView } from '@/lib/api';
 import { clearSession, readRefreshToken, readToken, readTokenExpiresAt } from '@/lib/auth';
 import { roleLabel, sessionPropertyLabel } from '@/lib/roles';
 import {
   ServerWakingNotice,
   useServerWaking,
 } from '@/components/server-waking';
+import {
+  ListSearchEmpty,
+  ListSearchInput,
+  matchesSearch,
+} from '@/components/list-search';
+import { useAutoRefresh } from '@/components/use-auto-refresh';
 
 /**
  * Painel do síndico/porteiro (web).
@@ -76,6 +82,8 @@ export default function PainelPage() {
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
   const [invitationNotice, setInvitationNotice] = useState<string | null>(null);
   const [revealedInvitation, setRevealedInvitation] = useState<CreatedInvitation | null>(null);
+  const [resendBusyId, setResendBusyId] = useState<string | null>(null);
+  const [invitationSearch, setInvitationSearch] = useState('');
 
   // Carga principal do painel, repetível pelo "Tentar novamente"
   // quando o servidor estava a dormir/em baixo na primeira tentativa.
@@ -184,6 +192,20 @@ export default function PainelPage() {
     void loadPanel();
     return unsubscribe;
   }, [loadPanel]);
+
+  // Auto-refresh silencioso (~30s, separador visível): só as visitas
+  // pendentes (leitura). Não toca no formulário de convite nem no
+  // seletor de portões; em erro mantém a lista atual.
+  useAutoRefresh(async () => {
+    const token = readToken();
+    if (!token || loading || !session) return;
+    try {
+      setVisits(await listPendingVisits(token));
+      setVisitsError(null);
+    } catch {
+      // Silencioso: as visitas atuais ficam como estão.
+    }
+  });
 
   const waking = useServerWaking(loading);
 
@@ -330,6 +352,50 @@ export default function PainelPage() {
       }
     } finally {
       setSavingInvitation(false);
+    }
+  }
+
+  async function onResendInvitation(invitation: InvitationView) {
+    const token = readToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Reenviar o convite de "${invitation.fullName}" (${invitation.email})? É gerado um link novo e o link antigo deixa de funcionar.`,
+      )
+    ) {
+      return;
+    }
+    setInvitationsError(null);
+    setInvitationNotice(null);
+    setRevealedInvitation(null);
+    setResendBusyId(invitation.id);
+    try {
+      const resent = await resendMobileInvitation(token, invitation.id);
+      setInvitations((current) =>
+        current.map((item) => (item.id === resent.id ? resent : item)),
+      );
+      if (resent.emailSent) {
+        setInvitationNotice(
+          `Convite reenviado por email para ${resent.email}. O link antigo deixou de funcionar.`,
+        );
+      } else {
+        setRevealedInvitation(resent);
+        setInvitationNotice(
+          'Convite reenviado. O email não foi enviado — partilhe o link novo abaixo. O link antigo deixou de funcionar.',
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearSession();
+        router.replace('/login');
+        return;
+      }
+      setInvitationsError('Não foi possível reenviar o convite.');
+    } finally {
+      setResendBusyId(null);
     }
   }
 
@@ -644,14 +710,49 @@ export default function PainelPage() {
                     </div>
                   </div>
                 ) : null}
+                {invitations.length > 0 ? (
+                  <ListSearchInput
+                    id="convites-busca"
+                    label="Buscar convites"
+                    placeholder="Nome, email ou unidade…"
+                    value={invitationSearch}
+                    onChange={setInvitationSearch}
+                  />
+                ) : null}
                 {invitations.length === 0 ? (
                   <p>Ainda não há convites neste condomínio.</p>
+                ) : !invitations.some((invitation) =>
+                    matchesSearch(
+                      invitationSearch,
+                      invitation.fullName,
+                      invitation.email,
+                      invitation.unitId
+                        ? units.find((item) => item.id === invitation.unitId)
+                            ?.code
+                        : null,
+                    ),
+                  ) ? (
+                  <ListSearchEmpty query={invitationSearch} />
                 ) : (
                   <ul className="session-list">
-                    {invitations.map((invitation) => {
+                    {invitations
+                      .filter((invitation) =>
+                        matchesSearch(
+                          invitationSearch,
+                          invitation.fullName,
+                          invitation.email,
+                          invitation.unitId
+                            ? units.find(
+                                (item) => item.id === invitation.unitId,
+                              )?.code
+                            : null,
+                        ),
+                      )
+                      .map((invitation) => {
                       const unit = invitation.unitId
                         ? units.find((item) => item.id === invitation.unitId)
                         : undefined;
+                      const status = effectiveInvitationStatus(invitation);
                       return (
                         <li key={invitation.id}>
                           <span className="label">
@@ -659,17 +760,38 @@ export default function PainelPage() {
                           </span>
                           <span className="value">
                             {invitation.email} ·{' '}
-                            {invitationStatusLabel(invitation.status)} · válido
+                            {invitationStatusLabel(status)} · válido
                             até {formatDateTime(invitation.validUntil)}
                             {unit ? ` · Unidade ${unitLabel(unit)}` : ''}
-                            {invitation.status === 'pending' ? (
+                            {status === 'pending' || status === 'expired' ? (
+                              <>
+                                {' · '}
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  onClick={() => void onResendInvitation(invitation)}
+                                  disabled={
+                                    resendBusyId === invitation.id ||
+                                    invitationBusyId === invitation.id
+                                  }
+                                >
+                                  {resendBusyId === invitation.id
+                                    ? 'Reenviando…'
+                                    : 'Reenviar'}
+                                </button>
+                              </>
+                            ) : null}
+                            {status === 'pending' ? (
                               <>
                                 {' · '}
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
                                   onClick={() => void onRevokeInvitation(invitation)}
-                                  disabled={invitationBusyId === invitation.id}
+                                  disabled={
+                                    invitationBusyId === invitation.id ||
+                                    resendBusyId === invitation.id
+                                  }
                                 >
                                   Revogar
                                 </button>

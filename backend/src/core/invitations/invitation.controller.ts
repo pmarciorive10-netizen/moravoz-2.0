@@ -47,13 +47,23 @@ function clientIp(request: GuestRequestLike): string {
  *
  * `POST /mobile/invitations` e `GET /mobile/invitations` e
  * `DELETE /mobile/invitations/:id` (sessão de tenant, papéis
- * `org_admin` e `syndic` — o morador NÃO convida moradores, o
- * porteiro também não): gerir os convites do próprio condomínio no
- * app. Só se convidam `resident`, `resident_owner` e `dependent`.
- * A URL completa de primeiro acesso só é devolvida na criação (201,
- * com `emailSent`); a listagem nunca a devolve. A revogação é
- * idempotente (200 `{revoked: true}` mesmo que o convite já esteja
- * revogado).
+ * `org_admin`, `syndic` e `technician` — o morador NÃO convida
+ * moradores, o porteiro também não): gerir os convites do próprio
+ * condomínio no app. Só se convidam `resident`, `resident_owner`
+ * e `dependent`. A URL completa de primeiro acesso só é devolvida
+ * na criação (201, com `emailSent`) e no reenvio; a listagem nunca
+ * a devolve — e nela um convite pendente fora da validade aparece
+ * como `expired`. A revogação é idempotente (200 `{revoked: true}`
+ * mesmo que o convite já esteja revogado).
+ *
+ * `POST /mobile/invitations/:id/resend` (mesmos papéis): reenvia um
+ * convite pendente ou expirado do próprio condomínio — o token
+ * roda (o link antigo morre), a validade volta a 7 dias, o email
+ * sai outra vez e a resposta é a da criação (200, com a URL nova e
+ * `emailSent`). Aceite/revogado é 409; inexistente, de outro
+ * condomínio ou id malformado é 404; mais de 3 reenvios do mesmo
+ * convite em 15 min é 429. Convites de papéis de gestão/técnico
+ * não se reenviam por aqui (403) — só o dono.
  *
  * `GET /mobile/units` (mesmos papéis): unidades ATIVAS do próprio
  * condomínio (`{units: [{id, code, block}]}`, ordenadas por bloco e
@@ -164,6 +174,19 @@ export class InvitationController {
     return this.invitationService.createInvitationForTenant(
       requireToken(request),
       body,
+    );
+  }
+
+  @Post('mobile/invitations/:id/resend')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  async resendInvitationForMobile(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<InvitationCreatedView> {
+    return this.invitationService.resendInvitationForTenant(
+      requireToken(request),
+      id,
     );
   }
 

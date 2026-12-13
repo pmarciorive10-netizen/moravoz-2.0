@@ -107,6 +107,16 @@ export function isOwnerSession(
   return session.role === GLOBAL_ADMIN_ROLE;
 }
 
+/**
+ * Tipo do imóvel do tenant (`organizations.organization_type`).
+ * União própria (sem importar o `admin.types`, que importa daqui)
+ * com os mesmos três valores da base.
+ */
+export type AuthOrganizationType =
+  | 'condominium'
+  | 'residence'
+  | 'seasonal_house';
+
 /** Visão pública e segura de uma sessão (o que `GET /auth/me` devolve). */
 export interface AuthSessionView {
   readonly userId: string;
@@ -123,6 +133,15 @@ export interface AuthSessionView {
    */
   readonly organizationName: string | null;
   /**
+   * Tipo do imóvel do tenant (`organizations.organization_type`:
+   * `condominium`, `residence` ou `seasonal_house`); `null` sem
+   * tenant (proprietário) ou sem tipo reconhecido. Os clientes
+   * usam-no para mostrar só o que faz sentido em cada tipo de
+   * imóvel (ex.: senhas de acesso só na casa de temporada) — é
+   * apresentação, nunca autorização: o servidor volta a validar.
+   */
+  readonly organizationType: AuthOrganizationType | null;
+  /**
    * Logótipo do imóvel do tenant (`organizations.logo_url`); `null`
    * sem imagem ou sem tenant (proprietário). O app móvel lê-o da
    * sessão para o futuro redesenho do visual — uma data URL
@@ -137,9 +156,10 @@ export interface AuthSessionView {
   readonly organizationEntrancePhotoUrl: string | null;
 }
 
-/** Nome e imagens do imóvel do tenant, para a visão da sessão. */
+/** Nome, tipo e imagens do imóvel do tenant, para a visão da sessão. */
 export interface OrganizationPresentation {
   readonly name: string | null;
+  readonly type: AuthOrganizationType | null;
   readonly logoUrl: string | null;
   readonly entrancePhotoUrl: string | null;
 }
@@ -158,6 +178,7 @@ export function toAuthSessionView(
     fullName,
     email,
     organizationName: organizationPresentation?.name ?? null,
+    organizationType: organizationPresentation?.type ?? null,
     organizationLogoUrl: organizationPresentation?.logoUrl ?? null,
     organizationEntrancePhotoUrl:
       organizationPresentation?.entrancePhotoUrl ?? null,

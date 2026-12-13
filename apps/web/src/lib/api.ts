@@ -1047,6 +1047,19 @@ export async function deleteOrganization(
   );
 }
 
+/** POST /admin/organizations/:id/restore (desarquiva; 409 se não estiver arquivado). */
+export async function restoreOrganization(
+  token: string,
+  id: string,
+): Promise<Organization> {
+  return adminRequest<Organization>(
+    token,
+    `/admin/organizations/${encodeURIComponent(id)}/restore`,
+    'POST',
+    {},
+  );
+}
+
 /** GET /admin/organizations/:id/devices. */
 export async function listGateDevices(
   token: string,
@@ -1409,6 +1422,23 @@ export function invitationStatusLabel(status: string): string {
   return INVITATION_STATUS_LABELS[status] ?? status;
 }
 
+/**
+ * Estado efetivo de um convite: o servidor já devolve `expired`
+ * para pendentes fora do prazo, mas a UI também o calcula de forma
+ * defensiva (`pending` com `validUntil` no passado conta como
+ * expirado, mesmo sem recarregar a lista).
+ */
+export function effectiveInvitationStatus(invitation: {
+  readonly status: string;
+  readonly validUntil: string;
+}): string {
+  if (invitation.status !== 'pending') return invitation.status;
+  const validUntil = new Date(invitation.validUntil).getTime();
+  return !Number.isNaN(validUntil) && validUntil < Date.now()
+    ? 'expired'
+    : 'pending';
+}
+
 /** Convite visto nas listas (nunca traz o token nem o link). */
 export interface InvitationView {
   readonly id: string;
@@ -1555,6 +1585,20 @@ export async function revokeAdminInvitation(
   );
 }
 
+/** POST /admin/organizations/:id/invitations/:invitationId/resend (link novo; o antigo deixa de funcionar). */
+export async function resendAdminInvitation(
+  token: string,
+  organizationId: string,
+  invitationId: string,
+): Promise<CreatedInvitation> {
+  return adminRequest<CreatedInvitation>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/invitations/${encodeURIComponent(invitationId)}/resend`,
+    'POST',
+    {},
+  );
+}
+
 /**
  * Pedido autenticado com o token da sessão de tenant (síndico /
  * org_admin), com o mesmo retry de 401 + refresh do `adminRequest`.
@@ -1633,6 +1677,19 @@ export async function revokeMobileInvitation(
     token,
     `/mobile/invitations/${encodeURIComponent(invitationId)}`,
     'DELETE',
+  );
+}
+
+/** POST /mobile/invitations/:invitationId/resend (link novo; o antigo deixa de funcionar). */
+export async function resendMobileInvitation(
+  token: string,
+  invitationId: string,
+): Promise<CreatedInvitation> {
+  return tenantRequest<CreatedInvitation>(
+    token,
+    `/mobile/invitations/${encodeURIComponent(invitationId)}/resend`,
+    'POST',
+    {},
   );
 }
 

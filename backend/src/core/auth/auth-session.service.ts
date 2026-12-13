@@ -11,7 +11,9 @@ import { InvalidAuthTokenError } from './auth.errors';
 import { AuthTokenService } from './auth-token.service';
 import {
   toAuthSessionView,
+  type AuthOrganizationType,
   type AuthSessionView,
+  type OrganizationPresentation,
   type VerifiedAuthSession,
   type VerifiedOwnerSession,
 } from './auth.types';
@@ -56,31 +58,36 @@ export class AuthSessionService {
   }
 
   /**
-   * Nome e imagens do imóvel do tenant (`organizations.name` /
-   * `logo_url` / `entrance_photo_url`) para `GET /auth/me` — os
-   * clientes mostram o nome do imóvel a partir da sessão e o app
-   * móvel lê as imagens para o visual. Só apresentação: uma linha em
-   * falta ou valores vazios dão `null` e nunca invalidam a sessão. O
-   * proprietário não tem tenant: `null` nos três campos.
+   * Nome, tipo e imagens do imóvel do tenant (`organizations.name` /
+   * `organization_type` / `logo_url` / `entrance_photo_url`) para
+   * `GET /auth/me` — os clientes mostram o nome do imóvel a partir
+   * da sessão, o app móvel lê as imagens para o visual e o tipo
+   * para mostrar só o que faz sentido em cada imóvel (ex.: senhas
+   * de acesso só na casa de temporada). Só apresentação: uma linha
+   * em falta ou valores vazios/desconhecidos dão `null` e nunca
+   * invalidam a sessão. O proprietário não tem tenant: `null` em
+   * todos os campos.
    */
   private async loadOrganizationPresentation(
     executor: QueryExecutor,
     tenantId: string | null,
-  ): Promise<{
-    name: string | null;
-    logoUrl: string | null;
-    entrancePhotoUrl: string | null;
-  }> {
-    const empty = { name: null, logoUrl: null, entrancePhotoUrl: null };
+  ): Promise<OrganizationPresentation> {
+    const empty: OrganizationPresentation = {
+      name: null,
+      type: null,
+      logoUrl: null,
+      entrancePhotoUrl: null,
+    };
     if (tenantId === null) {
       return empty;
     }
     const result = await executor.query<{
       name?: unknown;
+      organization_type?: unknown;
       logo_url?: unknown;
       entrance_photo_url?: unknown;
     }>(
-      `SELECT name, logo_url, entrance_photo_url
+      `SELECT name, organization_type, logo_url, entrance_photo_url
          FROM moravoz_core.organizations
         WHERE id = $1`,
       [tenantId],
@@ -93,6 +100,12 @@ export class AuthSessionService {
       name:
         typeof row.name === 'string' && row.name.trim().length > 0
           ? row.name
+          : null,
+      type:
+        row.organization_type === 'condominium' ||
+        row.organization_type === 'residence' ||
+        row.organization_type === 'seasonal_house'
+          ? (row.organization_type as AuthOrganizationType)
           : null,
       logoUrl:
         typeof row.logo_url === 'string' && row.logo_url.trim().length > 0

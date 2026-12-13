@@ -370,6 +370,16 @@ function createFakeGlobalAdminPool(users, store) {
           org.updated_at = nowIso();
           return { rows: [{ id }], rowCount: 1 };
         }
+        if (text.includes('admin:restore-organization')) {
+          const [id] = params;
+          const org = store.organizations.find((o) => o.id === id);
+          if (!org || org.status !== 'archived') {
+            return { rows: [], rowCount: 0 };
+          }
+          org.status = 'active';
+          org.updated_at = nowIso();
+          return { rows: [{ id }], rowCount: 1 };
+        }
         if (text.includes('admin:require-active-organization')) {
           const [id] = params;
           const org = store.organizations.find((o) => o.id === id);
@@ -1600,4 +1610,70 @@ test('18. Dono remove morador; vínculo de outro imóvel/inexistente/malformado 
   const result = await adminService.removeOrganizationMember(token, org.id, MEMBERSHIP_RESIDENT_1);
   assert.equal(result.role, 'resident');
   assert.equal(store.memberships.find((m) => m.id === MEMBERSHIP_RESIDENT_1).status, 'revoked');
+});
+
+test('19. Restaurar imóvel arquivado: volta a ativo, aparece na lista e fica no Relatório', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const created = await adminService.createOrganization(token, CONDO_BODY);
+  await adminService.removeOrganization(token, created.id);
+  assert.equal((await adminService.listOrganizations(token)).length, 0);
+
+  const restored = await adminService.restoreOrganization(token, created.id);
+  assert.equal(restored.id, created.id);
+  assert.equal(restored.status, 'active');
+  const list = await adminService.listOrganizations(token);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, 'active');
+
+  const edits = await adminService.listAuditLog(token, 'edit');
+  const restoreEntry = edits.find((e) => e.action === 'organization_updated');
+  assert.ok(restoreEntry, 'restauro registado na auditoria');
+  assert.equal(restoreEntry.entityId, created.id);
+  assert.match(restoreEntry.details, /restaurado do arquivo/);
+});
+
+test('20. Restaurar: ativo ou suspenso é 409, inexistente/malformado é 404, token de tenant é 401', async () => {
+  const users = makeUsers();
+  const store = emptyStore();
+  const { tokenService, adminService } = await makeAdminStack(users, store);
+  const token = ownerToken(tokenService);
+
+  const created = await adminService.createOrganization(token, CONDO_BODY);
+
+  // Já ativo: 409 honesto (não é idempotente).
+  await assert.rejects(
+    () => adminService.restoreOrganization(token, created.id),
+    (error) => error.status === 409,
+  );
+  // Suspenso também não restaura.
+  store.organizations[0].status = 'suspended';
+  await assert.rejects(
+    () => adminService.restoreOrganization(token, created.id),
+    (error) => error.status === 409,
+  );
+  store.organizations[0].status = 'archived';
+
+  await assert.rejects(
+    () =>
+      adminService.restoreOrganization(
+        token,
+        '99999999-9999-4999-8999-999999999999',
+      ),
+    (error) => error.status === 404,
+  );
+  await assert.rejects(
+    () => adminService.restoreOrganization(token, 'nao-e-um-uuid'),
+    (error) => error.status === 404,
+  );
+  // Só o dono restaura: token de tenant é 401 e nada muda.
+  await assert.rejects(
+    () =>
+      adminService.restoreOrganization(tenantToken(tokenService), created.id),
+    InvalidAuthTokenError,
+  );
+  assert.equal(store.organizations[0].status, 'archived');
 });

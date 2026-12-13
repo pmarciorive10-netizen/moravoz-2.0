@@ -16,6 +16,7 @@ import {
   createOrganizationUnit,
   deleteGateDevice,
   deleteOrganization,
+  effectiveInvitationStatus,
   generateQrInvitation,
   generateSeasonalInvitation,
   getOrganization,
@@ -31,6 +32,7 @@ import {
   qrInvitationLink,
   removeOrganizationMember,
   revokeAccessCode,
+  resendAdminInvitation,
   revokeAdminInvitation,
   saveQrInvitationImage,
   seasonalInvitationLink,
@@ -67,6 +69,12 @@ import AddressPicker, {
 } from '@/components/owner/address-picker';
 import ImageUploadField from '@/components/owner/image-upload-field';
 import { RecentCallsList } from '@/components/recent-calls';
+import {
+  ListSearchEmpty,
+  ListSearchInput,
+  matchesSearch,
+} from '@/components/list-search';
+import { useAutoRefresh } from '@/components/use-auto-refresh';
 
 /** Valor `YYYY-MM-DDTHH:mm` para um input datetime-local. */
 function toDatetimeLocalValue(date: Date): string {
@@ -474,6 +482,18 @@ export default function ImovelDetailPage() {
   const [revealedInvitations, setRevealedInvitations] = useState<
     readonly CreatedInvitation[]
   >([]);
+  const [resendBusyId, setResendBusyId] = useState<string | null>(null);
+  // Feedback do reenvio junto à lista de convites (não no topo).
+  const [invitationActionNotice, setInvitationActionNotice] = useState<
+    string | null
+  >(null);
+  const [invitationActionError, setInvitationActionError] = useState<
+    string | null
+  >(null);
+  // Busca client-side nas listas carregadas (Pacote 3).
+  const [unitSearch, setUnitSearch] = useState('');
+  const [memberSearch, setMemberSearch] = useState('');
+  const [invitationSearch, setInvitationSearch] = useState('');
 
   // Residência e casa de temporada são de unidade única por desenho
   // (a unidade cria-se sozinha no servidor): o detalhe não mostra
@@ -579,6 +599,26 @@ export default function ImovelDetailPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Auto-refresh silencioso (~30s, separador visível): só secções de
+  // leitura — estado dos módulos e chamadas recentes. Não toca no
+  // formulário de edição nem nas outras listas; em erro mantém os
+  // dados atuais. (Não há visitas pendentes nesta página.)
+  useAutoRefresh(async () => {
+    const token = readToken();
+    if (!token || !id || loading) return;
+    try {
+      setDevices(await listGateDevices(token, id));
+    } catch {
+      // Silencioso: o estado atual dos módulos fica como está.
+    }
+    try {
+      setRecentCalls(await listOrganizationRecentCalls(token, id));
+      setRecentCallsError(null);
+    } catch {
+      // Silencioso: as chamadas atuais ficam como estão.
+    }
+  });
 
   const waking = useServerWaking(loading);
 
@@ -1039,6 +1079,45 @@ export default function ImovelDetailPage() {
     }
   }
 
+  async function onResendInvitation(invitation: InvitationView) {
+    const token = readToken();
+    if (!token || !org) return;
+    if (
+      !window.confirm(
+        `Reenviar o convite de "${invitation.fullName}" (${invitation.email})? É gerado um link novo e o link antigo deixa de funcionar.`,
+      )
+    ) {
+      return;
+    }
+    setInvitationActionError(null);
+    setInvitationActionNotice(null);
+    setResendBusyId(invitation.id);
+    try {
+      const resent = await resendAdminInvitation(token, org.id, invitation.id);
+      setInvitations((current) =>
+        current.map((item) => (item.id === resent.id ? resent : item)),
+      );
+      if (resent.emailSent) {
+        setInvitationActionNotice(
+          `Convite reenviado por email para ${resent.email}. O link antigo deixou de funcionar.`,
+        );
+      } else {
+        // Sem email enviado, o link novo mostra-se uma vez para
+        // partilha manual — como na criação do convite.
+        setRevealedInvitations([resent]);
+        setInvitationActionNotice(
+          'Convite reenviado. O email não foi enviado — partilhe o link novo abaixo. O link antigo deixou de funcionar.',
+        );
+      }
+    } catch (err: unknown) {
+      setInvitationActionError(
+        apiErrorMessage(err, 'Não foi possível reenviar o convite.'),
+      );
+    } finally {
+      setResendBusyId(null);
+    }
+  }
+
   async function onRevokeInvitation(invitation: InvitationView) {
     const token = readToken();
     if (!token || !org) return;
@@ -1197,13 +1276,31 @@ export default function ImovelDetailPage() {
           {unitsError}
         </div>
       ) : null}
+      {units.length > 0 ? (
+        <ListSearchInput
+          id="unidades-busca"
+          label="Buscar unidades"
+          placeholder="Código ou bloco da unidade…"
+          value={unitSearch}
+          onChange={setUnitSearch}
+          variant="owner"
+        />
+      ) : null}
       <div className="owner-rows">
         {units.length === 0 ? (
           <p className="owner-empty">
             Ainda não há unidades registadas neste imóvel.
           </p>
+        ) : !units.some((unit) =>
+            matchesSearch(unitSearch, unit.code, unit.block, unitLabel(unit)),
+          ) ? (
+          <ListSearchEmpty query={unitSearch} variant="owner" />
         ) : (
-          units.map((unit) => (
+          units
+            .filter((unit) =>
+              matchesSearch(unitSearch, unit.code, unit.block, unitLabel(unit)),
+            )
+            .map((unit) => (
             <div key={unit.id} className="owner-device-row">
               <div className="owner-device-ic" aria-hidden="true">
                 UN
@@ -1753,11 +1850,39 @@ export default function ImovelDetailPage() {
           {membersError}
         </div>
       ) : null}
+      {members.length > 0 ? (
+        <ListSearchInput
+          id="membros-busca"
+          label="Buscar membros"
+          placeholder="Nome, email ou unidade…"
+          value={memberSearch}
+          onChange={setMemberSearch}
+          variant="owner"
+        />
+      ) : null}
       <div className="owner-rows">
         {members.length === 0 ? (
           <p className="owner-empty">Ainda não há membros neste imóvel.</p>
+        ) : !members.some((member) =>
+            matchesSearch(
+              memberSearch,
+              member.fullName,
+              member.email,
+              member.unitCode,
+            ),
+          ) ? (
+          <ListSearchEmpty query={memberSearch} variant="owner" />
         ) : (
-          members.map((member) => (
+          members
+            .filter((member) =>
+              matchesSearch(
+                memberSearch,
+                member.fullName,
+                member.email,
+                member.unitCode,
+              ),
+            )
+            .map((member) => (
             <div key={member.membershipId} className="owner-device-row">
               <div className="owner-device-ic" aria-hidden="true">
                 {initials(member.fullName)}
@@ -1823,6 +1948,16 @@ export default function ImovelDetailPage() {
           {invitationsError}
         </div>
       ) : null}
+      {invitationActionError ? (
+        <div className="owner-alert owner-alert-error" role="alert">
+          {invitationActionError}
+        </div>
+      ) : null}
+      {invitationActionNotice ? (
+        <div className="owner-alert owner-alert-info" role="status">
+          {invitationActionNotice}
+        </div>
+      ) : null}
       {revealedInvitations.length > 0 ? (
         <div className="owner-code-reveal" role="status">
           <div>
@@ -1868,14 +2003,43 @@ export default function ImovelDetailPage() {
           </div>
         </div>
       ) : null}
+      {invitations.length > 0 ? (
+        <ListSearchInput
+          id="convites-busca"
+          label="Buscar convites"
+          placeholder="Nome, email ou unidade…"
+          value={invitationSearch}
+          onChange={setInvitationSearch}
+          variant="owner"
+        />
+      ) : null}
       <div className="owner-rows">
         {invitations.length === 0 ? (
           <p className="owner-empty">
             Ainda não há convites neste imóvel.
           </p>
+        ) : !invitations.some((invitation) =>
+            matchesSearch(
+              invitationSearch,
+              invitation.fullName,
+              invitation.email,
+              invitationUnitLabel(invitation, units),
+            ),
+          ) ? (
+          <ListSearchEmpty query={invitationSearch} variant="owner" />
         ) : (
-          invitations.map((invitation) => {
+          invitations
+            .filter((invitation) =>
+              matchesSearch(
+                invitationSearch,
+                invitation.fullName,
+                invitation.email,
+                invitationUnitLabel(invitation, units),
+              ),
+            )
+            .map((invitation) => {
             const unitText = invitationUnitLabel(invitation, units);
+            const status = effectiveInvitationStatus(invitation);
             return (
               <div key={invitation.id} className="owner-device-row">
                 <div className="owner-device-ic" aria-hidden="true">
@@ -1893,21 +2057,39 @@ export default function ImovelDetailPage() {
               <div className="owner-d-right">
                 <span
                   className={`owner-pill ${
-                    invitation.status === 'pending'
+                    status === 'pending'
                       ? 'plain'
-                      : invitation.status === 'accepted'
+                      : status === 'accepted'
                         ? 'on'
                         : 'off'
                   }`}
                 >
-                  {invitationStatusLabel(invitation.status)}
+                  {invitationStatusLabel(status)}
                 </span>
-                {invitation.status === 'pending' ? (
+                {status === 'pending' || status === 'expired' ? (
+                  <button
+                    type="button"
+                    className="owner-btn owner-btn-ghost"
+                    onClick={() => void onResendInvitation(invitation)}
+                    disabled={
+                      resendBusyId === invitation.id ||
+                      invitationBusyId === invitation.id
+                    }
+                  >
+                    {resendBusyId === invitation.id
+                      ? 'Reenviando…'
+                      : 'Reenviar'}
+                  </button>
+                ) : null}
+                {status === 'pending' ? (
                   <button
                     type="button"
                     className="owner-btn owner-btn-danger"
                     onClick={() => void onRevokeInvitation(invitation)}
-                    disabled={invitationBusyId === invitation.id}
+                    disabled={
+                      invitationBusyId === invitation.id ||
+                      resendBusyId === invitation.id
+                    }
                   >
                     Revogar
                   </button>

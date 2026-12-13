@@ -15,6 +15,11 @@ import {
   ServerWakingNotice,
   useServerWaking,
 } from '@/components/server-waking';
+import {
+  ListSearchEmpty,
+  ListSearchInput,
+  matchesSearch,
+} from '@/components/list-search';
 
 /**
  * Página dedicada de um tipo de imóvel: só gere imóveis desse tipo
@@ -35,6 +40,7 @@ export default function PropertyTypePage({
   const [orgs, setOrgs] = useState<readonly Organization[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
 
   const load = useCallback(() => {
     const token = readToken();
@@ -43,7 +49,8 @@ export default function PropertyTypePage({
     setError(null);
     listOrganizations(token, type)
       .then((result) => {
-        setOrgs(result);
+        // Arquivados nunca entram nas listas normais (têm página própria).
+        setOrgs(result.filter((org) => org.status !== 'archived'));
         setError(null);
       })
       .catch((err: unknown) => {
@@ -101,8 +108,25 @@ export default function PropertyTypePage({
         <p className="owner-empty">{emptyText}</p>
       ) : null}
 
+      {orgs.length > 0 ? (
+        <ListSearchInput
+          id={`busca-${type}`}
+          label={`Buscar em ${title.toLowerCase()}`}
+          placeholder="Nome ou endereço do imóvel…"
+          value={search}
+          onChange={setSearch}
+          variant="owner"
+        />
+      ) : null}
+      {orgs.length > 0 &&
+      !orgs.some((org) => matchesSearch(search, org.name, org.address)) ? (
+        <ListSearchEmpty query={search} variant="owner" />
+      ) : null}
+
       <div className="owner-condo-grid">
-        {orgs.map((org) => (
+        {orgs
+          .filter((org) => matchesSearch(search, org.name, org.address))
+          .map((org) => (
           <Link
             key={org.id}
             className="owner-condo-card"
@@ -138,7 +162,7 @@ export default function PropertyTypePage({
               </div>
             </div>
           </Link>
-        ))}
+          ))}
       </div>
     </>
   );

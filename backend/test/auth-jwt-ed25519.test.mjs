@@ -266,6 +266,7 @@ function createFakeJwtPool(keyPair, options = {}) {
               ? [
                   {
                     name: org.name ?? null,
+                    organization_type: org.organization_type ?? null,
                     logo_url: org.logo_url ?? null,
                     entrance_photo_url: org.entrance_photo_url ?? null,
                   },
@@ -520,6 +521,7 @@ test('5. Transação autenticada: caminho feliz valida no banco e isola o tenant
     fullName: 'Ana Síndica',
     email: null,
     organizationName: null,
+    organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });
@@ -831,6 +833,7 @@ test('12. Caminho compatível com Neon: valida sessão sem pg_session_jwt', asyn
     fullName: 'Ana Síndica',
     email: null,
     organizationName: null,
+    organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
   });
@@ -844,6 +847,7 @@ test('12b. GET /auth/me devolve o nome e as imagens do imóvel do tenant (data U
       {
         id: TENANT_A,
         name: 'Condomínio A',
+        organization_type: 'seasonal_house',
         logo_url: logoDataUrl,
         entrance_photo_url: 'https://exemplo.local/entrada.jpg',
       },
@@ -866,6 +870,7 @@ test('12b. GET /auth/me devolve o nome e as imagens do imóvel do tenant (data U
   ]) {
     const view = await validate();
     assert.equal(view.organizationName, 'Condomínio A');
+    assert.equal(view.organizationType, 'seasonal_house');
     assert.equal(view.organizationLogoUrl, logoDataUrl);
     assert.equal(
       view.organizationEntrancePhotoUrl,

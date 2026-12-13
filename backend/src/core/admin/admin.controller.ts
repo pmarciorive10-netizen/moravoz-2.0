@@ -56,6 +56,11 @@ import type {
  * - `GET /admin/organizations/:id`
  * - `PATCH /admin/organizations/:id`
  * - `DELETE /admin/organizations/:id` — arquiva (não apaga; ver 0010)
+ * - `POST /admin/organizations/:id/restore` — restaura um imóvel
+ *   arquivado (`archived` → `active`, com auditoria); imóvel não
+ *   arquivado responde 409, inexistente/malformado 404. Só o
+ *   estado do imóvel muda: vínculos, módulos, QR e convites ficam
+ *   exatamente como estavam
  * - `POST /admin/organizations/:id/seasonal-invitation` (201) — cria
  *   ou renova o convite fixo da unidade única de uma casa de
  *   temporada; devolve o token em claro uma vez
@@ -71,6 +76,12 @@ import type {
  *   do condomínio (nunca devolve a URL nem o token)
  * - `DELETE /admin/organizations/:id/invitations/:invitationId` —
  *   revoga o convite (idempotente)
+ * - `POST /admin/organizations/:id/invitations/:invitationId/resend`
+ *   — reenvia um convite pendente ou expirado (token roda, validade
+ *   volta a 7 dias, email outra vez; resposta igual à da criação).
+ *   Aceite/revogado 409; inexistente/de outro imóvel/malformado
+ *   404; mais de 3 reenvios em 15 min 429. Na listagem, pendente
+ *   fora da validade aparece como `expired`
  * - `POST /admin/organizations/:id/units` (201) — regista uma
  *   unidade do imóvel (`{code, block_label?, floor_label?,
  *   unit_type?}`); duplicado (bloco, código) responde 409
@@ -187,6 +198,20 @@ export class AdminController {
     return { invitations };
   }
 
+  @Post('organizations/:id/invitations/:invitationId/resend')
+  @HttpCode(200)
+  async resendInvitation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('invitationId') invitationId: string,
+  ): Promise<InvitationCreatedView> {
+    return this.invitationService.resendInvitationForOwner(
+      requireToken(request),
+      id,
+      invitationId,
+    );
+  }
+
   @Delete('organizations/:id/invitations/:invitationId')
   async revokeInvitation(
     @Req() request: AuthenticatedRequest,
@@ -290,6 +315,15 @@ export class AdminController {
     @Param('id') id: string,
   ): Promise<OrganizationView> {
     return this.adminService.removeOrganization(requireToken(request), id);
+  }
+
+  @Post('organizations/:id/restore')
+  @HttpCode(200)
+  async restoreOrganization(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+  ): Promise<OrganizationView> {
+    return this.adminService.restoreOrganization(requireToken(request), id);
   }
 
   @Get('organizations/:id/members')

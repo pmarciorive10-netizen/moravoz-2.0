@@ -92,17 +92,27 @@ function isTenantSelectionBody(
  * "Email ou senha inválidos" (igual ao 401 do servidor, que não
  * distingue senha errada de papel em falta).
  *
+ * `org_admin` entra por último (Pacote 3): o administrador da casa
+ * de temporada é org_admin sem vínculo de morador e precisa do app
+ * para gerenciar os códigos de acesso dos hóspedes — sem este elo
+ * ele nunca conseguia entrar. Fica depois de `doorman` para nenhum
+ * papel que já entrava mudar de comportamento; quem também é
+ * morador continua entrando como morador (a escolha de imóvel do
+ * 409 só lista vínculos do papel tentado).
+ *
  * Nota: cada 401 conta para o rate-limit do login (5 falhas / 15 min
- * por email+IP), por isso uma senha errada gasta até 4 tentativas
- * num só toque em "Entrar" — o segundo toque errado pode já cair
- * em 429 ("Muitos pedidos"). É o preço da cadeia; o servidor não
- * distingue os dois motivos do 401.
+ * por email+IP), por isso uma senha errada gasta até 5 tentativas
+ * num só toque em "Entrar" — o orçamento inteiro, e o toque
+ * seguinte já cai em 429 ("Muitos pedidos") por até 15 min. É o
+ * preço da cadeia; a correção de fundo é do backend (não contar
+ * como falha o papel em falta quando a senha está certa).
  */
 const LOGIN_ROLE_CHAIN: readonly MembershipRole[] = [
   'resident',
   'resident_owner',
   'syndic',
   'doorman',
+  'org_admin',
 ];
 
 interface LoginScreenProps {

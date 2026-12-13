@@ -975,6 +975,65 @@ export class AdminService {
     });
   }
 
+  /**
+   * Restaura um imóvel arquivado (`archived` → `active`), só pelo
+   * dono, com auditoria (`organization_updated`, "restaurado do
+   * arquivo"). Imóvel inexistente ou id malformado responde 404;
+   * imóvel que não está arquivado (ativo ou suspenso) responde
+   * 409 — restaurar não é idempotente nem "des-suspende" nada.
+   *
+   * O que o restauro faz: só muda o estado do imóvel. Como arquivar
+   * nunca apagou dados, unidades, vínculos, módulos, QR fixo,
+   * senhas de acesso e histórico voltam a estar utilizáveis tal
+   * como estavam. O que NÃO faz: não revive o que foi revogado
+   * entretanto (vínculos/módulos/convites revogados ficam
+   * revogados), não renova convites pendentes (mantêm a validade
+   * que tinham — expirados continuam expirados até serem
+   * reenviados) e não toca em sessões nem em contas.
+   */
+  async restoreOrganization(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<OrganizationView> {
+    return this.withOwner(rawToken, async (executor, session) => {
+      const orgId = requireAdminPathId(organizationId);
+      const current = await this.readOrganizationById(executor, orgId);
+      if (current.status !== 'archived') {
+        throw new ConflictException(
+          current.status === 'active'
+            ? 'Este imóvel já está ativo — só um imóvel arquivado pode ser restaurado.'
+            : 'Este imóvel não está arquivado — só um imóvel arquivado pode ser restaurado.',
+        );
+      }
+      const restored = await executor.query(
+        `-- admin:restore-organization
+         UPDATE moravoz_core.organizations
+            SET status = 'active'
+          WHERE id = $1 AND status = 'archived'
+          RETURNING id`,
+        [orgId],
+      );
+      if (restored.rowCount !== 1) {
+        // Corrida: deixou de estar arquivado entre a leitura e a
+        // escrita.
+        throw new ConflictException(
+          'Este imóvel já não está arquivado — só um imóvel arquivado pode ser restaurado.',
+        );
+      }
+      await this.insertAudit(executor, session, {
+        category: 'edit',
+        action: 'organization_updated',
+        entityType: 'organization',
+        entityId: orgId,
+        entityName: current.name,
+        details:
+          `${ORGANIZATION_TYPE_LABELS[current.type]} restaurado do arquivo` +
+          ' — voltou a ficar ativo',
+      });
+      return this.readOrganizationById(executor, orgId);
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Membros do imóvel (remover membro — vínculo `revoked`)
   // -------------------------------------------------------------------------

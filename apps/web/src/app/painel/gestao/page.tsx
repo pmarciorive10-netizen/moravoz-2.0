@@ -13,6 +13,7 @@ import {
   accessCodeStatusLabel,
   createMobileAccessCode,
   createTenantGateDevice,
+  effectiveInvitationStatus,
   createMobileInvitation,
   generateTenantQrInvitation,
   getSession,
@@ -32,6 +33,7 @@ import {
   qrInvitationLink,
   removeTenantMember,
   revokeMobileAccessCode,
+  resendMobileInvitation,
   revokeMobileInvitation,
   saveTenantQrInvitationImage,
   setTenantQrPointDefaultDevice,
@@ -62,6 +64,12 @@ import AddressPicker, {
 import ImageUploadField from '@/components/owner/image-upload-field';
 import { roleLabel } from '@/lib/roles';
 import { RecentCallsList } from '@/components/recent-calls';
+import {
+  ListSearchEmpty,
+  ListSearchInput,
+  matchesSearch,
+} from '@/components/list-search';
+import { useAutoRefresh } from '@/components/use-auto-refresh';
 import {
   apiErrorMessage,
   formatDateTime,
@@ -411,6 +419,14 @@ export default function TenantPanelPage() {
   const [revealedInvitation, setRevealedInvitation] =
     useState<CreatedInvitation | null>(null);
   const [invitationBusyId, setInvitationBusyId] = useState<string | null>(null);
+  const [resendBusyId, setResendBusyId] = useState<string | null>(null);
+  // Erro do reenvio junto à lista de convites (não no topo).
+  const [invitationActionError, setInvitationActionError] = useState<
+    string | null
+  >(null);
+  // Busca client-side nas listas carregadas (Pacote 3).
+  const [memberSearch, setMemberSearch] = useState('');
+  const [invitationSearch, setInvitationSearch] = useState('');
   const [units, setUnits] = useState<readonly UnitView[]>([]);
   const [unitsError, setUnitsError] = useState<string | null>(null);
   const [invName, setInvName] = useState('');
@@ -568,6 +584,34 @@ export default function TenantPanelPage() {
     void loadAll();
   }, [loadAll]);
 
+  // Auto-refresh silencioso (~30s, separador visível): só secções de
+  // leitura — estado dos módulos, chamadas recentes e atividade.
+  // Não toca em formulários (editar imóvel, convite, módulo, código)
+  // nem em moradores/convites/unidades; em erro mantém os dados
+  // atuais. (Não há visitas pendentes nesta página.)
+  useAutoRefresh(async () => {
+    const token = readToken();
+    if (!token || loading || !org) return;
+    try {
+      setDevices(await listTenantGateDevices(token));
+      setDevicesError(null);
+    } catch {
+      // Silencioso: o estado atual dos módulos fica como está.
+    }
+    try {
+      setRecentCalls(await listTenantRecentCalls(token));
+      setRecentCallsError(null);
+    } catch {
+      // Silencioso: as chamadas atuais ficam como estão.
+    }
+    try {
+      setAuditEvents(await listTenantAuditLog(token));
+      setAuditError(null);
+    } catch {
+      // Silencioso: a atividade atual fica como está.
+    }
+  });
+
   const waking = useServerWaking(loading);
   // Alguma carga (principal ou de secção) falhou: oferece repetir
   // tudo sem recarregar a página. O Sair fica sempre no topo.
@@ -685,6 +729,42 @@ export default function TenantPanelPage() {
       setError(apiErrorMessage(err, 'Não foi possível criar o convite.'));
     } finally {
       setSavingInvitation(false);
+    }
+  }
+
+  async function onResendInvitation(invitation: InvitationView) {
+    const token = readToken();
+    if (!token) return;
+    if (
+      !window.confirm(
+        `Reenviar o convite de “${invitation.fullName}” (${invitation.email})? É gerado um link novo e o link antigo deixa de funcionar.`,
+      )
+    ) {
+      return;
+    }
+    setInvitationActionError(null);
+    setInvitationNotice(null);
+    setRevealedInvitation(null);
+    setResendBusyId(invitation.id);
+    try {
+      const resent = await resendMobileInvitation(token, invitation.id);
+      setInvitations((current) =>
+        current.map((item) => (item.id === resent.id ? resent : item)),
+      );
+      if (!resent.emailSent) {
+        setRevealedInvitation(resent);
+      }
+      setInvitationNotice(
+        resent.emailSent
+          ? `Convite reenviado por email para ${resent.email}. O link antigo deixou de funcionar.`
+          : `Convite reenviado para ${resent.email} — partilhe o link novo abaixo, porque o email não foi enviado. O link antigo deixou de funcionar.`,
+      );
+    } catch (err: unknown) {
+      setInvitationActionError(
+        apiErrorMessage(err, 'Não foi possível reenviar o convite.'),
+      );
+    } finally {
+      setResendBusyId(null);
     }
   }
 
@@ -1166,11 +1246,38 @@ export default function TenantPanelPage() {
                 {membersError}
               </div>
             ) : null}
+            {members.length > 0 ? (
+              <ListSearchInput
+                id="moradores-busca"
+                label="Buscar moradores"
+                placeholder="Nome, email ou unidade…"
+                value={memberSearch}
+                onChange={setMemberSearch}
+              />
+            ) : null}
             {members.length === 0 ? (
               <p>Ainda não há moradores neste imóvel.</p>
+            ) : !members.some((member) =>
+                matchesSearch(
+                  memberSearch,
+                  member.fullName,
+                  member.email,
+                  member.unitCode,
+                ),
+              ) ? (
+              <ListSearchEmpty query={memberSearch} />
             ) : (
               <ul className="session-list">
-                {members.map((member) => {
+                {members
+                  .filter((member) =>
+                    matchesSearch(
+                      memberSearch,
+                      member.fullName,
+                      member.email,
+                      member.unitCode,
+                    ),
+                  )
+                  .map((member) => {
                   const removable =
                     (member.role === 'resident_owner' ||
                       member.role === 'resident' ||
@@ -1209,6 +1316,11 @@ export default function TenantPanelPage() {
             {invitationsError ? (
               <div className="alert alert-error" role="alert">
                 {invitationsError}
+              </div>
+            ) : null}
+            {invitationActionError ? (
+              <div className="alert alert-error" role="alert">
+                {invitationActionError}
               </div>
             ) : null}
             {invitationNotice ? (
@@ -1251,11 +1363,44 @@ export default function TenantPanelPage() {
             {invitations.length > 0 ? (
               <>
                 <h3>Convites · {invitations.length}</h3>
+                <ListSearchInput
+                  id="convites-busca"
+                  label="Buscar convites"
+                  placeholder="Nome, email ou unidade…"
+                  value={invitationSearch}
+                  onChange={setInvitationSearch}
+                />
+                {!invitations.some((invitation) =>
+                  matchesSearch(
+                    invitationSearch,
+                    invitation.fullName,
+                    invitation.email,
+                    invitation.unitId
+                      ? units.find((item) => item.id === invitation.unitId)
+                          ?.code
+                      : null,
+                  ),
+                ) ? (
+                  <ListSearchEmpty query={invitationSearch} />
+                ) : (
                 <ul className="session-list">
-                  {invitations.map((invitation) => {
+                  {invitations
+                    .filter((invitation) =>
+                      matchesSearch(
+                        invitationSearch,
+                        invitation.fullName,
+                        invitation.email,
+                        invitation.unitId
+                          ? units.find((item) => item.id === invitation.unitId)
+                              ?.code
+                          : null,
+                      ),
+                    )
+                    .map((invitation) => {
                     const unit = invitation.unitId
                       ? units.find((item) => item.id === invitation.unitId)
                       : undefined;
+                    const status = effectiveInvitationStatus(invitation);
                     return (
                       <li key={invitation.id}>
                         <span className="label">
@@ -1263,17 +1408,38 @@ export default function TenantPanelPage() {
                         </span>
                         <span className="value">
                           {invitation.email} ·{' '}
-                          {invitationStatusLabel(invitation.status)} · válido
+                          {invitationStatusLabel(status)} · válido
                           até {formatDateTime(invitation.validUntil)}
                           {unit ? ` · Unidade ${unit.code}` : ''}
-                          {invitation.status === 'pending' ? (
+                          {status === 'pending' || status === 'expired' ? (
+                            <>
+                              {' · '}
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={() => void onResendInvitation(invitation)}
+                                disabled={
+                                  resendBusyId === invitation.id ||
+                                  invitationBusyId === invitation.id
+                                }
+                              >
+                                {resendBusyId === invitation.id
+                                  ? 'Reenviando…'
+                                  : 'Reenviar'}
+                              </button>
+                            </>
+                          ) : null}
+                          {status === 'pending' ? (
                             <>
                               {' · '}
                               <button
                                 type="button"
                                 className="btn btn-secondary"
                                 onClick={() => void onRevokeInvitation(invitation)}
-                                disabled={invitationBusyId === invitation.id}
+                                disabled={
+                                  invitationBusyId === invitation.id ||
+                                  resendBusyId === invitation.id
+                                }
                               >
                                 Revogar
                               </button>
@@ -1282,8 +1448,9 @@ export default function TenantPanelPage() {
                         </span>
                       </li>
                     );
-                  })}
+                    })}
                 </ul>
+                )}
               </>
             ) : null}
             <form onSubmit={onCreateInvitation}>

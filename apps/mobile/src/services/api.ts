@@ -105,6 +105,15 @@ export interface SessionView {
   /** Nome do imóvel da sessão (aditivo; ausente em backends antigos). */
   readonly organizationName?: string | null;
   /**
+   * Tipo do imóvel da sessão (`organizations.organization_type`:
+   * `condominium` | `residence` | `seasonal_house`). Campo aditivo
+   * pedido ao backend (Pacote 3): enquanto o `GET /auth/me` não o
+   * enviar, vem ausente/`null` e a tela inicial decide só pelo
+   * papel (ver `canManageAccessCodes` no HomeScreen). Quando vier,
+   * a seção de códigos de acesso só aparece em `seasonal_house`.
+   */
+  readonly organizationType?: string | null;
+  /**
    * E-mail da conta (aditivo; ausente/`null` em backends antigos).
    * A tela de conta mostra-o só quando vem na resposta — nunca é
    * inventado no cliente.
@@ -1044,7 +1053,8 @@ export async function openGate(
 
 // ---------------------------------------------------------------------------
 // Códigos de acesso da casa de temporada (GET/POST/DELETE
-// /mobile/access-codes). Papéis: resident_owner, org_admin, syndic.
+// /mobile/access-codes). Papéis (ACCESS_CODE_MANAGE_ROLES no
+// backend): resident_owner, org_admin, syndic, technician.
 // A senha gerada só vem na resposta do POST — nunca é guardada
 // localmente, vive só no estado do ecrã até o utilizador sair.
 // ---------------------------------------------------------------------------
@@ -1057,9 +1067,11 @@ export async function listAccessCodes(
   token: string,
 ): Promise<readonly AccessCodeView[]> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/mobile/access-codes`, {
-      headers: { Authorization: `Bearer ${activeToken}` },
-    });
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/access-codes`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
     const body = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -1078,14 +1090,18 @@ export async function createAccessCode(
   body: CreateAccessCodeBody,
 ): Promise<CreatedAccessCode> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(`${API_BASE_URL}/mobile/access-codes`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeToken}`,
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/access-codes`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      HOME_FETCH_TIMEOUT_MS,
+    );
     const responseBody = await readJsonSafe(res);
     if (!res.ok) {
       throw new ApiError(
@@ -1104,12 +1120,13 @@ export async function revokeAccessCode(
   codeId: string,
 ): Promise<{ revoked: boolean }> {
   return withAuthRetry(token, async (activeToken) => {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${API_BASE_URL}/mobile/access-codes/${encodeURIComponent(codeId)}`,
       {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${activeToken}` },
       },
+      HOME_FETCH_TIMEOUT_MS,
     );
     const body = await readJsonSafe(res);
     if (!res.ok) {
@@ -1120,6 +1137,41 @@ export async function revokeAccessCode(
       );
     }
     return body as { revoked: boolean };
+  });
+}
+
+export interface MobileUnitView {
+  readonly id: string;
+  readonly code: string;
+  readonly block: string | null;
+}
+
+/**
+ * GET /mobile/units. Unidades do imóvel da sessão (papéis
+ * org_admin, syndic, technician — os mesmos que convidam). Serve
+ * para a sessão sem unidade (o administrador da casa de temporada
+ * é org_admin sem unidade) descobrir a unidade única "UNICA" ao
+ * criar um código de acesso: o backend exige `unitId` no corpo
+ * quando a sessão não tem unidade.
+ */
+export async function listMobileUnits(
+  token: string,
+): Promise<readonly MobileUnitView[]> {
+  return withAuthRetry(token, async (activeToken) => {
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/mobile/units`,
+      { headers: { Authorization: `Bearer ${activeToken}` } },
+      HOME_FETCH_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Unidades indisponíveis (HTTP ${res.status}).`,
+      );
+    }
+    return (body as { units: readonly MobileUnitView[] }).units;
   });
 }
 

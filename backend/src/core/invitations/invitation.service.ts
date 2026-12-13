@@ -3,6 +3,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -53,6 +55,11 @@ const INVITATION_VALIDITY_MS =
   INVITATION_VALIDITY_DAYS * 24 * 60 * 60 * 1000;
 const PASSWORD_RESET_VALIDITY_MS =
   PASSWORD_RESET_VALIDITY_MINUTES * 60 * 1000;
+
+/** Reenvios do mesmo convite permitidos dentro da janela (429 depois). */
+const INVITATION_RESEND_MAX = 3;
+/** Janela do limite de reenvio de convite (15 minutos). */
+const INVITATION_RESEND_WINDOW_MS = 15 * 60 * 1000;
 
 /** Hash SHA-256 em hexadecimal (64 caracteres) de um token de convite/reset. */
 export function hashInvitationToken(token: string): string {
@@ -152,6 +159,16 @@ function toIsoString(value: Date | string): string {
 }
 
 function mapInvitationRow(row: InvitationRow): InvitationView {
+  // Um convite `pending` fora da validade já expirou na prática —
+  // a base só o marca `expired` quando o token é apresentado
+  // (`loadValidInvitation`). A vista diz a verdade sem escrever na
+  // base: `pending` + `valid_until` no passado devolve `expired`
+  // (e é esse convite que o reenvio volta a pôr pendente).
+  const status: InvitationStatus =
+    row.status === 'pending' &&
+    new Date(row.valid_until).getTime() <= Date.now()
+      ? 'expired'
+      : (row.status as InvitationStatus);
   return {
     id: row.id,
     organizationId: row.tenant_id,
@@ -161,7 +178,7 @@ function mapInvitationRow(row: InvitationRow): InvitationView {
     role: row.role as MembershipRole,
     unitId: row.unit_id,
     unitCode: row.unit_code,
-    status: row.status as InvitationStatus,
+    status,
     validUntil: toIsoString(row.valid_until),
     createdAt: toIsoString(row.created_at),
     acceptedAt: row.accepted_at === null ? null : toIsoString(row.accepted_at),
@@ -184,6 +201,14 @@ function isResidentRole(role: MembershipRole): boolean {
  *   condomínio): o mesmo, só para o próprio condomínio e só para
  *   `resident`, `resident_owner`, `dependent` — ninguém do imóvel
  *   convida técnicos nem papéis de gestão.
+ * - `POST /admin/organizations/:id/invitations/:invitationId/resend`
+ *   (dono global) e `POST /mobile/invitations/:id/resend`
+ *   (org_admin/síndico/técnico, só papéis que o tenant pode
+ *   conceder): reenvia um convite pendente ou expirado — o token
+ *   roda (o link antigo morre), a validade volta a 7 dias e o
+ *   email sai outra vez. Aceite/revogado é 409; inexistente, de
+ *   outro imóvel ou id malformado é 404; mais de 3 reenvios do
+ *   mesmo convite em 15 min é 429.
  * - `GET /admin/organizations/:id/units` (dono global) e
  *   `GET /mobile/units` (org_admin/síndico/técnico): unidades ATIVAS da
  *   organização, ordenadas por bloco e código, para o seletor de
@@ -226,6 +251,17 @@ function isResidentRole(role: MembershipRole): boolean {
  */
 @Injectable()
 export class InvitationService {
+  /**
+   * Instantes dos reenvios recentes por convite (limite 3/15 min).
+   * Em memória, como o `PublicAuthRateLimiter`: perde-se a cada
+   * reinício e NÃO é partilhado entre réplicas — com várias
+   * instâncias o limite efetivo multiplica-se pelo número delas.
+   * Chega para travar o clique repetido e o abuso casual de quem
+   * já está autenticado; um limite distribuído (Redis) fica para
+   * quando houver mais do que uma instância.
+   */
+  private readonly resendTimestampsByInvitation = new Map<string, number[]>();
+
   constructor(
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
@@ -302,6 +338,60 @@ export class InvitationService {
         const tenantId = requireOrganizationId(organizationId);
         await this.revokeInvitationTx(executor, tenantId, invitationId);
         return { revoked: true as const };
+      },
+    );
+  }
+
+  /**
+   * Reenvio de convite pelo dono global: roda o token (o link
+   * antigo morre), renova a validade por 7 dias e reenvia o email.
+   * Id de imóvel ou de convite malformado, convite inexistente ou
+   * de outro imóvel responde 404; convite aceite/revogado (ou
+   * vínculo já ativo) responde 409. A resposta tem a mesma forma
+   * da criação (vista + URL uma vez + `emailSent`).
+   *
+   * Auditoria: a criação/revogação de convite pelo dono ainda NÃO
+   * regista auditoria (lacuna anterior a este pacote); o reenvio
+   * regista `member_invited` com "reenvio" nos detalhes — a ação
+   * já é aceite pelo CHECK da migration 0021, sem migration nova.
+   */
+  async resendInvitationForOwner(
+    rawToken: string,
+    organizationId: string,
+    invitationId: string,
+  ): Promise<InvitationCreatedView> {
+    return this.authSessionService.withOwnerValidatedSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = requireResendOrganizationId(organizationId);
+        const resent = await this.resendInvitationTx(executor, {
+          tenantId,
+          invitationId,
+          resentBy: session.userId,
+          allowedRoles: OWNER_INVITABLE_ROLES,
+        });
+        const inviterName =
+          (await this.loadUserFullName(executor, session.userId)) ??
+          'MoraVoz';
+        await this.insertOwnerResendAudit(executor, {
+          actorUserId: session.userId,
+          actorName: inviterName,
+          resent,
+        });
+        const emailResult = await this.sendInvitationEmail({
+          toEmail: resent.view.email,
+          toFullName: resent.view.fullName,
+          organizationName: resent.organizationName,
+          invitedByName: inviterName,
+          role: resent.view.role,
+          token: resent.token,
+          existingAccount: resent.existingAccount,
+        });
+        return {
+          ...resent.view,
+          invitationUrl: buildInvitationUrl(resent.token),
+          emailSent: emailResult.sent,
+        };
       },
     );
   }
@@ -437,6 +527,70 @@ export class InvitationService {
           });
         }
         return { revoked: true as const };
+      },
+    );
+  }
+
+  /**
+   * Reenvio de convite pelo administrador do imóvel
+   * (org_admin/síndico/técnico): o tenant vem SÓ da sessão — um
+   * convite de outro imóvel responde 404, como inexistente. Só se
+   * reenviam convites dos papéis que o tenant pode conceder
+   * (`TENANT_INVITABLE_ROLES`): reenviar o convite de um
+   * org_admin/síndico/técnico devolveria a URL de primeiro acesso
+   * desse papel a quem reenvia, por isso esses papéis são 403
+   * aqui, igual à criação. O reenvio fica na auditoria do imóvel
+   * (`member_invited`, com "reenvio" nos detalhes).
+   */
+  async resendInvitationForTenant(
+    rawToken: string,
+    invitationId: string,
+  ): Promise<InvitationCreatedView> {
+    const session = this.requireTenantSession(rawToken);
+    return this.databaseAccessService.withInvitationOperation(
+      async (executor) => {
+        const inviter = await this.requireTenantInviter(
+          executor,
+          session.tenantId,
+          session.userId,
+        );
+        const resent = await this.resendInvitationTx(executor, {
+          tenantId: session.tenantId,
+          invitationId,
+          resentBy: session.userId,
+          allowedRoles: TENANT_INVITABLE_ROLES,
+        });
+        await insertTenantAudit(executor, {
+          tenantId: session.tenantId,
+          actorUserId: session.userId,
+          actorRole: inviter.role as TenantAuditActorRole,
+          category: 'add',
+          action: 'member_invited',
+          entityType: 'invitation',
+          entityId: resent.view.id,
+          entityName: resent.view.fullName,
+          details:
+            `${resent.organizationName} · ${resent.view.fullName} ` +
+            `(${resent.view.email}) — ${resent.view.role}` +
+            (resent.view.unitCode
+              ? ` · unidade ${resent.view.unitCode}`
+              : '') +
+            ' · reenvio do convite',
+        });
+        const emailResult = await this.sendInvitationEmail({
+          toEmail: resent.view.email,
+          toFullName: resent.view.fullName,
+          organizationName: resent.organizationName,
+          invitedByName: inviter.full_name ?? 'MoraVoz',
+          role: resent.view.role,
+          token: resent.token,
+          existingAccount: resent.existingAccount,
+        });
+        return {
+          ...resent.view,
+          invitationUrl: buildInvitationUrl(resent.token),
+          emailSent: emailResult.sent,
+        };
       },
     );
   }
@@ -1376,6 +1530,277 @@ export class InvitationService {
   }
 
   /**
+   * Núcleo do reenvio, partilhado pelo dono e pelo tenant (a
+   * autorização de quem chama já foi verificada; aqui verifica-se
+   * o papel do convite contra `allowedRoles`).
+   *
+   * - Só convite `pending` (dentro ou fora da validade — fora da
+   *   validade é o "expirado" da vista) ou já marcado `expired`
+   *   pode ser reenviado: o token roda (o hash antigo é
+   *   substituído, o link anterior morre), `valid_until` volta a
+   *   agora + 7 dias, o estado fica `pending` e `invited_by`
+   *   passa a ser quem reenviou. Aceite/revogado é 409 honesto;
+   *   inexistente, de outro imóvel ou id malformado é 404.
+   * - Imóvel arquivado/inativo é 404, como nos outros fluxos de
+   *   convite (`requireActiveOrganization`) — restaurar o imóvel
+   *   primeiro, reenviar depois.
+   * - Vínculo: se entretanto foi revogado/suspenso, volta a
+   *   `invited` (igual à criação; a aceitação é que o reativa);
+   *   se já está `active`, a pessoa já tem acesso e o reenvio é
+   *   409; se não existe (removido à mão), cria-se `invited`.
+   * - Conta suspensa/arquivada é 409, como na criação.
+   * - Limite: 3 reenvios do mesmo convite em 15 min (429). Só
+   *   contam reenvios que aconteceram — 404/409 não consomem.
+   * - Se um convite `expired` for reenviado depois de já existir
+   *   um convite pendente novo para o mesmo email/papel, o índice
+   *   único de pendentes recusa e a resposta é 409.
+   */
+  private async resendInvitationTx(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      invitationId: string;
+      resentBy: string;
+      allowedRoles: readonly MembershipRole[];
+    },
+  ): Promise<CreatedInvitation> {
+    const { tenantId, invitationId, resentBy, allowedRoles } = input;
+    if (!STANDARD_UUID_REGEX.test(invitationId)) {
+      throw new NotFoundException('Convite não encontrado.');
+    }
+    const org = await this.requireActiveOrganization(executor, tenantId);
+
+    const found = await executor.query<InvitationRow>(
+      `-- invite:resend-load
+       SELECT i.id AS id,
+              i.tenant_id AS tenant_id,
+              o.name AS organization_name,
+              i.unit_id AS unit_id,
+              u.code AS unit_code,
+              i.user_id AS user_id,
+              i.email AS email,
+              i.full_name AS full_name,
+              i.role AS role,
+              i.status AS status,
+              i.valid_until AS valid_until,
+              i.created_at AS created_at,
+              i.accepted_at AS accepted_at
+         FROM moravoz_core.user_invitations i
+         JOIN moravoz_core.organizations o ON o.id = i.tenant_id
+         LEFT JOIN moravoz_core.units u
+           ON u.tenant_id = i.tenant_id AND u.id = i.unit_id
+        WHERE i.tenant_id = $1 AND i.id = $2`,
+      [tenantId, invitationId.toLowerCase()],
+    );
+    const invitation = found.rows[0];
+    if (!invitation) {
+      throw new NotFoundException('Convite não encontrado.');
+    }
+    if (!(allowedRoles as readonly string[]).includes(invitation.role)) {
+      throw new ForbiddenException(
+        'Este papel só pode ser concedido pelo dono do MoraVoz.',
+      );
+    }
+    if (invitation.status === 'accepted') {
+      throw new ConflictException(
+        'Este convite já foi aceito — a pessoa já tem acesso.',
+      );
+    }
+    if (invitation.status === 'revoked') {
+      throw new ConflictException(
+        'Este convite foi revogado. Crie um novo convite.',
+      );
+    }
+    if (invitation.status !== 'pending' && invitation.status !== 'expired') {
+      throw new ConflictException(
+        'Este convite já não pode ser reenviado. Crie um novo convite.',
+      );
+    }
+    if (typeof invitation.user_id !== 'string') {
+      throw new ConflictException(
+        'Este convite está incompleto. Crie um novo convite.',
+      );
+    }
+
+    this.assertResendRateLimit(invitation.id);
+
+    const userResult = await executor.query<UserRow>(
+      `-- invite:user-by-id
+       SELECT id, status, password_hash
+         FROM moravoz_core.users
+        WHERE id = $1`,
+      [invitation.user_id],
+    );
+    const user = userResult.rows[0];
+    if (!user) {
+      throw new ConflictException(
+        'Este convite está incompleto. Crie um novo convite.',
+      );
+    }
+    if (user.status === 'suspended' || user.status === 'archived') {
+      throw new ConflictException('Não é possível convidar este e-mail.');
+    }
+    const existingAccount =
+      user.status === 'active' && user.password_hash !== null;
+
+    const membershipResult = await executor.query<MembershipRow>(
+      `-- invite:membership-by-user-role-unit
+       SELECT id, status
+         FROM moravoz_core.organization_memberships
+        WHERE tenant_id = $1
+          AND user_id = $2
+          AND role = $3
+          AND (unit_id = $4 OR ($4::uuid IS NULL AND unit_id IS NULL))`,
+      [tenantId, user.id, invitation.role, invitation.unit_id],
+    );
+    const membership = membershipResult.rows[0] ?? null;
+    if (membership && membership.status === 'active') {
+      throw new ConflictException(
+        'Esta pessoa já tem acesso a este condomínio com este papel.',
+      );
+    }
+    if (membership && membership.status !== 'invited') {
+      await executor.query(
+        `-- invite:update-membership-invited
+         UPDATE moravoz_core.organization_memberships
+            SET status = 'invited'
+          WHERE id = $1`,
+        [membership.id],
+      );
+    }
+    if (!membership) {
+      await executor.query(
+        `-- invite:insert-membership
+         INSERT INTO moravoz_core.organization_memberships
+           (tenant_id, user_id, unit_id, role, status)
+         VALUES ($1, $2, $3, $4, 'invited')`,
+        [tenantId, user.id, invitation.unit_id, invitation.role],
+      );
+    }
+
+    const token = randomBytes(32).toString('base64url');
+    const validUntil = new Date(Date.now() + INVITATION_VALIDITY_MS);
+    let updated: QueryResult<InvitationRow>;
+    try {
+      updated = await executor.query<InvitationRow>(
+        `-- invite:resend-invitation
+         UPDATE moravoz_core.user_invitations
+            SET token_hash = $3,
+                valid_until = $4,
+                status = 'pending',
+                invited_by = $5
+          WHERE tenant_id = $1 AND id = $2
+            AND status IN ('pending', 'expired')
+          RETURNING id, tenant_id, unit_id, user_id, email, full_name,
+            role, status, valid_until, created_at, accepted_at`,
+        [
+          tenantId,
+          invitation.id,
+          hashInvitationToken(token),
+          validUntil.toISOString(),
+          resentBy,
+        ],
+      );
+    } catch (error) {
+      // Índice único de pendentes: já há um convite pendente novo
+      // para este email/papel (este estava `expired`). Colisão de
+      // hash cai aqui também — a resposta honesta é a mesma.
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code?: unknown }).code === '23505'
+      ) {
+        throw new ConflictException(
+          'Já existe um convite pendente para este e-mail e papel.',
+        );
+      }
+      throw error;
+    }
+    const row = updated.rows[0];
+    if (!row) {
+      // Corrida: o convite foi aceite/revogado entre a leitura e a
+      // escrita.
+      throw new ConflictException(
+        'Este convite já não pode ser reenviado. Crie um novo convite.',
+      );
+    }
+    this.recordResend(invitation.id);
+    return {
+      view: mapInvitationRow({
+        ...row,
+        organization_name: org.name,
+        unit_code: invitation.unit_code,
+      }),
+      token,
+      organizationName: org.name,
+      existingAccount,
+    };
+  }
+
+  /** 429 quando o convite já foi reenviado 3 vezes em 15 min. */
+  private assertResendRateLimit(invitationId: string): void {
+    const now = Date.now();
+    const recent = (
+      this.resendTimestampsByInvitation.get(invitationId) ?? []
+    ).filter((timestamp) => timestamp > now - INVITATION_RESEND_WINDOW_MS);
+    if (recent.length >= INVITATION_RESEND_MAX) {
+      throw new HttpException(
+        'Este convite já foi reenviado várias vezes. Aguarde alguns minutos e tente novamente.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.resendTimestampsByInvitation.set(invitationId, recent);
+  }
+
+  private recordResend(invitationId: string): void {
+    const now = Date.now();
+    const recent = (
+      this.resendTimestampsByInvitation.get(invitationId) ?? []
+    ).filter((timestamp) => timestamp > now - INVITATION_RESEND_WINDOW_MS);
+    recent.push(now);
+    this.resendTimestampsByInvitation.set(invitationId, recent);
+  }
+
+  /**
+   * Auditoria do reenvio pelo dono: mesma tabela do Relatório
+   * (`admin_audit_log`, `tenant_id` NULL nas linhas do dono),
+   * ação `member_invited` — já aceite pelo CHECK da 0021, sem
+   * migration. O `AdminService.insertAudit` é privado e o seu
+   * `entityType` não inclui `invitation`, por isso a inserção
+   * vive aqui, na mesma transação do reenvio.
+   */
+  private async insertOwnerResendAudit(
+    executor: QueryExecutor,
+    input: {
+      actorUserId: string;
+      actorName: string;
+      resent: CreatedInvitation;
+    },
+  ): Promise<void> {
+    const { resent } = input;
+    await executor.query(
+      `-- invite:insert-owner-audit-log
+       INSERT INTO moravoz_core.admin_audit_log
+         (actor_user_id, actor_name, actor_role, category, action,
+          entity_type, entity_id, entity_name, details)
+       VALUES ($1, $2, 'global_admin', 'add', 'member_invited',
+               'invitation', $3, $4, $5)`,
+      [
+        input.actorUserId,
+        input.actorName,
+        resent.view.id,
+        resent.view.fullName,
+        `${resent.organizationName} · ${resent.view.fullName} ` +
+          `(${resent.view.email}) — ${resent.view.role}` +
+          (resent.view.unitCode
+            ? ` · unidade ${resent.view.unitCode}`
+            : '') +
+          ' · reenvio do convite',
+      ],
+    );
+  }
+
+  /**
    * Revogação lógica (`pending` -> `revoked`), IDEMPOTENTE: revogar
    * um convite já revogado/aceite/expirado responde 200
    * `{revoked: true}` outra vez. Convite inexistente (ou de outro
@@ -1443,6 +1868,19 @@ export class InvitationService {
 function requireOrganizationId(organizationId: string): string {
   if (!STANDARD_UUID_REGEX.test(organizationId)) {
     throw new BadRequestException('Identificador de empresa inválido.');
+  }
+  return organizationId.toLowerCase();
+}
+
+/**
+ * Id de imóvel do reenvio do dono: malformado responde 404, como
+ * inexistente (regra do reenvio — um id não-UUID nunca chega à
+ * coluna UUID). As outras rotas do dono mantêm o 400 histórico de
+ * `requireOrganizationId`.
+ */
+function requireResendOrganizationId(organizationId: string): string {
+  if (!STANDARD_UUID_REGEX.test(organizationId)) {
+    throw new NotFoundException('Organização não encontrada.');
   }
   return organizationId.toLowerCase();
 }

@@ -24,6 +24,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  BackHandler,
   Image,
   ImageBackground,
   Linking,
@@ -69,6 +70,7 @@ import { GradientButton } from '../../app/GradientButton';
 import { Icon, type IconName } from '../../app/icons';
 import { MORAVOZ_LOGO_ICON_URI } from '../../assets/brand-images';
 import { GuestLinksSection } from './GuestLinksSection';
+import { AccessCodesSection } from './AccessCodesSection';
 import {
   AccountForm,
   AccountMenu,
@@ -100,6 +102,21 @@ const GUEST_LINK_ALLOWED_ROLES = [
   'resident_owner',
   'org_admin',
   'syndic',
+];
+
+// Papéis que gerenciam os códigos de acesso da casa de temporada
+// (espelha ACCESS_CODE_MANAGE_ROLES do backend). A seção é da casa
+// de temporada: quando o GET /auth/me enviar `organizationType`,
+// ela só aparece em `seasonal_house`. Enquanto o backend não envia
+// o campo (ausente/`null`), decide só o papel — morador comum,
+// dependente e porteiro nunca veem o cartão; síndico/proprietário
+// de condomínio veem até o campo chegar (pedido ao backend no
+// Pacote 3, campo aditivo como o `organizationName`).
+const ACCESS_CODE_MANAGE_ROLES = [
+  'resident_owner',
+  'org_admin',
+  'syndic',
+  'technician',
 ];
 
 type HomeTab = 'inicio' | 'historico' | 'notificacoes' | 'mais';
@@ -440,6 +457,9 @@ export function HomeScreen({
   // Tela de convidados aberta a partir do cartão Visitante (não é
   // uma aba: sobrepõe o conteúdo da aba e volta com "Voltar").
   const [guestLinksOpen, setGuestLinksOpen] = useState(false);
+  // Tela de códigos de acesso (casa de temporada), mesmo padrão da
+  // tela de convidados: sobrepõe a aba Início e volta com "Voltar".
+  const [accessCodesOpen, setAccessCodesOpen] = useState(false);
   // Formulário de conta aberto a partir da aba Mais (editar nome /
   // trocar senha): sobrepõe o conteúdo da aba como a tela de
   // convidados e volta com "Voltar" ou o botão voltar do Android.
@@ -745,6 +765,7 @@ export function HomeScreen({
     if (
       activeTab !== 'inicio' ||
       guestLinksOpen ||
+      accessCodesOpen ||
       !appForeground ||
       !devicesLoaded
     ) {
@@ -757,6 +778,7 @@ export function HomeScreen({
   }, [
     activeTab,
     guestLinksOpen,
+    accessCodesOpen,
     appForeground,
     devicesLoaded,
     refreshGateDevices,
@@ -772,7 +794,7 @@ export function HomeScreen({
         // Voltou das configurações do aparelho: o aviso de
         // notificações limpa sozinho se a permissão foi concedida.
         void checkNotificationPermission();
-        if (activeTab === 'inicio' && !guestLinksOpen) {
+        if (activeTab === 'inicio' && !guestLinksOpen && !accessCodesOpen) {
           void refreshGateDevices();
         }
       }
@@ -781,9 +803,25 @@ export function HomeScreen({
   }, [
     activeTab,
     guestLinksOpen,
+    accessCodesOpen,
     refreshGateDevices,
     checkNotificationPermission,
   ]);
+
+  useEffect(() => {
+    if (!guestLinksOpen && !accessCodesOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => {
+        setGuestLinksOpen(false);
+        setAccessCodesOpen(false);
+        return true;
+      },
+    );
+    return () => subscription.remove();
+  }, [guestLinksOpen, accessCodesOpen]);
 
   async function openGateNow(device?: GateDeviceView) {
     setGateError(null);
@@ -927,6 +965,12 @@ export function HomeScreen({
   const canUseGuestLinks =
     session !== null && GUEST_LINK_ALLOWED_ROLES.includes(session.role);
 
+  const canManageAccessCodes =
+    session !== null &&
+    ACCESS_CODE_MANAGE_ROLES.includes(session.role) &&
+    (session.organizationType == null ||
+      session.organizationType === 'seasonal_house');
+
   // Estado do selo do Portão, sempre a partir da lista real de
   // módulos: online se algum estiver online; sem sinal se nenhum
   // estiver online mas algum estiver desconhecido (o backend não
@@ -1020,7 +1064,7 @@ export function HomeScreen({
         style={styles.homeBody}
         contentContainerStyle={styles.homeBodyContent}
         refreshControl={
-          activeTab === 'inicio' && !guestLinksOpen ? (
+          activeTab === 'inicio' && !guestLinksOpen && !accessCodesOpen ? (
             <RefreshControl
               refreshing={devicesRefreshing}
               onRefresh={() => void refreshGateDevices(true)}
@@ -1039,6 +1083,16 @@ export function HomeScreen({
               <Text style={styles.buttonSecondaryText}>← Voltar</Text>
             </Pressable>
             <GuestLinksSection token={token} />
+          </>
+        ) : accessCodesOpen && session ? (
+          <>
+            <Pressable
+              style={styles.buttonSecondary}
+              onPress={() => setAccessCodesOpen(false)}
+            >
+              <Text style={styles.buttonSecondaryText}>← Voltar</Text>
+            </Pressable>
+            <AccessCodesSection token={token} unitId={session.unitId} />
           </>
         ) : accountFormView && session ? (
           <AccountForm
@@ -1065,6 +1119,9 @@ export function HomeScreen({
                       organizationName:
                         profile.organizationName ??
                         current.organizationName,
+                      organizationType:
+                        profile.organizationType ??
+                        current.organizationType,
                       email: profile.email ?? current.email,
                     }
                   : profile,
@@ -1275,6 +1332,29 @@ export function HomeScreen({
                     <GradientButton
                       label="Criar link de convidado"
                       onPress={() => setGuestLinksOpen(true)}
+                    />
+                  </View>
+                ) : null}
+
+                {canManageAccessCodes ? (
+                  <View style={[styles.card, { marginTop: 16 }]}>
+                    <View style={styles.homeGateHeader}>
+                      <View style={styles.homeCardIconTileVisitor}>
+                        <Icon name="gate" size={26} color="#FFFFFF" />
+                      </View>
+                      <View style={styles.homeCardTitleBlock}>
+                        <Text style={styles.homeGateTitle}>
+                          Códigos de acesso
+                        </Text>
+                        <Text style={styles.homeGateSubtitle}>
+                          Senhas para hóspedes e visitantes abrirem o
+                          portão da casa de temporada sem chamada.
+                        </Text>
+                      </View>
+                    </View>
+                    <GradientButton
+                      label="Gerenciar códigos de acesso"
+                      onPress={() => setAccessCodesOpen(true)}
                     />
                   </View>
                 ) : null}
@@ -1527,6 +1607,7 @@ export function HomeScreen({
               style={styles.homeTabButton}
               onPress={() => {
                 setGuestLinksOpen(false);
+                setAccessCodesOpen(false);
                 setAccountFormView(null);
                 if (tab.id === 'notificacoes') {
                   void refreshNotifications();
