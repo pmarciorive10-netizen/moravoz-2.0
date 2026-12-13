@@ -37,10 +37,13 @@ export type TenantAuditAction =
   | 'member_invite_revoked'
   | 'member_removed'
   | 'qr_point_default_device_changed'
-  // Reutiliza a ação do dono (CHECK da 0021 já a aceita): registar
-  // um módulo pelo painel do imóvel é o mesmo evento, com ator de
-  // tenant — sem migration nova.
-  | 'gate_device_created';
+  // Reutiliza as ações do dono (CHECK da 0021 já as aceita):
+  // registar/editar/testar um módulo pelo painel do imóvel é o
+  // mesmo evento, com ator de tenant — sem migration nova. O teste
+  // de portão distingue-se no `details` («Teste de portão: …») e,
+  // na auditoria de comandos, pela origem `system_test`.
+  | 'gate_device_created'
+  | 'gate_device_updated';
 
 export type TenantAuditEntityType =
   | 'organization'

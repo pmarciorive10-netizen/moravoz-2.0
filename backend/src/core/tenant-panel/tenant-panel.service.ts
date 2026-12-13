@@ -17,6 +17,9 @@ import {
 } from '../audit/audit-log';
 import {
   ACTIVATION_TYPE_LABELS,
+  assertGateDeviceTuyaCoherence,
+  type ActivationType,
+  type DeviceType,
   type OrganizationType,
   type OrganizationView,
   type Plan,
@@ -25,6 +28,7 @@ import {
   type SeasonalInvitation,
 } from '../admin/admin.types';
 import { resolveGateOnlineState } from '../gate/tuya-presence.service';
+import { GateService, type GateTestResult } from '../gate/gate.service';
 import {
   listRecentCallsForTenant,
   type RecentCallEntry,
@@ -34,6 +38,7 @@ import {
   isRemovableMemberRole,
   requireMemberPathId,
   validateCreateTenantGateDeviceInput,
+  validateUpdateTenantGateDeviceInput,
   validateSaveQrImageInput,
   validateSetQrPointDefaultDeviceInput,
   validateUpdateTenantOrganizationInput,
@@ -129,6 +134,22 @@ import {
 const SEASONAL_INVITATION_VALIDITY_MS = 5 * 365 * 24 * 60 * 60 * 1000;
 const ONLINE_WINDOW = '5 minutes';
 const ONLINE_DEVICE_CONDITION = `status = 'active' AND last_seen_at > now() - interval '${ONLINE_WINDOW}'`;
+
+interface TenantGateDeviceRow {
+  readonly id: string;
+  readonly name: string;
+  readonly device_code: string;
+  readonly device_type: string;
+  readonly provider: string;
+  readonly tuya_device_id: string | null;
+  readonly tuya_switch_code: string | null;
+  readonly activation_type: ActivationType;
+  readonly relay_channel: number | string;
+  readonly pulse_duration_ms: number | string;
+  readonly wifi_ssid: string | null;
+  readonly status: string;
+  readonly last_seen_at: string | Date | null;
+}
 
 interface OrganizationRow {
   readonly id: string;
@@ -262,7 +283,14 @@ function parseOptionalUnitId(body: unknown): string | null {
 
 @Injectable()
 export class TenantPanelService {
-  constructor(private readonly authSessionService: AuthSessionService) {}
+  constructor(
+    private readonly authSessionService: AuthSessionService,
+    // Teste de portão (item 4): o mesmo caminho de comando do
+    // `POST /gate/open`, com origem `system_test`. Opcional no
+    // construtor para os testes unitários injetarem um stub; no
+    // Nest vem do `GateModule`.
+    private readonly gateService?: GateService,
+  ) {}
 
   // ------------------------------------------------------------------------
   // Resumo do imóvel
@@ -727,9 +755,236 @@ export class TenantPanelService {
           online: onlineState === 'online',
           onlineState,
           lastSeenAt,
+          tuyaSwitchCode: input.tuyaSwitchCode,
+          activationType: input.activationType,
+          relayChannel: input.relayChannel,
+          pulseDurationMs: input.pulseDurationMs,
+          wifiSsid: input.wifiSsid,
         };
       },
     );
+  }
+
+  /**
+   * Edita um módulo do imóvel da sessão (item 4): nome, canal
+   * (Tuya ou relé), acionamento, pulso e rede Wi-Fi — a mesma
+   * superfície de gestão do registo (`org_admin`/`syndic`/técnico
+   * atribuído; morador/porteiro 403 e dono 401, pela sessão).
+   * Identidade do hardware, provedor e estado não se editam aqui
+   * (lista branca em `validateUpdateTenantGateDeviceInput`;
+   * ativar/desativar/remover continua só do dono, trocar de
+   * aparelho é registar um módulo novo).
+   *
+   * Isolamento: o módulo é procurado dentro do tenant da sessão —
+   * id de outro imóvel, malformado ou revogado responde 404, como
+   * se não existisse. A coerência canal↔relé/provedor confirma-se
+   * sobre a linha fundida (a mesma regra do dono). A edição fica
+   * na auditoria (`gate_device_updated`, que o CHECK da 0021 já
+   * aceita) na mesma transação, só quando algo muda de facto.
+   */
+  async updateGateDevice(
+    rawToken: string,
+    deviceId: string,
+    body: unknown,
+  ): Promise<TenantGateDeviceView> {
+    const patch = validateUpdateTenantGateDeviceInput(body);
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const org = await this.requireActiveOrganization(executor, tenantId);
+        const current = await this.readGateDevice(executor, tenantId, deviceId);
+        const merged = {
+          name: patch.name ?? current.name,
+          tuyaSwitchCode:
+            patch.tuyaSwitchCode !== undefined
+              ? patch.tuyaSwitchCode
+              : current.tuya_switch_code,
+          activationType: patch.activationType ?? current.activation_type,
+          relayChannel: patch.relayChannel ?? Number(current.relay_channel),
+          pulseDurationMs:
+            patch.pulseDurationMs ?? Number(current.pulse_duration_ms),
+          wifiSsid:
+            patch.wifiSsid !== undefined ? patch.wifiSsid : current.wifi_ssid,
+        };
+        assertGateDeviceTuyaCoherence({
+          provider: current.provider === 'tuya' ? 'tuya' : 'mqtt',
+          deviceType: current.device_type as DeviceType,
+          relayChannel: merged.relayChannel,
+          tuyaDeviceId: current.tuya_device_id,
+          tuyaSwitchCode: merged.tuyaSwitchCode,
+        });
+        await executor.query(
+          `-- tenant-panel:update-gate-device
+           UPDATE moravoz_core.gate_devices
+              SET name = $3, tuya_switch_code = $4,
+                  activation_type = $5, relay_channel = $6,
+                  pulse_duration_ms = $7, wifi_ssid = $8
+            WHERE tenant_id = $1 AND id = $2 AND status <> 'revoked'`,
+          [
+            tenantId,
+            deviceId,
+            merged.name,
+            merged.tuyaSwitchCode,
+            merged.activationType,
+            merged.relayChannel,
+            merged.pulseDurationMs,
+            merged.wifiSsid,
+          ],
+        );
+        const changes: string[] = [];
+        if (merged.name !== current.name) {
+          changes.push(`Nome: ${current.name} → ${merged.name}`);
+        }
+        if (merged.tuyaSwitchCode !== current.tuya_switch_code) {
+          changes.push(
+            `Canal Tuya: ${current.tuya_switch_code ?? '—'} → ${merged.tuyaSwitchCode ?? '—'}`,
+          );
+        }
+        if (merged.relayChannel !== Number(current.relay_channel)) {
+          changes.push(
+            `Canal do relé: ${Number(current.relay_channel)} → ${merged.relayChannel}`,
+          );
+        }
+        if (merged.activationType !== current.activation_type) {
+          changes.push(
+            `Acionamento: ${ACTIVATION_TYPE_LABELS[current.activation_type]} → ${ACTIVATION_TYPE_LABELS[merged.activationType]}`,
+          );
+        }
+        if (merged.pulseDurationMs !== Number(current.pulse_duration_ms)) {
+          changes.push(
+            `Pulso: ${Number(current.pulse_duration_ms)} ms → ${merged.pulseDurationMs} ms`,
+          );
+        }
+        if (merged.wifiSsid !== current.wifi_ssid) {
+          changes.push(
+            `Wi-Fi: ${current.wifi_ssid ?? '—'} → ${merged.wifiSsid ?? '—'}`,
+          );
+        }
+        if (changes.length > 0) {
+          await insertTenantAudit(executor, {
+            tenantId,
+            actorUserId: session.userId,
+            actorRole: session.role as TenantAuditActorRole,
+            category: 'edit',
+            action: 'gate_device_updated',
+            entityType: 'gate_device',
+            entityId: deviceId,
+            entityName: merged.name,
+            details: `${org.name} · ${changes.join('; ')}`,
+          });
+        }
+        const updated = await this.readGateDevice(executor, tenantId, deviceId);
+        return this.mapGateDeviceView(updated);
+      },
+    );
+  }
+
+  /**
+   * Teste de portão pelo painel do imóvel (item 4): pulsa o módulo
+   * indicado para confirmar a instalação. Só quem gere módulos
+   * (`org_admin`/`syndic`/técnico atribuído, pela sessão de
+   * gestão) — morador/porteiro recebem 403 e o dono 401 aqui (o
+   * dono testa pelo painel dele). O comando vai pelo caminho
+   * normal com origem `system_test` e o vínculo do ator, sem
+   * chamada; o resultado honesto (`dispatched`/`device_offline`)
+   * volta na resposta e fica na auditoria de gestão com o marcador
+   * «Teste de portão: …», na mesma transação. Cooldown por módulo
+   * no `GateService` (429 dentro da janela, sem pulsar).
+   */
+  async testGateDevice(
+    rawToken: string,
+    deviceId: string,
+  ): Promise<GateTestResult> {
+    if (!this.gateService) {
+      throw new ConflictException('Teste de portão indisponível.');
+    }
+    const gateService = this.gateService;
+    return this.authSessionService.withTenantAdminSession(
+      rawToken,
+      async (executor, session) => {
+        const tenantId = session.tenantId as string;
+        const org = await this.requireActiveOrganization(executor, tenantId);
+        const membershipId = await this.readAdminMembershipId(
+          executor,
+          session,
+        );
+        const result = await gateService.dispatchTestCommand(executor, {
+          tenantId,
+          gateDeviceId: deviceId,
+          triggeredByUserId: session.userId,
+          triggeredByMembershipId: membershipId,
+        });
+        await insertTenantAudit(executor, {
+          tenantId,
+          actorUserId: session.userId,
+          actorRole: session.role as TenantAuditActorRole,
+          category: 'edit',
+          action: 'gate_device_updated',
+          entityType: 'gate_device',
+          entityId: result.gateDeviceId,
+          entityName: result.deviceName,
+          details:
+            `${org.name} · Teste de portão: ${result.status}` +
+            (result.resultCode ? ` (${result.resultCode})` : '') +
+            ` · comando ${result.commandId}`,
+        });
+        return result;
+      },
+    );
+  }
+
+  /** Linha de módulo do imóvel da sessão (404 fora dele/revogado). */
+  private async readGateDevice(
+    executor: QueryExecutor,
+    tenantId: string,
+    deviceId: string,
+  ): Promise<TenantGateDeviceRow> {
+    if (!STANDARD_UUID_REGEX.test(deviceId)) {
+      throw new NotFoundException('Módulo não encontrado.');
+    }
+    const result = await executor.query<TenantGateDeviceRow>(
+      `-- tenant-panel:get-gate-device
+       SELECT id, name, device_code, device_type, provider,
+              tuya_device_id, tuya_switch_code, activation_type,
+              relay_channel, pulse_duration_ms, wifi_ssid, status,
+              last_seen_at
+         FROM moravoz_core.gate_devices
+        WHERE tenant_id = $1 AND id = $2 AND status <> 'revoked'`,
+      [tenantId, deviceId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new NotFoundException('Módulo não encontrado.');
+    }
+    return row;
+  }
+
+  private mapGateDeviceView(row: TenantGateDeviceRow): TenantGateDeviceView {
+    const provider = row.provider === 'tuya' ? 'tuya' : 'mqtt';
+    const lastSeenAt =
+      row.last_seen_at === null ? null : toIso(row.last_seen_at);
+    const onlineState = resolveGateOnlineState({
+      status: row.status,
+      provider,
+      lastSeenAt,
+      tuyaOnline: null,
+    });
+    return {
+      id: row.id,
+      name: row.name,
+      deviceCode: row.device_code,
+      provider,
+      status: row.status,
+      online: onlineState === 'online',
+      onlineState,
+      lastSeenAt,
+      tuyaSwitchCode: row.tuya_switch_code ?? null,
+      activationType: row.activation_type,
+      relayChannel: Number(row.relay_channel),
+      pulseDurationMs: Number(row.pulse_duration_ms),
+      wifiSsid: row.wifi_ssid,
+    };
   }
 
   /**

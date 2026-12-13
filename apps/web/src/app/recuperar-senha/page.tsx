@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useState, type FormEvent } from 'react';
 import { resetPassword } from '@/lib/api';
 import { MIN_PASSWORD_LENGTH, passwordError } from '@/lib/password';
+import PasswordField from '@/components/password-field';
 
 /**
  * Recuperar senha (página pública): o utilizador abre o link do email
@@ -75,32 +76,24 @@ function RecuperarSenhaForm() {
         </div>
       ) : (
         <form onSubmit={onSubmit}>
-          <div className="field">
-            <label htmlFor="password">Nova senha</label>
-            <input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={MIN_PASSWORD_LENGTH}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              disabled={loading}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="confirm">Confirmar senha</label>
-            <input
-              id="confirm"
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={MIN_PASSWORD_LENGTH}
-              value={confirm}
-              onChange={(event) => setConfirm(event.target.value)}
-              disabled={loading}
-            />
-          </div>
+          <PasswordField
+            id="password"
+            label="Nova senha"
+            value={password}
+            onChange={setPassword}
+            autoComplete="new-password"
+            minLength={MIN_PASSWORD_LENGTH}
+            disabled={loading}
+          />
+          <PasswordField
+            id="confirm"
+            label="Confirmar senha"
+            value={confirm}
+            onChange={setConfirm}
+            autoComplete="new-password"
+            minLength={MIN_PASSWORD_LENGTH}
+            disabled={loading}
+          />
           <p className="subtitle">
             A senha precisa ter pelo menos {MIN_PASSWORD_LENGTH} caracteres.
           </p>

@@ -250,6 +250,40 @@ export function setLocalCameraEnabled(
 }
 
 /**
+ * Estado real do microfone local: `true` se todos os tracks de
+ * áudio estão ativos, `false` se algum está silenciado e `null`
+ * quando a stream não tem track de áudio (a tela mostra então o
+ * controle como indisponível, em vez de fingir um estado).
+ */
+export function isLocalMicrophoneEnabled(
+  stream: MediaStream,
+): boolean | null {
+  const tracks = stream.getAudioTracks();
+  if (tracks.length === 0) {
+    return null;
+  }
+  return tracks.every((track) => track.enabled);
+}
+
+/**
+ * Silencia ou reativa o microfone do morador durante a chamada.
+ * Só muda `enabled` nos tracks de áudio locais — como na câmara,
+ * não renegocia a ligação nem toca na sinalização; do lado do
+ * visitante o áudio fica mudo. Devolve o estado lido de volta dos
+ * tracks (ver `isLocalMicrophoneEnabled`) para a tela refletir o
+ * que ficou aplicado, e não apenas o que foi pedido.
+ */
+export function setLocalMicrophoneEnabled(
+  stream: MediaStream,
+  enabled: boolean,
+): boolean | null {
+  for (const track of stream.getAudioTracks()) {
+    track.enabled = enabled;
+  }
+  return isLocalMicrophoneEnabled(stream);
+}
+
+/**
  * Cria a ligação WebRTC (P2P direto, com TURN como fallback). Antes
  * de criar a ligação, busca as credenciais TURN efémeras do backend
  * com o JWT da sessão e passa os iceServers devolvidos ao

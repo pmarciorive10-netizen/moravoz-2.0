@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { GateModule } from '../gate/gate.module';
 import { TenantPanelController } from './tenant-panel.controller';
 import { TenantPanelService } from './tenant-panel.service';
 
@@ -8,12 +9,14 @@ import { TenantPanelService } from './tenant-panel.service';
  * `/tenant/*`).
  *
  * Importa o `AuthModule` para o `AuthSessionService`
- * (`withTenantAdminSession`); o `DatabaseModule` é `@Global` e
+ * (`withTenantAdminSession`) e o `GateModule` para o `GateService`
+ * (teste de portão, item 4 — mesmo caminho de comando, origem
+ * `system_test`); o `DatabaseModule` é `@Global` e
  * entrega o `DatabaseAccessService`. Não há ciclo: nenhum módulo de
  * tenant importa este.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, GateModule],
   controllers: [TenantPanelController],
   providers: [TenantPanelService],
   exports: [TenantPanelService],

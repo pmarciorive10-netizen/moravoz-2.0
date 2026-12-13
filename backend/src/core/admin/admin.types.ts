@@ -990,11 +990,37 @@ export function validateCreateGateDeviceInput(
   };
 }
 
+const UPDATE_GATE_DEVICE_FIELDS = [
+  'name',
+  'provider',
+  'tuyaDeviceId',
+  'tuyaSwitchCode',
+  'activationType',
+  'relayChannel',
+  'pulseDurationMs',
+  'wifiSsid',
+  'firmwareVersion',
+  'status',
+] as const;
+
 export function validateUpdateGateDeviceInput(
   body: unknown,
 ): UpdateGateDeviceInput {
   if (!isRecord(body)) {
     throw badRequest('O corpo do pedido precisa ser um objeto JSON.');
+  }
+  // Lista branca estrita: campo fora dela (identidade de hardware,
+  // código do módulo, tenant, credenciais…) responde 400 em vez de
+  // ser ignorado em silêncio — quem edita tem de saber que não
+  // mudou. A identidade do hardware (`hardwareUid`/`deviceCode`)
+  // não é editável: trocar de aparelho é registar um módulo novo.
+  for (const key of Object.keys(body)) {
+    if (!(UPDATE_GATE_DEVICE_FIELDS as readonly string[]).includes(key)) {
+      throw badRequest(
+        `O campo "${key}" não é aceito na edição de módulo. ` +
+          'A identidade do hardware não se edita — para trocar de aparelho, cadastre um módulo novo.',
+      );
+    }
   }
   const patch: Mutable<UpdateGateDeviceInput> = {};
   if (body.name !== undefined) {

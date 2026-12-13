@@ -36,6 +36,7 @@ import {
   revokeAdminInvitation,
   saveQrInvitationImage,
   seasonalInvitationLink,
+  testGateDevice,
   unitLabel,
   updateGateDevice,
   updateOrganization,
@@ -68,6 +69,11 @@ import AddressPicker, {
   type AddressParts,
 } from '@/components/owner/address-picker';
 import ImageUploadField from '@/components/owner/image-upload-field';
+import GateDeviceEditForm, {
+  gateTestConfirmText,
+  gateTestFeedback,
+  type GateDeviceEditBody,
+} from '@/components/gate-device-edit';
 import { RecentCallsList } from '@/components/recent-calls';
 import {
   ListSearchEmpty,
@@ -412,6 +418,12 @@ export default function ImovelDetailPage() {
   const [devWifi, setDevWifi] = useState('');
   const [savingDevice, setSavingDevice] = useState(false);
   const [deviceBusyId, setDeviceBusyId] = useState<string | null>(null);
+  // Editar/testar módulo já cadastrado (item 4).
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [testFeedback, setTestFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Códigos de acesso (casa de temporada e outros imóveis).
   const [codes, setCodes] = useState<readonly AccessCodeView[]>([]);
@@ -772,6 +784,53 @@ export default function ImovelDetailPage() {
       );
     } catch (err: unknown) {
       setError(apiErrorMessage(err, 'Não foi possível alterar o módulo.'));
+    } finally {
+      setDeviceBusyId(null);
+    }
+  }
+
+  async function onSaveDeviceEdit(
+    device: GateDevice,
+    body: GateDeviceEditBody,
+  ) {
+    const token = readToken();
+    if (!token || !org) return;
+    setError(null);
+    setDeviceBusyId(device.id);
+    try {
+      const updated = await updateGateDevice(token, org.id, device.id, body);
+      setDevices((current) =>
+        current.map((d) => (d.id === device.id ? updated : d)),
+      );
+      setEditingDeviceId(null);
+      setNotice(`Módulo “${updated.name}” atualizado.`);
+    } catch (err: unknown) {
+      setError(apiErrorMessage(err, 'Não foi possível editar o módulo.'));
+    } finally {
+      setDeviceBusyId(null);
+    }
+  }
+
+  async function onTestDevice(device: GateDevice) {
+    const token = readToken();
+    if (!token || !org) return;
+    if (!window.confirm(gateTestConfirmText(device.name, org.name))) {
+      return;
+    }
+    setError(null);
+    setTestFeedback(null);
+    setDeviceBusyId(device.id);
+    try {
+      const result = await testGateDevice(token, org.id, device.id);
+      setTestFeedback(gateTestFeedback(result));
+    } catch (err: unknown) {
+      setTestFeedback({
+        ok: false,
+        text: apiErrorMessage(
+          err,
+          'Não foi possível testar o portão. Tente novamente.',
+        ),
+      });
     } finally {
       setDeviceBusyId(null);
     }
@@ -2220,9 +2279,22 @@ export default function ImovelDetailPage() {
       <div className="owner-section-head" style={{ marginTop: 28 }}>
         <div>
           <h2>Módulos do portão · {devices.length}</h2>
-          <p>ESP32 Wi-Fi ligados a este imóvel. Sem hardware ligado, ficam offline.</p>
+          <p>
+            Módulos ligados a este imóvel. Sem hardware ligado, ficam
+            offline. Depois do cadastro dá para editar nome, canal,
+            acionamento e pulso, e testar o portão pelo botão “Testar
+            portão”.
+          </p>
         </div>
       </div>
+      {testFeedback ? (
+        <div
+          className={`alert ${testFeedback.ok ? 'alert-info' : 'alert-error'}`}
+          role={testFeedback.ok ? 'status' : 'alert'}
+        >
+          {testFeedback.text}
+        </div>
+      ) : null}
       <div className="owner-rows">
         {devices.length === 0 ? (
           <p className="owner-empty">
@@ -2230,13 +2302,15 @@ export default function ImovelDetailPage() {
           </p>
         ) : (
           devices.map((device) => (
-            <div key={device.id} className="owner-device-row">
+            <div key={device.id}>
+            <div className="owner-device-row">
               <div className="owner-device-ic" aria-hidden="true">
                 ESP
               </div>
               <div>
                 <div className="owner-d-name">{device.name}</div>
                 <div className="owner-d-meta">
+                  {device.provider === 'tuya' ? 'Tuya' : 'MQTT'} ·{' '}
                   {device.deviceCode} · {device.hardwareUid}
                   {device.wifiSsid ? ` · WiFi “${device.wifiSsid}”` : ''}
                   {device.lastSeenAt
@@ -2258,6 +2332,37 @@ export default function ImovelDetailPage() {
                 <button
                   type="button"
                   className="owner-btn owner-btn-ghost"
+                  onClick={() =>
+                    setEditingDeviceId(
+                      editingDeviceId === device.id ? null : device.id,
+                    )
+                  }
+                  disabled={deviceBusyId === device.id}
+                  aria-expanded={editingDeviceId === device.id}
+                >
+                  Editar
+                </button>
+                <button
+                  type="button"
+                  className="owner-btn owner-btn-ghost"
+                  onClick={() => void onTestDevice(device)}
+                  disabled={
+                    deviceBusyId === device.id ||
+                    (device.status !== 'active' &&
+                      device.status !== 'provisioning')
+                  }
+                  title={
+                    device.status === 'active' ||
+                    device.status === 'provisioning'
+                      ? undefined
+                      : 'Só módulos ativos ou em provisionamento podem ser testados.'
+                  }
+                >
+                  {deviceBusyId === device.id ? 'Testando…' : 'Testar portão'}
+                </button>
+                <button
+                  type="button"
+                  className="owner-btn owner-btn-ghost"
                   onClick={() => void onToggleDevice(device)}
                   disabled={deviceBusyId === device.id}
                 >
@@ -2272,6 +2377,21 @@ export default function ImovelDetailPage() {
                   Remover
                 </button>
               </div>
+            </div>
+            {editingDeviceId === device.id ? (
+              <div className="owner-form-card">
+                <GateDeviceEditForm
+                  device={{
+                    ...device,
+                    provider: device.provider ?? 'mqtt',
+                  }}
+                  variant="owner"
+                  busy={deviceBusyId === device.id}
+                  onCancel={() => setEditingDeviceId(null)}
+                  onSave={(body) => void onSaveDeviceEdit(device, body)}
+                />
+              </div>
+            ) : null}
             </div>
           ))
         )}

@@ -24,6 +24,7 @@ import type {
   TenantMemberView,
   TenantOrganizationView,
 } from './tenant-panel.types';
+import type { GateTestResult } from '../gate/gate.service';
 import type {
   QrInvitation,
   QrInvitationStatus,
@@ -155,6 +156,40 @@ export class TenantPanelController {
     return this.tenantPanelService.createGateDevice(
       request.authToken as string,
       body,
+    );
+  }
+
+  /**
+   * Edita um módulo do imóvel da sessão (nome, canal,
+   * acionamento, pulso, Wi-Fi). Identidade do hardware e estado
+   * não se editam aqui (400); outro imóvel responde 404.
+   */
+  @Patch('gate-devices/:deviceId')
+  updateGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('deviceId') deviceId: string,
+    @Body() body: unknown,
+  ): Promise<TenantGateDeviceView> {
+    return this.tenantPanelService.updateGateDevice(
+      request.authToken as string,
+      deviceId,
+      body,
+    );
+  }
+
+  /**
+   * Teste de portão: pulsa o módulo indicado (confirmação na UI).
+   * Só quem gere módulos; origem `system_test` + auditoria de
+   * gestão; cooldown por módulo (429).
+   */
+  @Post('gate-devices/:deviceId/test')
+  testGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('deviceId') deviceId: string,
+  ): Promise<GateTestResult> {
+    return this.tenantPanelService.testGateDevice(
+      request.authToken as string,
+      deviceId,
     );
   }
 

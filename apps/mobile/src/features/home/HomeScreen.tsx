@@ -23,6 +23,7 @@
 // um painel da identidade MoraVoz.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   BackHandler,
   Image,
@@ -859,14 +860,39 @@ export function HomeScreen({
     }
   }
 
-  // Botão do portão: com 2+ módulos ativos mostra o seletor; com 0/1
-  // (ou lista por carregar/falhada) abre como sempre, sem seletor.
+  // Botão do portão do cartão da home — sempre com confirmação
+  // nomeando o portão/imóvel, para um toque acidental não abrir o
+  // portão (polish, item 3). Com 2+ módulos ativos, a confirmação
+  // vive dentro do próprio seletor (confirmBeforeOpen: escolher →
+  // "Abrir <nome>?" na mesma folha, um toque extra no máximo, sem
+  // segundo diálogo). Com 1 módulo ativo, confirma-se esse módulo
+  // pelo nome e abre-se ele explicitamente. Com 0 módulos ou a
+  // lista por carregar/falhada, confirma-se o portão do imóvel e
+  // mantém-se o pedido sem módulo de sempre (o backend responde o
+  // erro conhecido). Durante a chamada NÃO há confirmação — o
+  // visitante está à espera e a abertura é sensível ao tempo; esse
+  // botão é do App.tsx/CallScreen e não passa por aqui.
   function onOpenGatePress() {
-    if (activeGateDevices(devices).length >= 2) {
+    const active = activeGateDevices(devices);
+    if (active.length >= 2) {
       setGatePickerVisible(true);
       return;
     }
-    void openGateNow();
+    const device = active.length === 1 ? active[0] : undefined;
+    const propertyName = session?.organizationName?.trim() || null;
+    Alert.alert(
+      device ? `Abrir ${device.name}?` : 'Abrir o portão?',
+      propertyName
+        ? `O portão de ${propertyName} será aberto agora.`
+        : 'O portão será aberto agora.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Abrir portão',
+          onPress: () => void openGateNow(device),
+        },
+      ],
+    );
   }
 
   /**
@@ -949,6 +975,26 @@ export function HomeScreen({
     } catch {
       // O selo e as linhas ficam como estão.
     }
+  }
+
+  // "Sair" pede confirmação (polish, item 3): um toque acidental
+  // na aba Mais não pode encerrar a sessão — voltar a entrar exige
+  // email e senha. Só o botão Sair confirma; a saída forçada por
+  // sessão expirada (401) e o "Sair de todos os aparelhos" (que já
+  // tem a sua confirmação) chamam logout() direto.
+  function confirmLogout() {
+    Alert.alert(
+      'Sair da conta?',
+      'Você precisará entrar novamente com seu e-mail e senha para usar o MoraVoz neste aparelho.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Sair',
+          style: 'destructive',
+          onPress: () => void logout(),
+        },
+      ],
+    );
   }
 
   async function logout() {
@@ -1588,7 +1634,9 @@ export function HomeScreen({
                 (no menu da conta, acima) encerra todas as sessões. */}
             <Pressable
               style={styles.buttonDanger}
-              onPress={() => void logout()}
+              onPress={confirmLogout}
+              accessibilityRole="button"
+              accessibilityLabel="Sair"
             >
               <Text style={styles.buttonDangerText}>Sair</Text>
             </Pressable>
@@ -1653,6 +1701,8 @@ export function HomeScreen({
         visible={gatePickerVisible}
         devices={activeGateDevices(devices)}
         lastDeviceId={lastGateDeviceId}
+        confirmBeforeOpen
+        propertyName={session?.organizationName ?? null}
         onSelect={(device) => {
           setGatePickerVisible(false);
           void openGateNow(device);

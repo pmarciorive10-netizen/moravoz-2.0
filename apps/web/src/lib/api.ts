@@ -833,6 +833,12 @@ export interface GateDevice {
   readonly deviceCode: string;
   readonly hardwareUid: string;
   readonly deviceType: string;
+  /** Provedor de comando (`mqtt` = ESP32; `tuya` = EWS 222). */
+  readonly provider?: 'mqtt' | 'tuya';
+  /** Device id da Tuya (só leitura na UI: identidade não se edita). */
+  readonly tuyaDeviceId?: string | null;
+  /** Canal Tuya (`switch_1`/`switch_2`; `null` quando `mqtt`). */
+  readonly tuyaSwitchCode?: string | null;
   readonly activationType: ActivationType;
   readonly relayChannel: number;
   readonly pulseDurationMs: number;
@@ -863,10 +869,23 @@ export interface UpdateGateDeviceBody {
   readonly name?: string;
   readonly activationType?: ActivationType;
   readonly relayChannel?: number;
+  /** Canal Tuya (`switch_1`/`switch_2`), coerente com o canal do relé. */
+  readonly tuyaSwitchCode?: string | null;
   readonly pulseDurationMs?: number;
   readonly wifiSsid?: string | null;
   readonly firmwareVersion?: string | null;
   readonly status?: 'provisioning' | 'active' | 'maintenance' | 'disabled';
+}
+
+/**
+ * Resultado do teste de portão (item 4): o mesmo comando da
+ * abertura, com origem `system_test` na auditoria. `dispatched`
+ * significa que o meio de envio aceitou (broker MQTT/Tuya Cloud),
+ * não que o portão abriu de facto.
+ */
+export interface GateTestResult extends GateOpenResult {
+  readonly test: true;
+  readonly provider?: 'mqtt' | 'tuya';
 }
 
 export interface AuditLogEvent {
@@ -1118,6 +1137,20 @@ export async function deleteGateDevice(
     token,
     `/admin/organizations/${encodeURIComponent(organizationId)}/devices/${encodeURIComponent(deviceId)}`,
     'DELETE',
+  );
+}
+
+/** POST /admin/organizations/:id/devices/:deviceId/test (teste de portão do dono). */
+export async function testGateDevice(
+  token: string,
+  organizationId: string,
+  deviceId: string,
+): Promise<GateTestResult> {
+  return adminRequest<GateTestResult>(
+    token,
+    `/admin/organizations/${encodeURIComponent(organizationId)}/devices/${encodeURIComponent(deviceId)}/test`,
+    'POST',
+    {},
   );
 }
 
@@ -1747,6 +1780,12 @@ export interface TenantGateDevice {
   /** `unknown` = backend não conseguiu confirmar (ex.: nuvem Tuya). */
   readonly onlineState?: 'online' | 'offline' | 'unknown';
   readonly lastSeenAt: string | null;
+  /** Campos editáveis (item 4); ausentes em backends antigos. */
+  readonly tuyaSwitchCode?: string | null;
+  readonly activationType?: ActivationType | null;
+  readonly relayChannel?: number | null;
+  readonly pulseDurationMs?: number | null;
+  readonly wifiSsid?: string | null;
 }
 
 /** GET /tenant/organization (resumo do imóvel da sessão). */
@@ -2028,6 +2067,47 @@ export async function createTenantGateDevice(
     '/tenant/gate-devices',
     'POST',
     body,
+  );
+}
+
+/**
+ * Edição de módulo pelo painel do imóvel: só nome, canal
+ * (Tuya/relé), acionamento, pulso e Wi-Fi. Identidade do hardware
+ * e estado não se editam aqui (o backend responde 400).
+ */
+export interface UpdateTenantGateDeviceBody {
+  readonly name?: string;
+  readonly tuyaSwitchCode?: string | null;
+  readonly activationType?: ActivationType;
+  readonly relayChannel?: number;
+  readonly pulseDurationMs?: number;
+  readonly wifiSsid?: string | null;
+}
+
+/** PATCH /tenant/gate-devices/:deviceId (edita um módulo do imóvel da sessão). */
+export async function updateTenantGateDevice(
+  token: string,
+  deviceId: string,
+  body: UpdateTenantGateDeviceBody,
+): Promise<TenantGateDevice> {
+  return tenantRequest<TenantGateDevice>(
+    token,
+    `/tenant/gate-devices/${encodeURIComponent(deviceId)}`,
+    'PATCH',
+    body,
+  );
+}
+
+/** POST /tenant/gate-devices/:deviceId/test (teste de portão do painel do imóvel). */
+export async function testTenantGateDevice(
+  token: string,
+  deviceId: string,
+): Promise<GateTestResult> {
+  return tenantRequest<GateTestResult>(
+    token,
+    `/tenant/gate-devices/${encodeURIComponent(deviceId)}/test`,
+    'POST',
+    {},
   );
 }
 

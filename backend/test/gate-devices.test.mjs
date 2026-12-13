@@ -91,6 +91,11 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       online: true,
       onlineState: 'online',
       lastSeenAt: new Date(now - 60_000).toISOString(),
+      tuyaSwitchCode: null,
+      activationType: null,
+      relayChannel: null,
+      pulseDurationMs: null,
+      wifiSsid: null,
     },
     {
       id: 'dev-2',
@@ -101,6 +106,11 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       online: false,
       onlineState: 'offline',
       lastSeenAt: new Date(now - 10 * 60_000).toISOString(),
+      tuyaSwitchCode: null,
+      activationType: null,
+      relayChannel: null,
+      pulseDurationMs: null,
+      wifiSsid: null,
     },
     {
       id: 'dev-3',
@@ -111,6 +121,11 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       online: false,
       onlineState: 'offline',
       lastSeenAt: new Date(now).toISOString(),
+      tuyaSwitchCode: null,
+      activationType: null,
+      relayChannel: null,
+      pulseDurationMs: null,
+      wifiSsid: null,
     },
     {
       id: 'dev-4',
@@ -121,6 +136,11 @@ test('GateService.listDevices: devolve os módulos do tenant com online calculad
       online: false,
       onlineState: 'offline',
       lastSeenAt: null,
+      tuyaSwitchCode: null,
+      activationType: null,
+      relayChannel: null,
+      pulseDurationMs: null,
+      wifiSsid: null,
     },
   ]);
 });

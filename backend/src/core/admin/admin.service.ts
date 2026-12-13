@@ -27,6 +27,7 @@ import {
   TUYA_PRESENCE_CACHE_TTL_MS,
   TuyaPresenceService,
 } from '../gate/tuya-presence.service';
+import { GateService, type GateTestResult } from '../gate/gate.service';
 import {
   listRecentCallsForTenant,
   type RecentCallEntry,
@@ -352,6 +353,10 @@ export class AdminService {
     private readonly authSessionService: AuthSessionService,
     private readonly invitationService: InvitationService,
     private readonly tuyaPresenceService: TuyaPresenceService,
+    // Teste de portão (item 4): mesmo caminho de comando do
+    // `POST /gate/open`, origem `system_test`. Opcional para os
+    // testes unitários injetarem um stub; no Nest vem do GateModule.
+    private readonly gateService?: GateService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -1445,6 +1450,16 @@ export class AdminService {
           `Pulso: ${current.pulseDurationMs} ms → ${merged.pulseDurationMs} ms`,
         );
       }
+      if (merged.relayChannel !== current.relayChannel) {
+        changes.push(
+          `Canal do relé: ${current.relayChannel} → ${merged.relayChannel}`,
+        );
+      }
+      if (merged.wifiSsid !== current.wifiSsid) {
+        changes.push(
+          `Wi-Fi: ${current.wifiSsid ?? '—'} → ${merged.wifiSsid ?? '—'}`,
+        );
+      }
       if (merged.status !== current.status) {
         changes.push(
           `Estado: ${DEVICE_STATUS_LABELS[merged.status] ?? merged.status}`,
@@ -1501,6 +1516,54 @@ export class AdminService {
       // O módulo revogado já não aparece nas listas; devolve-se a
       // última visão conhecida, com o estado revogado.
       return { ...current, status: 'revoked', online: false };
+    });
+  }
+
+  /**
+   * Teste de portão pelo painel do dono (item 4): pulsa o módulo
+   * indicado do imóvel indicado, para confirmar a instalação. Só o
+   * dono (sessão `global_admin`); o módulo tem de ser DESTE imóvel
+   * (outro imóvel/malformado: 404; não testável: 409 — regras no
+   * `GateService.dispatchTestCommand`, com cooldown por módulo).
+   *
+   * O dono não tem vínculo no imóvel, por isso o comando vai sem
+   * ator em `gate_access_logs` (origem `system_test`, como os
+   * comandos anónimos) e o ator fica na auditoria de gestão:
+   * `gate_device_updated` com «Teste de portão: …» nos detalhes,
+   * na mesma transação. Resultado honesto na resposta.
+   */
+  async testGateDevice(
+    rawToken: string,
+    organizationId: string,
+    deviceId: string,
+  ): Promise<GateTestResult> {
+    if (!this.gateService) {
+      throw new ConflictException('Teste de portão indisponível.');
+    }
+    const gateService = this.gateService;
+    return this.withOwner(rawToken, async (executor, session) => {
+      const org = await this.requireActiveOrganization(
+        executor,
+        organizationId,
+      );
+      const result = await gateService.dispatchTestCommand(executor, {
+        tenantId: organizationId,
+        gateDeviceId: deviceId,
+        triggeredByUserId: null,
+        triggeredByMembershipId: null,
+      });
+      await this.insertAudit(executor, session, {
+        category: 'edit',
+        action: 'gate_device_updated',
+        entityType: 'gate_device',
+        entityId: result.gateDeviceId,
+        entityName: result.deviceName,
+        details:
+          `${org.name} · Teste de portão: ${result.status}` +
+          (result.resultCode ? ` (${result.resultCode})` : '') +
+          ` · comando ${result.commandId}`,
+      });
+      return result;
     });
   }
 

@@ -164,6 +164,41 @@ function formatValidUntil(iso: string): string {
   return `${prefix} ${dayMonth}, ${time}`;
 }
 
+/**
+ * Normaliza o WhatsApp do visitante para o formato que o wa.me
+ * espera: só dígitos, com código do país (55) e sem "+" nem zero
+ * de tronco. O morador escreve o número como costuma — "(84)
+ * 98765-4321", "0 84 98765-4321", "+55 84 98765-4321" — e todos
+ * viram "5584987654321".
+ *
+ * A decisão é pelo COMPRIMENTO, nunca só pelo prefixo, porque 55
+ * também é um DDD válido (Santa Maria/RS): um número local de
+ * 10/11 dígitos começado por 55 é DDD 55 e ganha o 55 do país na
+ * frente; só 12/13 dígitos começados por 55 já trazem o país.
+ * Um zero inicial é tronco ("0" + DDD + número, ou "0" + 55 +
+ * número) e sai antes da regra do comprimento; "00" é o prefixo
+ * de chamada internacional ("0055…") e também sai. Comprimentos
+ * fora de 10–13 (número incompleto ou de outro país já com o
+ * código) voltam como dígitos, sem inventar prefixo — o wa.me
+ * recusa e a partilha cai para o sistema, como hoje. A forma com
+ * código de operadora ("0 21 84 …") não é tratada: é ambígua com
+ * o tronco simples e rara num campo de WhatsApp.
+ */
+export function normalizeWhatsAppNumber(raw: string): string {
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (digits.length === 10 || digits.length === 11) {
+    // Local com DDD (inclui DDD 55): falta o código do país.
+    return `55${digits}`;
+  }
+  // 12/13 começados por 55 já têm o país; o resto volta como está.
+  return digits;
+}
+
 function shareMessage(link: CreatedGuestLink): string {
   return (
     `Olá! Aqui está o seu link de convidado do MoraVoz: ${link.url} ` +
@@ -353,7 +388,10 @@ export function GuestLinksSection({ token }: GuestLinksSectionProps) {
       return;
     }
     const message = shareMessage(created);
-    const digits = phone.replace(/\D/g, '');
+    // wa.me exige código do país: normaliza "(84) 98765-4321",
+    // "0 84 …" e "+55 84 …" para o mesmo "5584…" (ver
+    // normalizeWhatsAppNumber). Sem número, partilha do sistema.
+    const digits = normalizeWhatsAppNumber(phone);
     if (!digits) {
       // Sem número do visitante: abre a partilha do sistema.
       await shareSystem(message);

@@ -16,6 +16,7 @@ import {
   Image,
   Pressable,
   ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   View,
@@ -35,6 +36,34 @@ import { saveSession } from '../../services/auth-storage';
 import { GradientButton } from '../../app/GradientButton';
 import { styles } from '../../app/styles';
 import { MORAVOZ_LOGO_FULL_URI } from '../../assets/brand-images';
+
+// Estilos locais do campo de senha com mostrar/ocultar (mesmo
+// padrão do trocar senha em AccountSection, sem tocar em
+// app/styles): o botão é texto "Mostrar"/"Ocultar" com alvo de
+// toque de pelo menos 48dp de altura.
+const loginStyles = StyleSheet.create({
+  passwordRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  passwordInput: {
+    flex: 1,
+    marginBottom: 0,
+  },
+  passwordToggle: {
+    minHeight: 48,
+    minWidth: 76,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  passwordToggleText: {
+    color: '#00C9E8',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+});
 
 const ROLE_LABELS: Record<string, string> = {
   org_admin: 'Administrador da organização',
@@ -122,6 +151,10 @@ interface LoginScreenProps {
 export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Mostrar/ocultar a senha do login (nasce oculta). A vista
+  // "Esqueci minha senha" não tem campo de senha, por isso não há
+  // botão lá; o trocar senha (AccountSection) já tem os seus.
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [choices, setChoices] = useState<readonly LoginMembershipChoice[] | null>(null);
   // Papel que gerou a lista do 409 (a lista vem filtrada por ele):
   // ao escolher um condomínio, repete-se o login com esse mesmo papel.
@@ -419,15 +452,34 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
           editable={!loading}
         />
         <Text style={styles.loginLabel}>Senha</Text>
-        <TextInput
-          style={styles.loginInput}
-          value={password}
-          onChangeText={setPassword}
-          secureTextEntry
-          placeholder="Sua senha"
-          placeholderTextColor="#94A3B8"
-          editable={!loading}
-        />
+        <View style={loginStyles.passwordRow}>
+          <TextInput
+            style={[styles.loginInput, loginStyles.passwordInput]}
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry={!passwordVisible}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="Sua senha"
+            placeholderTextColor="#94A3B8"
+            editable={!loading}
+            accessibilityLabel="Senha"
+          />
+          <Pressable
+            style={loginStyles.passwordToggle}
+            onPress={() => setPasswordVisible((current) => !current)}
+            disabled={loading}
+            accessibilityRole="button"
+            accessibilityLabel={
+              passwordVisible ? 'Ocultar senha' : 'Mostrar senha'
+            }
+            accessibilityState={{ disabled: loading }}
+          >
+            <Text style={loginStyles.passwordToggleText}>
+              {passwordVisible ? 'Ocultar' : 'Mostrar'}
+            </Text>
+          </Pressable>
+        </View>
         <GradientButton
           label={loading ? 'Entrando…' : 'Entrar'}
           onPress={() => void doLogin()}

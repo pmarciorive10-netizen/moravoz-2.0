@@ -16,6 +16,7 @@ import {
 } from '@/lib/api';
 import { clearSession, readToken, saveSession } from '@/lib/auth';
 import { roleLabel } from '@/lib/roles';
+import PasswordField from '@/components/password-field';
 
 function isTenantSelection(
   result: unknown,
@@ -204,18 +205,14 @@ export default function LoginPage() {
                 disabled={loading}
               />
             </div>
-            <div className="field">
-              <label htmlFor="password">Senha</label>
-              <input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                disabled={loading}
-              />
-            </div>
+            <PasswordField
+              id="password"
+              label="Senha"
+              value={password}
+              onChange={setPassword}
+              autoComplete="current-password"
+              disabled={loading}
+            />
             <button
               type="submit"
               className="btn btn-primary"

@@ -4,9 +4,12 @@ import {
   optionalImageUrl,
   requiredTrimmedString,
   validateCreateGateDeviceInput,
+  validateUpdateGateDeviceInput,
+  type ActivationType,
   type CreateGateDeviceInput,
   type GateDeviceProvider,
   type OrganizationView,
+  type UpdateGateDeviceInput,
 } from '../admin/admin.types';
 import type { GateOnlineState } from '../gate/tuya-presence.service';
 import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
@@ -425,7 +428,7 @@ export function validateUpdateTenantOrganizationInput(
  * dono (a especificação: o instalador adiciona, não apaga).
  */
 
-/** Um módulo do portão na vista do painel do imóvel (criação). */
+/** Um módulo do portão na vista do painel do imóvel (criação/edição). */
 export interface TenantGateDeviceView {
   readonly id: string;
   readonly name: string;
@@ -435,6 +438,79 @@ export interface TenantGateDeviceView {
   readonly online: boolean;
   readonly onlineState: GateOnlineState;
   readonly lastSeenAt: string | null;
+  /** Campos editáveis pelo painel do imóvel (item 4). */
+  readonly tuyaSwitchCode: string | null;
+  readonly activationType: ActivationType;
+  readonly relayChannel: number;
+  readonly pulseDurationMs: number;
+  readonly wifiSsid: string | null;
+}
+
+/**
+ * Edição de módulo pelo painel do imóvel (item 4): só os campos
+ * seguros de instalação — nome, canal (Tuya `switch_1`/`switch_2`
+ * ou canal do relé MQTT), tipo de acionamento, duração do pulso e
+ * rede Wi-Fi (nome). A identidade do hardware NÃO se edita aqui
+ * (provedor, device id da Tuya, identificador de hardware, código
+ * do módulo): a unicidade global de `hardware_uid` e a coerência
+ * provedor↔aparelho só são garantidas no registo, por isso trocar
+ * de aparelho é registar um módulo novo (e o dono remove o
+ * antigo). Estado (ativar/desativar/remover) continua só do dono.
+ */
+export type UpdateTenantGateDeviceInput = Pick<
+  UpdateGateDeviceInput,
+  | 'name'
+  | 'tuyaSwitchCode'
+  | 'activationType'
+  | 'relayChannel'
+  | 'pulseDurationMs'
+  | 'wifiSsid'
+>;
+
+const UPDATE_TENANT_GATE_DEVICE_FIELDS = [
+  'name',
+  'tuyaSwitchCode',
+  'activationType',
+  'relayChannel',
+  'pulseDurationMs',
+  'wifiSsid',
+] as const;
+
+/**
+ * Valida o corpo de `PATCH /tenant/gate-devices/:deviceId`: lista
+ * branca estrita (qualquer outro campo — identidade de hardware,
+ * estado, credenciais, tenant — responde 400) e depois a
+ * validação partilhada do caminho do dono, sem alterações. Num
+ * canal Tuya sem `relayChannel`, o canal do relé deriva do canal
+ * (`switch_2` → 2), a coerência que o serviço confirma sobre a
+ * linha fundida.
+ */
+export function validateUpdateTenantGateDeviceInput(
+  body: unknown,
+): UpdateTenantGateDeviceInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new BadRequestException('O corpo do pedido precisa ser um objeto JSON.');
+  }
+  const record = { ...(body as Record<string, unknown>) };
+  for (const key of Object.keys(record)) {
+    if (!(UPDATE_TENANT_GATE_DEVICE_FIELDS as readonly string[]).includes(key)) {
+      throw new BadRequestException(
+        `O campo "${key}" não é aceito na edição de módulo pelo painel do imóvel. ` +
+          'A identidade do hardware e o estado do módulo não se editam aqui — ' +
+          'para trocar de aparelho, cadastre um módulo novo.',
+      );
+    }
+  }
+  if (
+    (record.relayChannel === undefined || record.relayChannel === null) &&
+    typeof record.tuyaSwitchCode === 'string'
+  ) {
+    const match = /^switch_([1-9][0-9]?)$/.exec(record.tuyaSwitchCode.trim());
+    if (match) {
+      record.relayChannel = Number(match[1]);
+    }
+  }
+  return validateUpdateGateDeviceInput(record);
 }
 
 const CREATE_GATE_DEVICE_FIELDS = [

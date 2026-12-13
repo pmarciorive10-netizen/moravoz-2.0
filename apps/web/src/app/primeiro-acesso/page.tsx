@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import { acceptInvite, lookupInvite, type InvitationLookup } from '@/lib/api';
 import { MIN_PASSWORD_LENGTH, passwordError } from '@/lib/password';
+import PasswordField from '@/components/password-field';
 
 /**
  * Primeiro acesso (página pública): o convidado abre o link do
@@ -159,32 +160,24 @@ function PrimeiroAcessoForm() {
             aplicativo.
           </p>
           <form onSubmit={onSubmitPassword}>
-            <div className="field">
-              <label htmlFor="password">Nova senha</label>
-              <input
-                id="password"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={MIN_PASSWORD_LENGTH}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                disabled={loading}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="confirm">Confirmar senha</label>
-              <input
-                id="confirm"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={MIN_PASSWORD_LENGTH}
-                value={confirm}
-                onChange={(event) => setConfirm(event.target.value)}
-                disabled={loading}
-              />
-            </div>
+            <PasswordField
+              id="password"
+              label="Nova senha"
+              value={password}
+              onChange={setPassword}
+              autoComplete="new-password"
+              minLength={MIN_PASSWORD_LENGTH}
+              disabled={loading}
+            />
+            <PasswordField
+              id="confirm"
+              label="Confirmar senha"
+              value={confirm}
+              onChange={setConfirm}
+              autoComplete="new-password"
+              minLength={MIN_PASSWORD_LENGTH}
+              disabled={loading}
+            />
             <p className="subtitle">
               A senha precisa ter pelo menos {MIN_PASSWORD_LENGTH} caracteres.
             </p>

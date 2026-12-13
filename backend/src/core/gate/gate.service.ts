@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Inject,
   Injectable,
   NotFoundException,
@@ -37,6 +39,26 @@ export const GATE_OPEN_ROLES: readonly MembershipRole[] = [
 export function canOpenGate(role: MembershipRole): boolean {
   return (GATE_OPEN_ROLES as readonly string[]).includes(role);
 }
+
+/** Origens de comando aceites pela auditoria (`gate_access_logs`). */
+export type GateTriggerSource =
+  | 'call_session'
+  | 'web_admin'
+  | 'resident_app'
+  | 'guest_access_code'
+  | 'guest_link'
+  // Teste de portão do instalador/administrador (polimento item 4):
+  // o vocabulário já existia no CHECK desde a 0002, por isso o
+  // teste distingue-se na auditoria de comandos sem migration.
+  | 'system_test';
+
+/**
+ * Cooldown do teste de portão por módulo: um teste de cada vez e
+ * no máximo um a cada 10 s por módulo — evita pulsos repetidos por
+ * cliques duplos e martelar a nuvem Tuya/broker. Em memória (uma
+ * réplica, como os outros limitadores); reiniciar limpa.
+ */
+export const GATE_TEST_COOLDOWN_MS = 10_000;
 
 function toIso(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : value;
@@ -86,6 +108,11 @@ export interface GateOpenResult {
   readonly message: string;
 }
 
+/** Resultado de um teste de portão (`system_test`): o mesmo do comando, marcado. */
+export interface GateTestResult extends GateOpenResult {
+  readonly test: true;
+}
+
 interface GateDeviceRow {
   readonly id: string;
   readonly name?: string;
@@ -106,6 +133,11 @@ interface GateDeviceListRow {
   readonly device_code: string;
   readonly provider: string;
   readonly tuya_device_id: string | null;
+  readonly tuya_switch_code?: string | null;
+  readonly activation_type?: string | null;
+  readonly relay_channel?: number | string | null;
+  readonly pulse_duration_ms?: number | string | null;
+  readonly wifi_ssid?: string | null;
   readonly status: string;
   readonly last_seen_at: string | Date | null;
 }
@@ -129,6 +161,18 @@ export interface GateDeviceView {
   readonly online: boolean;
   readonly onlineState: GateOnlineState;
   readonly lastSeenAt: string | null;
+  /**
+   * Campos editáveis do módulo (formulário de edição do painel de
+   * gestão, item 4). `null` só em linhas de teste sem as colunas —
+   * na base são sempre preenchidos. A identidade do hardware
+   * (device id Tuya/hardware_uid/código) NÃO vai aqui: não se
+   * edita pelo painel do imóvel.
+   */
+  readonly tuyaSwitchCode: string | null;
+  readonly activationType: string | null;
+  readonly relayChannel: number | null;
+  readonly pulseDurationMs: number | null;
+  readonly wifiSsid: string | null;
 }
 
 /**
@@ -196,6 +240,9 @@ interface CallGateRow {
  */
 @Injectable()
 export class GateService {
+  /** Último teste por `tenantId:deviceId` (cooldown, ver acima). */
+  private readonly lastTestAtByDevice = new Map<string, number>();
+
   constructor(
     private readonly databaseAccessService: DatabaseAccessService,
     private readonly authSessionService: AuthSessionService,
@@ -280,7 +327,8 @@ export class GateService {
         const result = await executor.query(
           `-- gate:list-devices
            SELECT id, name, device_code, provider, tuya_device_id,
-                  status, last_seen_at
+                  tuya_switch_code, activation_type, relay_channel,
+                  pulse_duration_ms, wifi_ssid, status, last_seen_at
              FROM moravoz_core.gate_devices
             WHERE tenant_id = $1
               AND status <> 'revoked'
@@ -351,11 +399,128 @@ export class GateService {
             online: onlineState === 'online',
             onlineState,
             lastSeenAt,
+            tuyaSwitchCode: row.tuya_switch_code ?? null,
+            activationType: row.activation_type ?? null,
+            relayChannel:
+              row.relay_channel === null || row.relay_channel === undefined
+                ? null
+                : Number(row.relay_channel),
+            pulseDurationMs:
+              row.pulse_duration_ms === null ||
+              row.pulse_duration_ms === undefined
+                ? null
+                : Number(row.pulse_duration_ms),
+            wifiSsid: row.wifi_ssid ?? null,
           });
         }
         return views;
       },
     );
+  }
+
+  /**
+   * Teste de portão (polimento item 4): pulsa UM módulo explícito
+   * para o instalador/administrador confirmar a instalação, sem
+   * chamada nem efeitos de sessão de chamada.
+   *
+   * Quem pode: a autorização é do chamador — o painel do imóvel
+   * (`withTenantAdminSession`: org_admin/syndic/technician, com o
+   * vínculo do ator) e o painel do dono (`withOwnerValidatedSession`,
+   * sem vínculo: o ator fica na auditoria de gestão, e o comando
+   * vai sem membership, como os comandos anónimos). Morador e
+   * porteiro nunca chegam aqui: não gerem módulos.
+   *
+   * Isolamento: o módulo é procurado DENTRO do tenant indicado
+   * (sessão do imóvel ou imóvel do painel do dono) — id de outro
+   * imóvel ou malformado responde 404, sem revelar se existe.
+   * Estados testáveis: `active` e `provisioning` (testar antes de
+   * ativar é o caso de uso da instalação); `maintenance`/
+   * `disabled`/`revoked` respondem 409 e NÃO pulsam.
+   *
+   * Auditoria: o comando entra em `gate_access_logs` com origem
+   * `system_test` (vocabulário existente, sem migration) pelo
+   * mesmo `dispatchCommand` da abertura normal — resultado
+   * honesto `dispatched`/`device_offline` com o mesmo
+   * `resultCode`. O chamador regista ainda a ação de gestão
+   * (`gate_device_updated` com «Teste de portão: …» nos detalhes)
+   * na mesma transação.
+   *
+   * Cooldown: um teste por módulo a cada `GATE_TEST_COOLDOWN_MS`;
+   * dentro da janela responde 429 sem pulsar nem auditar comando.
+   */
+  async dispatchTestCommand(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      gateDeviceId: string;
+      triggeredByUserId: string | null;
+      triggeredByMembershipId: string | null;
+    },
+  ): Promise<GateTestResult> {
+    const device = await this.resolveTestDevice(
+      executor,
+      input.tenantId,
+      input.gateDeviceId,
+    );
+    const cooldownKey = `${input.tenantId}:${device.id}`;
+    const now = Date.now();
+    const lastTestAt = this.lastTestAtByDevice.get(cooldownKey);
+    if (
+      lastTestAt !== undefined &&
+      now - lastTestAt < GATE_TEST_COOLDOWN_MS
+    ) {
+      throw new HttpException(
+        'Aguarde alguns segundos antes de testar este módulo outra vez.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.lastTestAtByDevice.set(cooldownKey, now);
+    const result = await this.dispatchCommand(executor, {
+      tenantId: input.tenantId,
+      device,
+      triggerSource: 'system_test',
+      triggeredByUserId: input.triggeredByUserId,
+      triggeredByMembershipId: input.triggeredByMembershipId,
+      callSessionId: null,
+      qrCallPointId: null,
+    });
+    return { ...result, test: true };
+  }
+
+  /**
+   * Módulo explícito do teste: dentro do tenant, `active` ou
+   * `provisioning`. Outro imóvel/malformado/inexistente: 404.
+   * Conhecido mas não testável: 409.
+   */
+  private async resolveTestDevice(
+    executor: QueryExecutor,
+    tenantId: string,
+    gateDeviceId: string,
+  ): Promise<GateDeviceRow> {
+    const UUID_RE =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID_RE.test(gateDeviceId)) {
+      throw new NotFoundException('Módulo de portão não encontrado.');
+    }
+    const result = await executor.query(
+      `-- gate:test-device
+       SELECT id, name, device_code, relay_channel, pulse_duration_ms, mqtt_topic_prefix,
+              provider, tuya_device_id, tuya_switch_code, status
+         FROM moravoz_core.gate_devices
+        WHERE tenant_id = $1
+          AND id = $2`,
+      [tenantId, gateDeviceId],
+    );
+    const device = result.rows[0] as GateDeviceRow | undefined;
+    if (!device) {
+      throw new NotFoundException('Módulo de portão não encontrado.');
+    }
+    if (device.status !== 'active' && device.status !== 'provisioning') {
+      throw new ConflictException(
+        'Este módulo não pode ser testado neste estado. Ative o módulo e tente novamente.',
+      );
+    }
+    return device;
   }
 
   /**
@@ -433,7 +598,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
+      triggerSource: GateTriggerSource;
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;
@@ -494,7 +659,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
+      triggerSource: GateTriggerSource;
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;
@@ -579,7 +744,7 @@ export class GateService {
     input: {
       tenantId: string;
       device: GateDeviceRow;
-      triggerSource: 'call_session' | 'web_admin' | 'resident_app' | 'guest_access_code' | 'guest_link';
+      triggerSource: GateTriggerSource;
       triggeredByUserId: string | null;
       triggeredByMembershipId: string | null;
       callSessionId: string | null;

@@ -22,6 +22,7 @@ import type {
 import { AdminService } from './admin.service';
 import { TechnicianService } from './technician.service';
 import type { RecentCallEntry } from '../calls/call.service';
+import type { GateTestResult } from '../gate/gate.service';
 import type {
   TechnicianAssignmentResult,
   TechnicianUnassignResult,
@@ -399,6 +400,24 @@ export class AdminController {
       id,
       deviceId,
       body,
+    );
+  }
+
+  /**
+   * Teste de portão do dono: pulsa o módulo indicado (confirmação
+   * na UI). Origem `system_test` na auditoria de comandos +
+   * «Teste de portão» no Relatório; cooldown por módulo (429).
+   */
+  @Post('organizations/:id/devices/:deviceId/test')
+  async testGateDevice(
+    @Req() request: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('deviceId') deviceId: string,
+  ): Promise<GateTestResult> {
+    return this.adminService.testGateDevice(
+      requireToken(request),
+      id,
+      deviceId,
     );
   }
 

@@ -296,6 +296,66 @@ export const styles = StyleSheet.create({
     fontWeight: '700',
     textAlign: 'center',
   },
+  // Controles da chamada (microfone / viva-voz / câmera): três
+  // alvos grandes lado a lado, estilo Black Premium. O estado vai
+  // em texto por baixo do nome — nunca só na cor.
+  callControlsRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 12,
+  },
+  callControlButton: {
+    flex: 1,
+    minHeight: 68,
+    backgroundColor: theme.surface,
+    borderWidth: 1,
+    borderColor: theme.border,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+  },
+  // Controle ligado (microfone aberto, viva-voz, câmera aberta).
+  callControlButtonActive: {
+    borderColor: theme.secondary,
+    backgroundColor: theme.infoBackground,
+  },
+  // Microfone silenciado: aviso visível de que o visitante não ouve.
+  callControlButtonMuted: {
+    borderColor: theme.errorBorder,
+    backgroundColor: theme.errorBackground,
+  },
+  callControlButtonDisabled: {
+    opacity: 0.45,
+  },
+  callControlLabel: {
+    color: theme.text,
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  callControlState: {
+    color: theme.secondaryText,
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 3,
+  },
+  callControlStateActive: {
+    color: theme.secondary,
+  },
+  callControlStateMuted: {
+    color: theme.errorText,
+  },
+  // Linha de estado do áudio por baixo dos controles (ex.:
+  // "O visitante não está ouvindo você.").
+  callAudioStatusText: {
+    fontSize: 14,
+    color: theme.secondaryText,
+    textAlign: 'center',
+    marginBottom: 12,
+  },
   // Tela de chamada a tocar (estilo WhatsApp): ecrã escuro, nome do
   // condomínio em grande e dois botões redondos — Recusar (vermelho)
   // e Atender (verde) — lado a lado em baixo.

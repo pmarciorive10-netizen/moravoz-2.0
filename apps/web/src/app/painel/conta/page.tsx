@@ -22,6 +22,7 @@ import { clearSession, readToken } from '@/lib/auth';
 import { MIN_PASSWORD_LENGTH, passwordError } from '@/lib/password';
 import { roleLabel, sessionPropertyLabel } from '@/lib/roles';
 import SupportLink from '@/components/support-link';
+import PasswordField from '@/components/password-field';
 import {
   ServerWakingNotice,
   useServerWaking,
@@ -35,50 +36,6 @@ import {
  */
 
 type BusyAction = 'load' | 'name' | 'password' | 'logout-all' | null;
-
-function PasswordField({
-  id,
-  label,
-  value,
-  onChange,
-  autoComplete,
-  disabled,
-}: {
-  id: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  autoComplete: string;
-  disabled: boolean;
-}) {
-  const [visible, setVisible] = useState(false);
-  return (
-    <div className="field">
-      <label htmlFor={id}>{label}</label>
-      <div className="password-field">
-        <input
-          id={id}
-          type={visible ? 'text' : 'password'}
-          autoComplete={autoComplete}
-          required
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          disabled={disabled}
-        />
-        <button
-          type="button"
-          className="btn btn-secondary password-toggle"
-          onClick={() => setVisible((current) => !current)}
-          disabled={disabled}
-          aria-label={visible ? `Ocultar ${label.toLowerCase()}` : `Mostrar ${label.toLowerCase()}`}
-          aria-pressed={visible}
-        >
-          {visible ? 'Ocultar' : 'Mostrar'}
-        </button>
-      </div>
-    </div>
-  );
-}
 
 export default function ContaPage() {
   const router = useRouter();

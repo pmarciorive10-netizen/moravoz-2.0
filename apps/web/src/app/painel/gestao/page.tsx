@@ -38,6 +38,8 @@ import {
   revokeMobileInvitation,
   saveTenantQrInvitationImage,
   setTenantQrPointDefaultDevice,
+  testTenantGateDevice,
+  updateTenantGateDevice,
   updateTenantOrganization,
   type AccessCodeKind,
   type ActivationType,
@@ -71,6 +73,11 @@ import {
   matchesSearch,
 } from '@/components/list-search';
 import { useAutoRefresh } from '@/components/use-auto-refresh';
+import GateDeviceEditForm, {
+  gateTestConfirmText,
+  gateTestFeedback,
+  type GateDeviceEditBody,
+} from '@/components/gate-device-edit';
 import {
   apiErrorMessage,
   formatDateTime,
@@ -452,6 +459,13 @@ export default function TenantPanelPage() {
   const [devPulse, setDevPulse] = useState('1000');
   const [devWifi, setDevWifi] = useState('');
   const [savingDevice, setSavingDevice] = useState(false);
+  // Editar/testar módulo já cadastrado (item 4).
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [deviceBusyId, setDeviceBusyId] = useState<string | null>(null);
+  const [testFeedback, setTestFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
   const [deviceError, setDeviceError] = useState<string | null>(null);
   const [qrPoints, setQrPoints] = useState<readonly TenantQrCallPoint[]>([]);
@@ -911,6 +925,58 @@ export default function TenantPanelPage() {
       );
     } finally {
       setSavingDevice(false);
+    }
+  }
+
+  async function onSaveDeviceEdit(
+    device: TenantGateDevice,
+    body: GateDeviceEditBody,
+  ) {
+    const token = readToken();
+    if (!token) return;
+    setDeviceError(null);
+    setDeviceNotice(null);
+    setDeviceBusyId(device.id);
+    try {
+      const updated = await updateTenantGateDevice(token, device.id, body);
+      setDevices((current) =>
+        current.map((item) =>
+          item.id === device.id ? { ...item, ...updated } : item,
+        ),
+      );
+      setEditingDeviceId(null);
+      setDeviceNotice(`Módulo “${updated.name}” atualizado.`);
+    } catch (err: unknown) {
+      setDeviceError(
+        apiErrorMessage(err, 'Não foi possível editar o módulo.'),
+      );
+    } finally {
+      setDeviceBusyId(null);
+    }
+  }
+
+  async function onTestDevice(device: TenantGateDevice) {
+    const token = readToken();
+    if (!token || !org) return;
+    if (!window.confirm(gateTestConfirmText(device.name, org.name))) {
+      return;
+    }
+    setDeviceError(null);
+    setTestFeedback(null);
+    setDeviceBusyId(device.id);
+    try {
+      const result = await testTenantGateDevice(token, device.id);
+      setTestFeedback(gateTestFeedback(result));
+    } catch (err: unknown) {
+      setTestFeedback({
+        ok: false,
+        text: apiErrorMessage(
+          err,
+          'Não foi possível testar o portão. Tente novamente.',
+        ),
+      });
+    } finally {
+      setDeviceBusyId(null);
     }
   }
 
@@ -1546,40 +1612,15 @@ export default function TenantPanelPage() {
             <p>
               Módulos do portão do imóvel. O técnico/instalador registra
               um módulo novo aqui, no local; ele já nasce ativo,
-              funcionando imediatamente.
+              funcionando imediatamente. Depois do cadastro dá para
+              editar nome, canal, acionamento e pulso, e testar o
+              portão pelo botão “Testar portão”.
             </p>
             {devicesError ? (
               <div className="alert alert-error" role="alert">
                 {devicesError}
               </div>
             ) : null}
-            {devices.length === 0 ? (
-              <p>Ainda não há módulos neste imóvel.</p>
-            ) : (
-              <ul className="session-list">
-                {devices.map((device) => (
-                  <li key={device.id}>
-                    <span className="label">
-                      {device.name} · {device.deviceCode}
-                    </span>
-                    <span className="value">
-                      {device.provider === 'tuya' ? 'Tuya' : 'MQTT'} ·{' '}
-                      {deviceStatusLabel(device.status)} ·{' '}
-                      {device.online
-                        ? 'Online'
-                        : device.onlineState === 'unknown'
-                          ? 'Sem sinal'
-                          : 'Offline'}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <p className="subtitle">
-              "Sem sinal" quer dizer que não foi possível confirmar o
-              estado do módulo agora — não é o mesmo que Offline.
-            </p>
-            <h3>Cadastrar módulo</h3>
             {deviceError ? (
               <div className="alert alert-error" role="alert">
                 {deviceError}
@@ -1590,6 +1631,91 @@ export default function TenantPanelPage() {
                 {deviceNotice}
               </div>
             ) : null}
+            {testFeedback ? (
+              <div
+                className={`alert ${testFeedback.ok ? 'alert-info' : 'alert-error'}`}
+                role={testFeedback.ok ? 'status' : 'alert'}
+              >
+                {testFeedback.text}
+              </div>
+            ) : null}
+            {devices.length === 0 ? (
+              <p>Ainda não há módulos neste imóvel.</p>
+            ) : (
+              <ul className="session-list">
+                {devices.map((device) => {
+                  const testable =
+                    device.status === 'active' ||
+                    device.status === 'provisioning';
+                  const busy = deviceBusyId === device.id;
+                  return (
+                    <li key={device.id}>
+                      <span className="label">
+                        {device.name} · {device.deviceCode}
+                      </span>
+                      <span className="value">
+                        {device.provider === 'tuya' ? 'Tuya' : 'MQTT'} ·{' '}
+                        {deviceStatusLabel(device.status)} ·{' '}
+                        {device.online
+                          ? 'Online'
+                          : device.onlineState === 'unknown'
+                            ? 'Sem sinal'
+                            : 'Offline'}
+                        {device.pulseDurationMs
+                          ? ` · pulso ${device.pulseDurationMs} ms`
+                          : ''}
+                      </span>
+                      <span className="value">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() =>
+                            setEditingDeviceId(
+                              editingDeviceId === device.id
+                                ? null
+                                : device.id,
+                            )
+                          }
+                          disabled={busy}
+                          aria-expanded={editingDeviceId === device.id}
+                        >
+                          Editar
+                        </button>{' '}
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => void onTestDevice(device)}
+                          disabled={busy || !testable}
+                          title={
+                            testable
+                              ? undefined
+                              : 'Só módulos ativos ou em provisionamento podem ser testados.'
+                          }
+                        >
+                          {busy ? 'Testando…' : 'Testar portão'}
+                        </button>
+                      </span>
+                      {editingDeviceId === device.id ? (
+                        <GateDeviceEditForm
+                          device={device}
+                          variant="panel"
+                          busy={busy}
+                          onCancel={() => setEditingDeviceId(null)}
+                          onSave={(body) =>
+                            void onSaveDeviceEdit(device, body)
+                          }
+                        />
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <p className="subtitle">
+              "Sem sinal" quer dizer que não foi possível confirmar o
+              estado do módulo agora — não é o mesmo que Offline.
+            </p>
+            <h3>Cadastrar módulo</h3>
             <form onSubmit={onCreateDevice}>
               <div className="field">
                 <label htmlFor="dev-nome">Nome do módulo</label>
