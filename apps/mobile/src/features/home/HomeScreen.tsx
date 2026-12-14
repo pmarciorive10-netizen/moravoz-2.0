@@ -61,15 +61,22 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   openGate,
+  switchProperty,
   type AccessCodeView,
   type CallHistoryEntry,
   type GateDeviceView,
   type GateOpenResult,
   type MobileNotification,
   type PendingVisit,
+  type SessionMembership,
   type SessionView,
 } from '../../services/api';
 import { clearSession } from '../../services/auth-storage';
+import {
+  isAppLoginRole,
+  propertyChoiceDetail,
+  propertyChoiceTitle,
+} from '../../services/property-selector';
 import {
   isFullScreenIntentAllowed,
   openFullScreenIntentSettings,
@@ -481,12 +488,21 @@ interface HomeScreenProps {
   readonly token: string;
   readonly signalingConnected: boolean;
   readonly onLogout: () => void;
+  /**
+   * Sessão trocada de imóvel (seletor na aba Mais): o App atualiza
+   * o token, religa o socket com a sessão nova e regista o push.
+   * A tela recarrega sozinha pelo efeito que depende do token, e a
+   * interface (morador vs. casa de temporada) segue o
+   * `organizationType` da sessão nova.
+   */
+  readonly onSessionSwitched: (token: string) => void;
 }
 
 export function HomeScreen({
   token,
   signalingConnected,
   onLogout,
+  onSessionSwitched,
 }: HomeScreenProps) {
   const [activeTab, setActiveTab] = useState<HomeTab>('inicio');
   // Tela de convidados aberta a partir do cartão Visitante (não é
@@ -516,6 +532,11 @@ export function HomeScreen({
   // convidados e volta com "Voltar" ou o botão voltar do Android.
   const [accountFormView, setAccountFormView] =
     useState<AccountFormView | null>(null);
+  // Seletor de imóvel (aba Mais): troca em curso (tenant+papel) e
+  // erro da última tentativa. Visível só com 2+ vínculos utilizáveis
+  // no `memberships` do /auth/me.
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [session, setSession] = useState<SessionView | null>(null);
   const [visits, setVisits] = useState<readonly PendingVisit[]>([]);
   const [visitsError, setVisitsError] = useState<string | null>(null);
@@ -1090,6 +1111,77 @@ export function HomeScreen({
   // /auth/me): tela inicial própria, abas Início/Entradas/Mais e
   // sem avisos de chamada — ele não recebe chamadas, o hóspede
   // entra com a senha no QR do portão.
+  // Vínculos utilizáveis no app (seletor de imóvel): técnico/
+  // dependente não têm interface aqui e ficam fora da lista.
+  const switchableMemberships = (session?.memberships ?? []).filter(
+    (membership) => isAppLoginRole(membership.role),
+  );
+
+  /**
+   * Troca de imóvel pela aba Mais (POST /auth/switch): a sessão
+   * nova já fica guardada pelo cliente da API; aqui limpa-se o
+   * estado do imóvel anterior (nada dele pode aparecer no novo),
+   * volta-se à aba Início e avisa-se o App para religar o socket.
+   * Falha honesta: 404 = vínculo já não está disponível; o resto é
+   * ligação/servidor. A sessão atual não muda quando falha.
+   */
+  async function switchToProperty(membership: SessionMembership) {
+    const key = `${membership.tenantId}-${membership.role}`;
+    if (switchingKey !== null) {
+      return;
+    }
+    setSwitchError(null);
+    setSwitchingKey(key);
+    try {
+      const result = await switchProperty(
+        token,
+        membership.tenantId,
+        membership.role,
+      );
+      setGuestLinksOpen(false);
+      setAccessCodesOpen(false);
+      setAccessCodesFocusCreate(false);
+      setSeasonalQrOpen(false);
+      setAccountFormView(null);
+      setSeasonalCodes(null);
+      setSeasonalCodesError(null);
+      setVisits([]);
+      setVisitsError(null);
+      setCalls(null);
+      setCallsError(null);
+      setNotifications(null);
+      setNotificationsError(null);
+      setUnreadCount(0);
+      setDevices(null);
+      setDevicesError(null);
+      setGateResult(null);
+      setGateError(null);
+      setChosenGateName(null);
+      setHeroImageFailed(false);
+      setActiveTab('inicio');
+      setLoading(true);
+      onSessionSwitched(result.token);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        setSwitchError(
+          'Este imóvel já não está disponível para a sua conta.',
+        );
+        // A lista pode estar desatualizada: recarregar a sessão.
+        retrySessionLoad();
+      } else if (err instanceof ApiTimeoutError) {
+        setSwitchError(
+          'O servidor demorou demais para responder. Verifique a conexão e tente novamente.',
+        );
+      } else {
+        setSwitchError(
+          'Não foi possível trocar de imóvel. Verifique a conexão e tente novamente.',
+        );
+      }
+    } finally {
+      setSwitchingKey(null);
+    }
+  }
+
   const isSeasonalHouse = session?.organizationType === 'seasonal_house';
   const visibleTabs = isSeasonalHouse ? SEASONAL_TABS : TABS;
 
@@ -2002,6 +2094,46 @@ export function HomeScreen({
                 </Pressable>
               </>
             )}
+            {session && switchableMemberships.length > 1 ? (
+              <>
+                <Text style={styles.homeSectionTitle}>Trocar de imóvel</Text>
+                {switchError ? (
+                  <View style={styles.errorBox}>
+                    <Text style={styles.errorText}>{switchError}</Text>
+                  </View>
+                ) : null}
+                {switchableMemberships.map((membership) => {
+                  const key = `${membership.tenantId}-${membership.role}`;
+                  const isCurrent =
+                    membership.tenantId === session.tenantId &&
+                    membership.role === session.role;
+                  const switching = switchingKey === key;
+                  return (
+                    <Pressable
+                      key={key}
+                      style={styles.buttonSecondary}
+                      onPress={() => void switchToProperty(membership)}
+                      disabled={isCurrent || switchingKey !== null}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${propertyChoiceTitle(membership)}, ${propertyChoiceDetail(membership)}${isCurrent ? ', imóvel atual' : ''}`}
+                      accessibilityState={{
+                        disabled: isCurrent || switchingKey !== null,
+                      }}
+                    >
+                      <Text style={styles.loginChoiceTitle}>
+                        {propertyChoiceTitle(membership)}
+                        {isCurrent ? ' · Atual' : ''}
+                      </Text>
+                      <Text style={styles.loginChoiceDetail}>
+                        {switching
+                          ? 'Trocando…'
+                          : propertyChoiceDetail(membership)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </>
+            ) : null}
             {session ? (
               <AccountMenu
                 token={token}

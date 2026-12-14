@@ -130,6 +130,12 @@ async function resolveIceServers(
 
 /** Chamada a tocar, anunciada pelo gateway na sala do condomínio. */
 export interface IncomingCallEvent {
+  /**
+   * Imóvel da chamada (seletor de imóvel): quando difere do tenant
+   * da sessão, o app troca de sessão antes de atender/recusar.
+   * Ausente em backends antigos (a chamada é do imóvel da sessão).
+   */
+  readonly tenantId?: string | null;
   readonly callId: string;
   readonly roomId: string;
   readonly visitorName: string;

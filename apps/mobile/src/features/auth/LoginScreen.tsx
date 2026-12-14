@@ -1,15 +1,15 @@
 // Tela de login do morador (apps/mobile) — restyle 2026-12-05:
 // fundo escuro da marca (#001020) com a logo completa no topo.
-// A lógica de login: email + senha contra `POST /auth/login`, com o
-// papel pedido. O aplicativo é a superfície do morador, por isso
-// pede primeiro `resident`; se o servidor responder 401 (o utilizador
-// não tem vínculo de morador), tenta os papéis que também abrem o
-// portão no app, por esta ordem (ver LOGIN_ROLE_CHAIN abaixo). Quando
-// o utilizador tem vários vínculos com o papel pedido e não escolheu
-// o condomínio, o backend responde 409 com a lista de condomínios
-// (já filtrada por esse papel) e a tela deixa escolher antes de
-// repetir o login com o `tenantId` e o mesmo papel. O token fica
-// guardado no aparelho (AsyncStorage) até expirar.
+// A lógica de login (seletor de imóvel): email + senha contra
+// `POST /auth/login` SEM papel nem tenant. Um só vínculo entra
+// direto; vários vínculos respondem 409 com a lista completa
+// (nome/tipo do imóvel + papel) e a tela deixa escolher — ex.:
+// "Casa LL · Residência · Morador" e "Casa de Temporada Teste ·
+// Casa de temporada · Administrador" — antes de repetir o login
+// com o `tenantId` e o `role` escolhidos. Antes, o app tentava
+// papéis em cadeia (resident primeiro) e quem era morador E
+// administrador da casa de temporada nunca alcançava a interface
+// seasonal. O token fica guardado no aparelho (AsyncStorage).
 import { useEffect, useState } from 'react';
 import {
   BackHandler,
@@ -29,10 +29,14 @@ import {
   login,
   warmUpBackend,
   type LoginMembershipChoice,
-  type MembershipRole,
   type TenantSelectionBody,
 } from '../../services/api';
 import { saveSession } from '../../services/auth-storage';
+import {
+  isAppLoginRole,
+  propertyChoiceDetail,
+  propertyChoiceTitle,
+} from '../../services/property-selector';
 import { GradientButton } from '../../app/GradientButton';
 import { styles } from '../../app/styles';
 import { MORAVOZ_LOGO_FULL_URI } from '../../assets/brand-images';
@@ -65,38 +69,6 @@ const loginStyles = StyleSheet.create({
   },
 });
 
-const ROLE_LABELS: Record<string, string> = {
-  org_admin: 'Administrador da organização',
-  syndic: 'Síndico',
-  doorman: 'Porteiro',
-  technician: 'Técnico',
-  resident_owner: 'Morador proprietário',
-  resident: 'Morador',
-  dependent: 'Dependente',
-};
-
-/**
- * Rótulos da escolha do imóvel: nome do imóvel (nunca o UUID),
- * unidade quando faz sentido (escondida sem código ou na unidade
- * única "UNICA" das residências/casas de temporada) e papel.
- * Backends antigos não enviam os nomes — nesse caso "Imóvel".
- */
-function choiceTitle(choice: LoginMembershipChoice): string {
-  const name = choice.organizationName?.trim();
-  return name ? name : 'Imóvel';
-}
-
-function choiceDetail(choice: LoginMembershipChoice): string {
-  const parts: string[] = [];
-  const unitCode = choice.unitCode?.trim();
-  if (unitCode && unitCode !== 'UNICA') {
-    const block = choice.unitBlockLabel?.trim();
-    parts.push(block ? `${block} · ${unitCode}` : unitCode);
-  }
-  parts.push(ROLE_LABELS[choice.role] ?? choice.role);
-  return parts.join(' · ');
-}
-
 function isTenantSelectionBody(
   body: unknown,
 ): body is TenantSelectionBody {
@@ -108,40 +80,19 @@ function isTenantSelectionBody(
 }
 
 /**
- * Cadeia de papéis que o aplicativo tenta no login, por ordem.
+ * Papéis que abrem o aplicativo vivem em
+ * `services/property-selector.ts` (`APP_LOGIN_ROLES`): a lista do
+ * 409 é filtrada por eles — técnico/dependente não têm interface
+ * no app e continuam sem entrar, como antes do seletor. Quando
+ * sobra um só vínculo utilizável (ex.: morador + técnico), entra
+ * direto nele sem mostrar escolha.
  *
- * O aplicativo é a superfície do morador, por isso pede primeiro
- * `resident`. Mas `resident_owner`, `syndic` e `doorman` também usam
- * o aplicativo para o botão do portão (`canOpenGate` inclui esses
- * papéis), por isso um utilizador que só seja síndico ou porteiro —
- * sem vínculo de morador — não pode ficar sem entrar: quando o
- * servidor responde 401 ao papel tentado (a senha estava certa, mas
- * não há vínculo ativo com esse papel), tenta-se o papel seguinte.
- * Só depois de esgotada a cadeia é que se mostra o erro genérico
- * "Email ou senha inválidos" (igual ao 401 do servidor, que não
- * distingue senha errada de papel em falta).
- *
- * `org_admin` entra por último (Pacote 3): o administrador da casa
- * de temporada é org_admin sem vínculo de morador e precisa do app
- * para gerenciar os códigos de acesso dos hóspedes — sem este elo
- * ele nunca conseguia entrar. Fica depois de `doorman` para nenhum
- * papel que já entrava mudar de comportamento; quem também é
- * morador continua entrando como morador (a escolha de imóvel do
- * 409 só lista vínculos do papel tentado).
- *
- * Nota: a cadeia já não queima o rate-limit do login (5 falhas /
- * 15 min por email+IP). O backend só conta falhas de credencial:
- * senha certa sem o papel tentado não conta, e a mesma senha
- * errada repetida pela cadeia num só toque conta uma vez. Senhas
- * erradas diferentes contam cada uma, como deve ser.
+ * Rate-limit: o login sem papel é UMA tentativa. Senha errada
+ * conta uma vez; senha certa com vários vínculos (409) não conta
+ * como falha no backend (regista sucesso), e o segundo login com
+ * o imóvel escolhido também é senha certa — nada queima o limite
+ * de 5 falhas/15 min.
  */
-const LOGIN_ROLE_CHAIN: readonly MembershipRole[] = [
-  'resident',
-  'resident_owner',
-  'syndic',
-  'doorman',
-  'org_admin',
-];
 
 /**
  * Mensagem do 429 do login: usa o `retryAfterSeconds` do corpo do
@@ -175,9 +126,6 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   // botão lá; o trocar senha (AccountSection) já tem os seus.
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [choices, setChoices] = useState<readonly LoginMembershipChoice[] | null>(null);
-  // Papel que gerou a lista do 409 (a lista vem filtrada por ele):
-  // ao escolher um condomínio, repete-se o login com esse mesmo papel.
-  const [choicesRole, setChoicesRole] = useState<MembershipRole | null>(null);
   const [loading, setLoading] = useState(false);
   // Espera longa (>5 s): quase de certeza o backend gratuito a
   // acordar do sono. Avisa-se em vez de deixar a tela muda a
@@ -200,45 +148,60 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
     warmUpBackend();
   }, []);
 
-  async function doLogin(tenantId?: string) {
+  async function doLogin(choice?: LoginMembershipChoice) {
     setError(null);
     setLoading(true);
     setWaking(false);
-    // O temporizador cobre a cadeia de papéis inteira (não cada
-    // tentativa): o acordar acontece na primeira chamada.
+    // O temporizador cobre o login inteiro (incl. a escolha do
+    // imóvel): o acordar acontece na primeira chamada.
     const wakingTimer = setTimeout(
       () => setWaking(true),
       SERVER_WAKING_AFTER_MS,
     );
     try {
-      // Com condomínio já escolhido, só há um papel possível — o que
-      // gerou a lista do 409. Sem escolha, percorre a cadeia de
-      // papéis (ver LOGIN_ROLE_CHAIN): o 401 de um papel sem vínculo
-      // passa ao seguinte sem mostrar erro intermédio.
-      const rolesToTry: readonly MembershipRole[] =
-        tenantId !== undefined && choicesRole !== null
-          ? [choicesRole]
-          : LOGIN_ROLE_CHAIN;
-      for (let i = 0; i < rolesToTry.length; i += 1) {
-        const role = rolesToTry[i] as MembershipRole;
-        const isLast = i === rolesToTry.length - 1;
-        try {
-          const result = await login(email.trim(), password, tenantId, role);
-          if (isTenantSelectionBody(result)) {
-            setChoicesRole(role);
-            setChoices(result.memberships);
-            return;
-          }
-          await saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
-          onLoggedIn(result.token, result.expiresInSeconds);
+      // Sem escolha: login sem papel nem tenant — um vínculo entra
+      // direto, vários respondem 409 com a lista completa. Com
+      // escolha: repete com o tenantId + role escolhidos.
+      let result = choice
+        ? await login(email.trim(), password, choice.tenantId, choice.role)
+        : await login(email.trim(), password);
+      if (isTenantSelectionBody(result)) {
+        const usable = result.memberships.filter((membership) =>
+          isAppLoginRole(membership.role),
+        );
+        if (usable.length === 0) {
+          // Só vínculos sem interface no app (técnico/dependente):
+          // mesmo erro genérico de antes do seletor.
+          setError('Email ou senha inválidos.');
           return;
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 401 && !isLast && tenantId === undefined) {
-            continue;
-          }
-          throw err;
+        }
+        if (usable.length > 1) {
+          setChoices(usable);
+          return;
+        }
+        // Um só vínculo utilizável: entra direto, sem escolha.
+        const only = usable[0] as LoginMembershipChoice;
+        result = await login(email.trim(), password, only.tenantId, only.role);
+        if (isTenantSelectionBody(result)) {
+          setChoices(
+            result.memberships.filter((membership) =>
+              isAppLoginRole(membership.role),
+            ),
+          );
+          return;
         }
       }
+      // Vínculo único sem interface no app (técnico/dependente): a
+      // sessão nem é guardada — mesmo comportamento de antes. O
+      // proprietário (global_admin, sem vínculo) entra como antes.
+      const resultRole: string = result.user.role;
+      if (!isAppLoginRole(resultRole) && resultRole !== 'global_admin') {
+        setError('Email ou senha inválidos.');
+        return;
+      }
+      setChoices(null);
+      await saveSession(result.token, result.expiresInSeconds, result.refreshToken ?? null);
+      onLoggedIn(result.token, result.expiresInSeconds);
     } catch (err) {
       if (err instanceof ApiTimeoutError) {
         // Sem resposta em 90 s: problema de ligação/servidor, nunca
@@ -521,15 +484,15 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
               <Pressable
                 key={`${choice.tenantId}-${choice.role}-${choice.unitId ?? ''}`}
                 style={styles.buttonSecondary}
-                onPress={() => void doLogin(choice.tenantId)}
+                onPress={() => void doLogin(choice)}
                 disabled={loading}
-                accessibilityLabel={`${choiceTitle(choice)}, ${choiceDetail(choice)}`}
+                accessibilityLabel={`${propertyChoiceTitle(choice)}, ${propertyChoiceDetail(choice)}`}
               >
                 <Text style={styles.loginChoiceTitle}>
-                  {choiceTitle(choice)}
+                  {propertyChoiceTitle(choice)}
                 </Text>
                 <Text style={styles.loginChoiceDetail}>
-                  {choiceDetail(choice)}
+                  {propertyChoiceDetail(choice)}
                 </Text>
               </Pressable>
             ))}

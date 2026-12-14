@@ -91,8 +91,16 @@ interface CallAck {
  * Autenticação na ligação (handshake `auth`):
  * - morador: `{token: <JWT>}` — assinatura verificada localmente e
  *   vínculo ativo confirmado no banco; entra na sala do condomínio
- *   (`tenant:<tenantId>`) e recebe os toques das chamadas desse
- *   condomínio;
+ *   (`tenant:<tenantId>`), na sua sala de utilizador desse imóvel e
+ *   nas salas de utilizador de TODOS os imóveis onde é morador
+ *   (`resident`/`resident_owner`) — seletor de imóvel: quem está no
+ *   modo casa de temporada continua a receber o toque da residência.
+ *   Só as salas de utilizador (nunca a sala `tenant:` dos outros
+ *   imóveis): o toque só chega a quem é candidato da chamada, e o
+ *   `incoming-call-resolved` de recurso para a sala do condomínio
+ *   não vaza para moradores de outras unidades de outro imóvel.
+ *   Atender/recusar/portão continuam presos ao tenant da sessão —
+ *   o app troca de sessão (`POST /auth/switch`) antes de atender;
  * - visitante: `{guestSessionToken, callId}` — token efémero validado
  *   pelo hash guardado em `call_sessions`; entra só na sala da sua
  *   chamada (`call:<roomId>`).
@@ -167,6 +175,9 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
       userRoom(call.tenantId, userId),
     );
     this.server.to(rooms).emit('incoming-call', {
+      // Imóvel da chamada: o app troca de sessão sozinho quando o
+      // morador está noutro imóvel (seletor de imóvel).
+      tenantId: call.tenantId,
       callId: call.callId,
       roomId: call.roomId,
       visitorName: call.visitorName,
@@ -469,6 +480,29 @@ export class CallsGateway implements OnGatewayConnection, OnGatewayDisconnect {
     // Sala do próprio morador: é para ela que o toque da unidade é
     // emitido (passo 5).
     await socket.join(userRoom(session.tenantId, session.userId));
+    // Seletor de imóvel: salas de utilizador de todos os imóveis
+    // onde é morador, para o toque chegar mesmo com a sessão noutro
+    // imóvel (ex.: modo casa de temporada). A lista vem dos vínculos
+    // ativos do próprio utilizador; uma falha aqui não derruba a
+    // ligação — fica só com as salas da sessão, como antes.
+    try {
+      const memberships =
+        await this.authSessionService.listActiveMemberships(session.userId);
+      for (const membership of memberships) {
+        if (
+          (membership.role === 'resident' ||
+            membership.role === 'resident_owner') &&
+          membership.tenantId !== session.tenantId
+        ) {
+          await socket.join(userRoom(membership.tenantId, session.userId));
+        }
+      }
+    } catch {
+      this.logger.warn(
+        'CallsGateway',
+        'Falha ao juntar salas dos outros imóveis do morador',
+      );
+    }
     this.logger.info('CallsGateway', 'Morador ligado à sinalização', {
       tenantId: session.tenantId,
       role: session.role,

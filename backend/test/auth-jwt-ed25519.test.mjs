@@ -524,6 +524,7 @@ test('5. Transação autenticada: caminho feliz valida no banco e isola o tenant
     organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
+    memberships: [],
   });
 
   // auth.init + jwt_session_init + set_config foram executados nesta ordem
@@ -836,6 +837,7 @@ test('12. Caminho compatível com Neon: valida sessão sem pg_session_jwt', asyn
     organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
+    memberships: [],
   });
 });
 

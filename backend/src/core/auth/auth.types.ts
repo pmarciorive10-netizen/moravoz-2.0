@@ -137,6 +137,25 @@ export type AuthOrganizationType =
   | 'residence'
   | 'seasonal_house';
 
+/**
+ * Um vínculo ativo do utilizador, para o seletor de imóvel
+ * (`GET /auth/me` -> `memberships`; o cliente mostra nome/tipo/papel
+ * e troca de sessão com `POST /auth/switch`). Só vínculos ativos em
+ * organizações ativas — os mesmos que o login aceita. Apresentação e
+ * escolha apenas: a troca volta a validar o vínculo no banco.
+ */
+export interface AuthMembershipView {
+  readonly tenantId: TenantId;
+  readonly organizationName: string | null;
+  readonly organizationType: AuthOrganizationType | null;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+  /** Código da unidade (`units.code`, ex.: "101"/"UNICA"); `null` sem unidade. */
+  readonly unitName: string | null;
+  /** Bloco da unidade (`units.block_label`); `null` sem bloco/unidade. */
+  readonly unitBlockLabel: string | null;
+}
+
 /** Visão pública e segura de uma sessão (o que `GET /auth/me` devolve). */
 export interface AuthSessionView {
   readonly userId: string;
@@ -174,6 +193,14 @@ export interface AuthSessionView {
    * tenant (proprietário).
    */
   readonly organizationEntrancePhotoUrl: string | null;
+  /**
+   * Todos os vínculos ativos do utilizador (seletor de imóvel),
+   * mais antigos primeiro. Campo aditivo: clientes antigos ignoram.
+   * Proprietário (sem vínculo): lista vazia. Se a leitura dos
+   * vínculos falhar, vem vazia em vez de invalidar a sessão — o
+   * seletor simplesmente não aparece.
+   */
+  readonly memberships: readonly AuthMembershipView[];
 }
 
 /** Nome, tipo e imagens do imóvel do tenant, para a visão da sessão. */
@@ -189,6 +216,7 @@ export function toAuthSessionView(
   fullName: string | null,
   organizationPresentation: OrganizationPresentation | null = null,
   email: string | null = null,
+  memberships: readonly AuthMembershipView[] = [],
 ): AuthSessionView {
   return {
     userId: session.userId,
@@ -202,6 +230,7 @@ export function toAuthSessionView(
     organizationLogoUrl: organizationPresentation?.logoUrl ?? null,
     organizationEntrancePhotoUrl:
       organizationPresentation?.entrancePhotoUrl ?? null,
+    memberships,
   };
 }
 

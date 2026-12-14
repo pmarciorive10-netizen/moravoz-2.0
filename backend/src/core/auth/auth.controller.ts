@@ -21,6 +21,10 @@ import {
 import { AuthLoginService, validateLoginInput } from './auth-login.service';
 import { AuthSessionService } from './auth-session.service';
 import {
+  AuthSwitchService,
+  validateSwitchInput,
+} from './auth-switch.service';
+import {
   RefreshTokenService,
   validateLogoutInput,
   validateRefreshInput,
@@ -90,6 +94,12 @@ interface RefreshResponseBody {
  * qualquer escrita; senha atual errada é 401 com
  * `code: 'invalid_current_password'`).
  *
+ * `POST /auth/switch` (guard): troca a sessão para outro vínculo
+ * ativo do próprio utilizador (seletor de imóvel) e devolve a sessão
+ * nova no mesmo formato do login. Vínculo inexistente/inativo/de
+ * outra pessoa — e o proprietário, que não tem vínculo — respondem
+ * o mesmo 404 genérico. Ver `AuthSwitchService`.
+ *
  * `GET /auth/me` é a prova end-to-end da integração: o guard verifica
  * o token localmente e o serviço volta a validá-lo no banco (vínculo
  * ativo + RLS) antes de responder. No Neon usa o caminho compatível
@@ -107,6 +117,7 @@ export class AuthController {
     private readonly authLoginService: AuthLoginService,
     private readonly refreshTokenService: RefreshTokenService,
     private readonly authAccountService: AuthAccountService,
+    private readonly authSwitchService: AuthSwitchService,
   ) {}
 
   @Post('login')
@@ -148,6 +159,33 @@ export class AuthController {
       input.refreshToken,
       clientIp(request),
     );
+    return {
+      token: result.token,
+      refreshToken: result.refreshToken,
+      tokenType: 'Bearer',
+      expiresInSeconds: result.expiresInSeconds,
+      user: {
+        id: result.userId,
+        tenantId: result.tenantId,
+        role: result.role,
+        unitId: result.unitId,
+      },
+    };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('switch')
+  @HttpCode(200)
+  async switchProperty(
+    @Req() request: AuthenticatedRequest,
+    @Body() body: unknown,
+  ): Promise<LoginResponseBody> {
+    const rawToken = request.authToken;
+    if (!rawToken) {
+      throw new UnauthorizedException('Token de autenticação ausente.');
+    }
+    const input = validateSwitchInput(body);
+    const result = await this.authSwitchService.switchProperty(rawToken, input);
     return {
       token: result.token,
       refreshToken: result.refreshToken,

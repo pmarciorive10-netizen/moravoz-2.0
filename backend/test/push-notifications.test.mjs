@@ -252,12 +252,17 @@ test('PushService.unregisterToken: com token apaga só o aparelho, sem token apa
     removed: true,
   });
   assert.match(seen[0].text, /DELETE FROM moravoz_core\.push_tokens/);
-  assert.match(seen[0].text, /AND token = \$3/);
-  assert.deepEqual(seen[0].params, [TENANT, USER, TOKEN]);
+  // Sem filtro de tenant (seletor de imóvel): a linha pode estar
+  // registada no tenant de outra sessão do mesmo utilizador; o
+  // âmbito é o user_id da sessão validada.
+  assert.match(seen[0].text, /WHERE user_id = \$1/);
+  assert.match(seen[0].text, /AND token = \$2/);
+  assert.ok(!seen[0].text.includes('tenant_id'));
+  assert.deepEqual(seen[0].params, [USER, TOKEN]);
 
   assert.deepEqual(await service.unregisterToken('jwt'), { removed: true });
   assert.ok(!seen[1].text.includes('AND token'));
-  assert.deepEqual(seen[1].params, [TENANT, USER]);
+  assert.deepEqual(seen[1].params, [USER]);
 });
 
 test('PushService.sendIncomingCall: envia ao alvo e apaga o token inválido', async () => {

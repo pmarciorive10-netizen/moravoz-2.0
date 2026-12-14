@@ -15,6 +15,11 @@ import { SanitizedLoggerService } from '../../shared/logging/sanitized-logger.se
  * /guest/calls` devolve, mais o `targetUserId` — ver `CallCreated`).
  */
 export interface IncomingCallPush {
+  /**
+   * Imóvel da chamada: o app usa-o para trocar de sessão sozinho
+   * (seletor de imóvel) quando o morador está noutro imóvel.
+   */
+  readonly tenantId: string;
   readonly callId: string;
   readonly roomId: string;
   readonly visitorName: string;
@@ -89,6 +94,7 @@ export function buildIncomingCallData(
 ): Record<string, string> {
   return {
     type: INCOMING_CALL_MESSAGE_TYPE,
+    tenantId: call.tenantId,
     callId: call.callId,
     roomId: call.roomId,
     visitorName: call.visitorName,

@@ -76,6 +76,12 @@ export interface LoginMembershipChoice {
    * "Imóvel" e nunca o UUID).
    */
   readonly organizationName?: string | null;
+  /**
+   * Tipo do imóvel (`condominium` | `residence` | `seasonal_house`)
+   * para o seletor mostrar "Residência · Morador" etc.; ausente/
+   * `null` em backends antigos.
+   */
+  readonly organizationType?: string | null;
   /** Código da unidade (ex.: "101"); `null` sem unidade. */
   readonly unitCode?: string | null;
   /** Rótulo do bloco (ex.: "Bloco A"); `null` sem bloco. */
@@ -85,6 +91,22 @@ export interface LoginMembershipChoice {
 export interface TenantSelectionBody {
   readonly message: string;
   readonly memberships: readonly LoginMembershipChoice[];
+}
+
+/**
+ * Um vínculo ativo do utilizador (seletor de imóvel): vem em
+ * `memberships` no GET /auth/me. Ausente em backends antigos — sem
+ * a lista, a aba "Mais" simplesmente não mostra a troca.
+ */
+export interface SessionMembership {
+  readonly tenantId: string;
+  readonly organizationName: string | null;
+  readonly organizationType: string | null;
+  readonly role: MembershipRole;
+  readonly unitId: string | null;
+  /** Código da unidade (ex.: "101"/"UNICA"); `null` sem unidade. */
+  readonly unitName: string | null;
+  readonly unitBlockLabel: string | null;
 }
 
 export interface SessionView {
@@ -119,6 +141,11 @@ export interface SessionView {
    * inventado no cliente.
    */
   readonly email?: string | null;
+  /**
+   * Todos os vínculos ativos do utilizador (seletor de imóvel).
+   * Campo aditivo; ausente em backends antigos.
+   */
+  readonly memberships?: readonly SessionMembership[];
 }
 
 export interface PendingVisit {
@@ -538,6 +565,58 @@ export async function login(
     throw new ApiError(res.status, body, `Login falhou (HTTP ${res.status}).`);
   }
   return body as LoginSuccessBody;
+}
+
+/**
+ * POST /auth/switch. Troca a sessão para outro vínculo ativo do
+ * próprio utilizador (seletor de imóvel) e guarda a sessão nova,
+ * como o refresh. O refresh token guardado vai no corpo para o
+ * servidor o rodar na mesma família (o antigo morre na troca);
+ * é lido dentro de cada tentativa porque um 401 pode ter renovado
+ * a sessão entretanto. Vínculo inexistente/inativo/de outra
+ * pessoa responde 404 genérico. Devolve o corpo da sessão nova
+ * (mesmo formato do login) para quem chama atualizar o token e
+ * religar o socket.
+ */
+export async function switchProperty(
+  token: string,
+  tenantId: string,
+  role: MembershipRole,
+): Promise<LoginSuccessBody> {
+  return withAuthRetry(token, async (activeToken) => {
+    const storedRefresh = await readRefreshToken();
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/auth/switch`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${activeToken}`,
+        },
+        body: JSON.stringify({
+          tenantId,
+          role,
+          ...(storedRefresh ? { refreshToken: storedRefresh } : {}),
+        }),
+      },
+      LOGIN_TIMEOUT_MS,
+    );
+    const body = await readJsonSafe(res);
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        body,
+        `Troca de imóvel falhou (HTTP ${res.status}).`,
+      );
+    }
+    const result = body as LoginSuccessBody;
+    await saveStoredSession(
+      result.token,
+      result.expiresInSeconds,
+      result.refreshToken ?? null,
+    );
+    return result;
+  });
 }
 
 /**

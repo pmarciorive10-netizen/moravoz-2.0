@@ -69,12 +69,23 @@ const RECORD_NOTIFICATION_SQL = `
  * Socket.IO nas suas salas de utilizador. `$4` exclui um utilizador
  * (quem atendeu, no push que apaga o toque dos outros); `null` não
  * exclui ninguém.
+ *
+ * Seletor de imóvel: a linha do token guarda o tenant da sessão em
+ * que o aparelho registou por último — quem está no modo casa de
+ * temporada tem o token registado nesse tenant, e a chamada da
+ * residência tem de tocar na mesma. Por isso a procura de tokens
+ * NÃO filtra por `p.tenant_id`: filtra só pelos CANDIDATOS da
+ * chamada, e a seleção de candidatos continua presa ao tenant da
+ * chamada (`$1` no subquery de vínculos; na chamada dirigida, o
+ * `targetUserId` foi validado como morador desse tenant na criação
+ * da chamada). Nenhum token de quem não é candidato desta chamada
+ * é lido — não há fuga entre imóveis, só o mesmo aparelho a tocar
+ * para os imóveis do próprio morador.
  */
 const TOKENS_FOR_CALL_SQL = `
   SELECT DISTINCT p.token AS token
     FROM moravoz_core.push_tokens p
-   WHERE p.tenant_id = $1
-     AND ($4::uuid IS NULL OR p.user_id <> $4)
+   WHERE ($4::uuid IS NULL OR p.user_id <> $4)
      AND (
        ($2::uuid IS NOT NULL AND p.user_id = $2)
        OR ($2::uuid IS NULL AND p.user_id IN (
@@ -142,7 +153,11 @@ export class PushService {
 
   /**
    * Apaga o token push do morador. Com `token`, apaga só esse aparelho;
-   * sem ele (logout), apaga TODOS os tokens do utilizador.
+   * sem ele (logout), apaga TODOS os tokens do utilizador. Sem filtro
+   * de tenant (seletor de imóvel): a linha pode estar registada no
+   * tenant de outra sessão do mesmo utilizador, e o logout tem de a
+   * apagar na mesma — o âmbito é o `user_id` da sessão validada,
+   * nunca o de outra pessoa.
    */
   async unregisterToken(
     rawToken: string,
@@ -155,16 +170,14 @@ export class PushService {
           token === undefined
             ? await executor.query(
                 `DELETE FROM moravoz_core.push_tokens
-                  WHERE tenant_id = $1
-                    AND user_id = $2`,
-                [session.tenantId, session.userId],
+                  WHERE user_id = $1`,
+                [session.userId],
               )
             : await executor.query(
                 `DELETE FROM moravoz_core.push_tokens
-                  WHERE tenant_id = $1
-                    AND user_id = $2
-                    AND token = $3`,
-                [session.tenantId, session.userId, token],
+                  WHERE user_id = $1
+                    AND token = $2`,
+                [session.userId, token],
               );
         return { removed: (result.rowCount ?? 0) > 0 };
       },
@@ -203,6 +216,7 @@ export class PushService {
         return empty;
       }
       const push: IncomingCallPush = {
+        tenantId: call.tenantId,
         callId: call.callId,
         roomId: call.roomId,
         visitorName: call.visitorName,

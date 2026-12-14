@@ -45,6 +45,12 @@ export interface LoginMembershipChoice {
    * escolha de tenant em vez do UUID; `null` se ausente/não-texto.
    */
   readonly organizationName: string | null;
+  /**
+   * Tipo do imóvel (`organizations.organization_type`) para o
+   * seletor mostrar "Residência"/"Casa de temporada"/"Condomínio";
+   * `null` sem tipo reconhecido.
+   */
+  readonly organizationType: 'condominium' | 'residence' | 'seasonal_house' | null;
   /** Código da unidade (`units.code`); `null` sem unidade. */
   readonly unitCode: string | null;
   /** Bloco da unidade (`units.block_label`); `null` sem bloco/unidade. */
@@ -162,6 +168,7 @@ interface MembershipRow {
   readonly role: unknown;
   readonly unit_id: unknown;
   readonly organization_name: unknown;
+  readonly organization_type: unknown;
   readonly unit_code: unknown;
   readonly unit_block_label: unknown;
 }
@@ -203,7 +210,8 @@ interface MembershipRow {
  *    `resident`, a página pede `org_admin`/`syndic`). Sem `tenantId`,
  *    1 vínculo (após o filtro de papel, se houver) -> usado; vários
  *    vínculos -> 409 com a lista de vínculos (`{tenantId, role,
- *    unitId, organizationName, unitCode, unitBlockLabel}`, sem token)
+ *    unitId, organizationName, organizationType, unitCode,
+ *    unitBlockLabel}`, sem token)
  *    para o cliente escolher pelo nome do imóvel/unidade; 0 vínculos
  *    -> 401 genérico. Sem `role` pedido, vale a regra antiga: o
  *    vínculo mais antigo do
@@ -469,6 +477,7 @@ export class AuthLoginService {
       const membershipResult = await executor.query<MembershipRow>(
         `SELECT m.tenant_id AS tenant_id, m.role AS role, m.unit_id AS unit_id,
                 o.name AS organization_name,
+                o.organization_type AS organization_type,
                 u.code AS unit_code, u.block_label AS unit_block_label
            FROM moravoz_core.organization_memberships m
            JOIN moravoz_core.organizations o ON o.id = m.tenant_id
@@ -496,6 +505,12 @@ export class AuthLoginService {
             unitId: typeof row.unit_id === 'string' ? row.unit_id.toLowerCase() : null,
             organizationName:
               typeof row.organization_name === 'string' ? row.organization_name : null,
+            organizationType:
+              row.organization_type === 'condominium' ||
+              row.organization_type === 'residence' ||
+              row.organization_type === 'seasonal_house'
+                ? row.organization_type
+                : null,
             unitCode: typeof row.unit_code === 'string' ? row.unit_code : null,
             unitBlockLabel:
               typeof row.unit_block_label === 'string' ? row.unit_block_label : null,

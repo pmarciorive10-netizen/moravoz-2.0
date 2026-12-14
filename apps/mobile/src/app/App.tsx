@@ -37,14 +37,17 @@ import {
 } from 'react-native-webrtc';
 import {
   ApiError,
+  declineCall as declineCallRest,
   getSession,
   listGateDevices,
   logoutFromServer,
   onAccessTokenRefreshed,
   openGate,
   refreshStoredSession,
+  switchProperty,
   type GateDeviceView,
   type GateOpenResult,
+  type SessionView,
 } from '../services/api';
 import {
   clearSession,
@@ -186,6 +189,13 @@ export function App() {
   // toque mostra-se como antes (o banco bloqueia na mesma um
   // atendimento por outro morador).
   const userIdRef = useRef<string | null>(null);
+  // Sessão atual (GET /auth/me, incl. `memberships`): o seletor de
+  // imóvel usa-a para saber se uma chamada é de outro imóvel e
+  // para que vínculo trocar antes de atender/recusar.
+  const sessionRef = useRef<SessionView | null>(null);
+  // Troca automática de imóvel em curso (atender/recusar chamada de
+  // outro imóvel): guarda contra duas trocas em simultâneo.
+  const switchingForCallRef = useRef(false);
   // Chamada recebida que lançou o app a partir da notificação push
   // (app fechado): fica pendente até o socket de sinalização ligar,
   // porque o toque por socket já passou quando o app estava fechado.
@@ -270,6 +280,7 @@ export function App() {
     socketRefreshAttemptedRef.current = false;
     tokenRef.current = null;
     userIdRef.current = null;
+    sessionRef.current = null;
     setToken(null);
     setScreen('login');
   }, [cleanupCallMedia]);
@@ -664,6 +675,7 @@ export function App() {
         void getSession(activeToken)
           .then((session) => {
             userIdRef.current = session.userId;
+            sessionRef.current = session;
           })
           .catch(() => {
             // Sem sessão, o toque mostra-se como antes.
@@ -735,6 +747,7 @@ export function App() {
     void getSession(jwt)
       .then((session) => {
         userIdRef.current = session.userId;
+        sessionRef.current = session;
       })
       .catch(() => {
         // Sem sessão, o toque mostra-se como antes.
@@ -755,9 +768,111 @@ export function App() {
     });
   }
 
+  /**
+   * Aplica uma sessão nova depois da troca de imóvel (aba Mais ou
+   * chamada de outro imóvel): token em memória, socket religado
+   * com a sessão nova (as salas e o tenant do socket são os do
+   * handshake), push registado no imóvel novo e sessão relida.
+   */
+  function applySwitchedSession(jwt: string) {
+    tokenRef.current = jwt;
+    setToken(jwt);
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    setSignalingConnected(false);
+    connectCallSocket(jwt);
+    void registerCurrentPushToken(jwt);
+    void getSession(jwt)
+      .then((session) => {
+        userIdRef.current = session.userId;
+        sessionRef.current = session;
+      })
+      .catch(() => {
+        // A sessão relê-se no próximo arranque; o token já vale.
+      });
+  }
+
+  /**
+   * Garante que a sessão atual é a do imóvel da chamada (seletor
+   * de imóvel): chamada da residência com a sessão na casa de
+   * temporada troca de sessão primeiro (POST /auth/switch para o
+   * vínculo de morador desse imóvel), porque atender/recusar/
+   * portão são presos ao tenant da sessão. Devolve `false` com
+   * erro honesto na tela quando não há vínculo de morador nesse
+   * imóvel ou a troca falha — nunca atende com a sessão errada.
+   * Chamada sem `tenantId` (backend antigo) segue como antes.
+   */
+  async function ensureSessionForCall(
+    call: IncomingCallEvent,
+  ): Promise<boolean> {
+    if (!call.tenantId) {
+      return true;
+    }
+    if (sessionRef.current?.tenantId === call.tenantId) {
+      return true;
+    }
+    const jwt = tokenRef.current;
+    if (!jwt) {
+      return true;
+    }
+    if (switchingForCallRef.current) {
+      return false;
+    }
+    switchingForCallRef.current = true;
+    try {
+      // Sessão fresca: a lista de vínculos pode ter mudado desde o
+      // arranque (e no arranque a frio pode nem ter chegado).
+      const session = await getSession(jwt);
+      userIdRef.current = session.userId;
+      sessionRef.current = session;
+      if (session.tenantId === call.tenantId) {
+        return true;
+      }
+      const membership = (session.memberships ?? []).find(
+        (candidate) =>
+          candidate.tenantId === call.tenantId &&
+          (candidate.role === 'resident' ||
+            candidate.role === 'resident_owner'),
+      );
+      if (!membership) {
+        setCallError(
+          'Esta chamada é de outro imóvel e a sua conta já não tem acesso de morador a ele.',
+        );
+        return false;
+      }
+      const switched = await switchProperty(
+        jwt,
+        membership.tenantId,
+        membership.role,
+      );
+      // Espelho otimista: o atendimento em fila não pode trocar
+      // outra vez enquanto o GET /auth/me da sessão nova não chega.
+      sessionRef.current = {
+        ...session,
+        tenantId: membership.tenantId,
+        role: membership.role,
+      };
+      applySwitchedSession(switched.token);
+      return true;
+    } catch {
+      setCallError(
+        'Não foi possível trocar para o imóvel desta chamada. Verifique a conexão e tente novamente.',
+      );
+      return false;
+    } finally {
+      switchingForCallRef.current = false;
+    }
+  }
+
   async function acceptCall() {
     const call = incomingCall;
     if (!call) {
+      return;
+    }
+    // Chamada de outro imóvel: trocar de sessão primeiro. Depois
+    // da troca o socket religa com a sessão nova e o atendimento
+    // fica em fila até ele ligar (mecanismo de sempre, abaixo).
+    if (!(await ensureSessionForCall(call))) {
       return;
     }
     const socket = socketRef.current;
@@ -857,18 +972,46 @@ export function App() {
     );
   }
 
-  function declineCall() {
+  async function declineCall() {
     const call = incomingCall;
     pendingAutoAcceptRef.current = null;
     setAcceptQueued(false);
-    if (call) {
-      // Recusa local: uma leitura tardia da intenção guardada não
-      // pode voltar a mostrar esta chamada.
+    if (!call) {
+      setIncomingCall(null);
+      setScreen('home');
+      return;
+    }
+    // Chamada de outro imóvel: trocar de sessão primeiro e recusar
+    // por REST (o socket está a religar com a sessão nova). Se a
+    // troca ou a recusa falhar, a tela fica com o erro honesto
+    // para tentar outra vez — nunca finge que recusou.
+    if (call.tenantId && sessionRef.current?.tenantId !== call.tenantId) {
+      if (!(await ensureSessionForCall(call))) {
+        return;
+      }
+      const jwt = tokenRef.current;
+      if (jwt) {
+        try {
+          await declineCallRest(jwt, call.callId);
+        } catch {
+          setCallError(
+            'Não foi possível recusar a chamada. Verifique a conexão e tente novamente.',
+          );
+          return;
+        }
+      }
       resolvedCallIdsRef.current.add(call.callId);
       void cancelIncomingCallNotification(call.callId);
+      setIncomingCall(null);
+      setScreen('home');
+      return;
     }
+    // Recusa local: uma leitura tardia da intenção guardada não
+    // pode voltar a mostrar esta chamada.
+    resolvedCallIdsRef.current.add(call.callId);
+    void cancelIncomingCallNotification(call.callId);
     const socket = socketRef.current;
-    if (call && socket) {
+    if (socket) {
       socket.emit('call-decline', { callId: call.callId });
     }
     setIncomingCall(null);
@@ -1003,7 +1146,7 @@ export function App() {
           acceptQueued ? 'Conectando ao servidor de chamadas…' : null
         }
         onAccept={() => void acceptCall()}
-        onDecline={declineCall}
+        onDecline={() => void declineCall()}
       />
     );
   }
@@ -1050,6 +1193,7 @@ export function App() {
         token={token}
         signalingConnected={signalingConnected}
         onLogout={handleLogout}
+        onSessionSwitched={applySwitchedSession}
       />
       {callNotice ? (
         <View style={styles.callNotice} pointerEvents="none">

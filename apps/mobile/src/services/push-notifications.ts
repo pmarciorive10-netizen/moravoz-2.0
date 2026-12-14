@@ -45,7 +45,13 @@ import notifee, {
   type Notification,
 } from '@notifee/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { declineCall, registerPushToken, unregisterPushToken } from './api';
+import {
+  declineCall,
+  getSession,
+  registerPushToken,
+  switchProperty,
+  unregisterPushToken,
+} from './api';
 import { readToken } from './auth-storage';
 import type { IncomingCallEvent } from './calls';
 
@@ -146,6 +152,7 @@ export function parseIncomingCallMessage(
   const unitCode = record['unitCode'];
   const organizationName = record['organizationName'];
   const targetUserId = record['targetUserId'];
+  const tenantId = record['tenantId'];
   const createdAt = record['createdAt'];
   if (
     typeof callId !== 'string' ||
@@ -165,6 +172,8 @@ export function parseIncomingCallMessage(
     return null;
   }
   return {
+    tenantId:
+      typeof tenantId === 'string' && tenantId.length > 0 ? tenantId : null,
     callId,
     roomId,
     visitorName,
@@ -243,6 +252,7 @@ export async function displayIncomingCallNotification(
     `(${call.organizationName}). Atenda para falar com o visitante e abrir o portão.`;
   const data = {
     type: INCOMING_CALL_MESSAGE_TYPE,
+    tenantId: call.tenantId ?? '',
     callId: call.callId,
     roomId: call.roomId,
     visitorName: call.visitorName,
@@ -341,7 +351,33 @@ export async function declineCallFromNotification(
     const jwt = await readToken();
     if (jwt) {
       try {
-        await declineCall(jwt, call.callId);
+        // Seletor de imóvel: a chamada pode ser de outro imóvel
+        // (ex.: residência) com a sessão na casa de temporada. A
+        // recusa é presa ao tenant da sessão, por isso troca-se de
+        // sessão primeiro — a sessão guardada fica no imóvel da
+        // chamada. Sem vínculo de morador nesse imóvel, a recusa
+        // segue com a sessão atual e expira sozinha se falhar.
+        let activeJwt = jwt;
+        if (call.tenantId) {
+          const session = await getSession(jwt).catch(() => null);
+          if (session && session.tenantId !== call.tenantId) {
+            const membership = (session.memberships ?? []).find(
+              (candidate) =>
+                candidate.tenantId === call.tenantId &&
+                (candidate.role === 'resident' ||
+                  candidate.role === 'resident_owner'),
+            );
+            if (membership) {
+              const switched = await switchProperty(
+                jwt,
+                membership.tenantId,
+                membership.role,
+              );
+              activeJwt = switched.token;
+            }
+          }
+        }
+        await declineCall(activeJwt, call.callId);
       } catch {
         // A recusa falhou (rede, sessão): a chamada expira sozinha.
       }

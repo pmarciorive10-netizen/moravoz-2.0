@@ -5,6 +5,7 @@ import { AuthLoginService } from './auth-login.service';
 import { AuthController } from './auth.controller';
 import { JwtAuthGuard } from './auth.guard';
 import { AuthSessionService } from './auth-session.service';
+import { AuthSwitchService } from './auth-switch.service';
 import { AuthTokenService } from './auth-token.service';
 import { LoginRateLimiter } from './login-rate-limiter';
 import { RefreshTokenService } from './refresh-token.service';
@@ -25,6 +26,7 @@ import { RefreshTokenService } from './refresh-token.service';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    AuthSwitchService,
     AuthAccountService,
     RefreshTokenService,
     LoginRateLimiter,
@@ -35,6 +37,7 @@ import { RefreshTokenService } from './refresh-token.service';
     AuthContextService,
     AuthSessionService,
     AuthLoginService,
+    AuthSwitchService,
     AuthAccountService,
     RefreshTokenService,
     JwtAuthGuard,

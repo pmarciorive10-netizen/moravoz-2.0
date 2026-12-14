@@ -637,6 +637,7 @@ test('6. GET /auth/me do dono: 200 com tenantId null; sem a marca ou suspenso é
     organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
+    memberships: [],
   });
 
   // Marca retirada depois do login: /auth/me passa a recusar.
@@ -824,5 +825,6 @@ test('11. HTTP (controller): login do dono devolve user.tenantId null e /auth/me
     organizationType: null,
     organizationLogoUrl: null,
     organizationEntrancePhotoUrl: null,
+    memberships: [],
   });
 });

@@ -9,8 +9,11 @@ import type { QueryExecutor } from '../database/database.types';
 import { AuthContextService } from './auth-context.service';
 import { InvalidAuthTokenError } from './auth.errors';
 import { AuthTokenService } from './auth-token.service';
+import { STANDARD_UUID_REGEX } from '../tenancy/tenancy.constants';
 import {
+  isMembershipRole,
   toAuthSessionView,
+  type AuthMembershipView,
   type AuthOrganizationType,
   type AuthSessionView,
   type OrganizationPresentation,
@@ -43,7 +46,7 @@ export class AuthSessionService {
    * Usado por `GET /auth/me` como prova end-to-end da integração.
    */
   async validateSessionInDb(rawToken: string): Promise<AuthSessionView> {
-    return this.withAuthenticatedOperation(
+    const view = await this.withAuthenticatedOperation(
       rawToken,
       async (executor, _context, session) => {
         const profile = await this.loadProfile(executor, session.userId);
@@ -55,6 +58,108 @@ export class AuthSessionService {
         );
       },
     );
+    return {
+      ...view,
+      memberships: await this.listActiveMemberships(view.userId),
+    };
+  }
+
+  /**
+   * Todos os vínculos ativos do utilizador (membership + organização
+   * `active`), mais antigos primeiro — a lista do seletor de imóvel
+   * em `GET /auth/me` e as salas de morador do gateway de chamadas.
+   *
+   * Corre no pool global dedicado (`withCredentialLookup`, o mesmo
+   * do login): a transação do tenant da sessão não vê vínculos de
+   * outros imóveis por RLS, e é exatamente esses que o seletor
+   * precisa de listar. A consulta é parametrizada só pelo id do
+   * PRÓPRIO utilizador da sessão validada — nunca devolve vínculos
+   * de outra pessoa. Fail-soft: uma falha aqui devolve lista vazia
+   * (o seletor não aparece; a sessão continua válida) em vez de
+   * deitar abaixo o `GET /auth/me` ou a ligação do socket. Quem
+   * autoriza de verdade é o `POST /auth/switch`, que volta a
+   * validar o vínculo pedido e falha fechado.
+   */
+  async listActiveMemberships(
+    userId: string,
+  ): Promise<readonly AuthMembershipView[]> {
+    try {
+      return await this.databaseAccessService.withCredentialLookup(
+        async (executor) => {
+          const result = await executor.query<{
+            tenant_id?: unknown;
+            role?: unknown;
+            unit_id?: unknown;
+            organization_name?: unknown;
+            organization_type?: unknown;
+            unit_code?: unknown;
+            unit_block_label?: unknown;
+          }>(
+            `SELECT m.tenant_id AS tenant_id, m.role AS role,
+                    m.unit_id AS unit_id,
+                    o.name AS organization_name,
+                    o.organization_type AS organization_type,
+                    u.code AS unit_code, u.block_label AS unit_block_label
+               FROM moravoz_core.organization_memberships m
+               JOIN moravoz_core.organizations o ON o.id = m.tenant_id
+               LEFT JOIN moravoz_core.units u
+                 ON u.tenant_id = m.tenant_id AND u.id = m.unit_id
+              WHERE m.user_id = $1
+                AND m.status = 'active'
+                AND o.status = 'active'
+              ORDER BY m.created_at ASC`,
+            [userId],
+          );
+          const memberships: AuthMembershipView[] = [];
+          for (const row of result.rows) {
+            if (
+              typeof row.tenant_id !== 'string' ||
+              !STANDARD_UUID_REGEX.test(row.tenant_id) ||
+              !isMembershipRole(row.role) ||
+              !(
+                row.unit_id === null ||
+                (typeof row.unit_id === 'string' &&
+                  STANDARD_UUID_REGEX.test(row.unit_id))
+              )
+            ) {
+              continue;
+            }
+            memberships.push({
+              tenantId: row.tenant_id.toLowerCase(),
+              organizationName:
+                typeof row.organization_name === 'string' &&
+                row.organization_name.trim().length > 0
+                  ? row.organization_name
+                  : null,
+              organizationType:
+                row.organization_type === 'condominium' ||
+                row.organization_type === 'residence' ||
+                row.organization_type === 'seasonal_house'
+                  ? (row.organization_type as AuthOrganizationType)
+                  : null,
+              role: row.role,
+              unitId:
+                typeof row.unit_id === 'string'
+                  ? row.unit_id.toLowerCase()
+                  : null,
+              unitName:
+                typeof row.unit_code === 'string' &&
+                row.unit_code.trim().length > 0
+                  ? row.unit_code
+                  : null,
+              unitBlockLabel:
+                typeof row.unit_block_label === 'string' &&
+                row.unit_block_label.trim().length > 0
+                  ? row.unit_block_label
+                  : null,
+            });
+          }
+          return memberships;
+        },
+      );
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -218,7 +323,7 @@ export class AuthSessionService {
           ),
       );
     }
-    return this.withNeonValidatedSession(
+    const view = await this.withNeonValidatedSession(
       rawToken,
       async (executor, tenantSession) => {
         const profile = await this.loadProfile(executor, tenantSession.userId);
@@ -233,6 +338,14 @@ export class AuthSessionService {
         );
       },
     );
+    // Seletor de imóvel: todos os vínculos ativos do utilizador,
+    // lidos depois da transação do tenant (pool global — ver
+    // `listActiveMemberships`). O proprietário, acima, fica com a
+    // lista vazia: a sessão dele é global, sem vínculo.
+    return {
+      ...view,
+      memberships: await this.listActiveMemberships(view.userId),
+    };
   }
 
   /**
