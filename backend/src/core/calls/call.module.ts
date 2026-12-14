@@ -3,6 +3,7 @@ import { AuthModule } from '../auth/auth.module';
 import { GuestModule } from '../guest/guest.module';
 import { CallService } from './call.service';
 import { VisitorPhotoRetentionService } from './visitor-photo-retention.service';
+import { RecordRetentionService } from './record-retention.service';
 import { CallsController } from './calls.controller';
 import { CallsGateway } from './calls.gateway';
 import { MobileCallsController } from './mobile-calls.controller';
@@ -28,7 +29,12 @@ import { PushModule } from '../push/push.module';
 @Module({
   imports: [AuthModule, GuestModule, PushModule],
   controllers: [CallsController, MobileCallsController],
-  providers: [CallService, CallsGateway, VisitorPhotoRetentionService],
+  providers: [
+    CallService,
+    CallsGateway,
+    VisitorPhotoRetentionService,
+    RecordRetentionService,
+  ],
   exports: [CallService, CallsGateway],
 })
 export class CallModule {}
