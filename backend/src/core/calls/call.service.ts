@@ -142,6 +142,18 @@ export interface VisitorPhotoSaved {
  */
 export const VISITOR_PHOTO_MAX_LENGTH = 200_000;
 
+/**
+ * Foto do visitante DESATIVADA por decisão do Marcio (2026-12-15):
+ * "tirar a foto do visitante por enquanto, deixar para quando o
+ * sistema estiver rodando". Com a flag desligada (padrão), nenhuma
+ * foto nova é guardada e o histórico não expõe fotos existentes
+ * (os dados antigos ficam no banco, sem apagar). Para reativar:
+ * definir MORAVOZ_VISITOR_PHOTO_ENABLED=true no backend e voltar a
+ * capturar na página guest / exibir no app.
+ */
+export const VISITOR_PHOTO_ENABLED =
+  process.env.MORAVOZ_VISITOR_PHOTO_ENABLED === 'true';
+
 const VISITOR_PHOTO_PATTERN =
   /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/;
 
@@ -430,7 +442,7 @@ export async function listRecentCallsForTenant(
     startedAt: toIsoString(row.ring_started_at),
     durationSeconds: row.duration_seconds,
     answeredByName: row.answered_by_name,
-    visitorPhotoDataUrl: row.visitor_photo_data_url,
+    visitorPhotoDataUrl: VISITOR_PHOTO_ENABLED ? row.visitor_photo_data_url : null,
   }));
 }
 
@@ -693,7 +705,7 @@ export class CallService {
           unitBlock: row.unit_block,
           startedAt: toIsoString(row.ring_started_at),
           durationSeconds: row.duration_seconds,
-          visitorPhotoDataUrl: row.visitor_photo_data_url,
+          visitorPhotoDataUrl: VISITOR_PHOTO_ENABLED ? row.visitor_photo_data_url : null,
           rangUnit: row.target_user_id === null,
         }));
       },
@@ -991,6 +1003,9 @@ export class CallService {
     callId: string,
     photoDataUrl: unknown,
   ): Promise<VisitorPhotoSaved> {
+    if (!VISITOR_PHOTO_ENABLED) {
+      return { saved: false, alreadySaved: false };
+    }
     const photo = validateVisitorPhotoDataUrl(photoDataUrl);
     if (
       typeof guestToken !== 'string' ||

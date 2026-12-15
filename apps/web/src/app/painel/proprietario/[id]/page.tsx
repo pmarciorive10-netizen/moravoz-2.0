@@ -1985,9 +1985,7 @@ export default function ImovelDetailPage() {
           <h2>Chamadas recentes</h2>
           <p>
             As últimas chamadas dos visitantes às unidades, com quem
-            atendeu. Quando a chamada é atendida, uma foto do
-            visitante fica guardada no registro — toque na foto para
-            ampliar.
+            atendeu.
           </p>
         </div>
       </div>

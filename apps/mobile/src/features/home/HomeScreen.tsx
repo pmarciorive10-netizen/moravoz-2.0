@@ -387,7 +387,8 @@ function CallHistoryRow({
     (call.durationSeconds !== null
       ? ` · ${formatDuration(call.durationSeconds)}`
       : '');
-  const photo = call.visitorPhotoDataUrl ?? null;
+  // Foto do visitante desativada (2026-12-15): não exibir.
+  const photo: string | null = null;
   const content = (
     <>
       {photo ? (
