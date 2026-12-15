@@ -205,7 +205,7 @@ export default function TermosPage() {
           disputas, sem prejuízo do direito do consumidor de demandar
           no foro do seu domicílio, quando aplicável. Para dúvidas
           sobre estes termos ou sobre a sua conta, fale com o suporte
-          pelo WhatsApp (84) 99424-6797 ou pelo e-mail
+          pelo WhatsApp (84) 99195-1244 ou pelo e-mail
           p.marciorive10@gmail.com.
         </p>
 

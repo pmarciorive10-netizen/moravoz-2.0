@@ -50,7 +50,7 @@ export default function PrivacidadePage() {
             privacidade@moravoz.com.br
           </a>
           . Você também pode falar com o suporte pelo WhatsApp (84)
-          99424-6797 ou pelo e-mail p.marciorive10@gmail.com.
+          99195-1244 ou pelo e-mail p.marciorive10@gmail.com.
         </p>
         <p>
           Em alguns casos, o condomínio, a residência ou a casa de

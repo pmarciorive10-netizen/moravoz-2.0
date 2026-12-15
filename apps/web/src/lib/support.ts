@@ -1,9 +1,9 @@
 /**
  * Canal de suporte do MoraVoz (Pacote 2: conta).
  *
- * Canal TEMPORÁRIO definido por Marcio em 2026-12-12 (será trocado
- * por um canal específico do MoraVoz depois — para trocar, basta
- * editar estas duas constantes). Os dois canais preenchidos aparecem
+ * WhatsApp Business do MoraVoz criado por Marcio em 2026-12-15
+ * (e-mail segue provisório — para trocar, basta editar estas
+ * duas constantes). Os dois canais preenchidos aparecem
  * lado a lado; um vazio some; os dois vazios escondem a entrada
  * "Suporte" em todo o painel — nunca se mostra um número ou
  * endereço inventado.
@@ -12,7 +12,7 @@
  * (ex.: '5511999999999'). Formato do email: endereço completo
  * (ex.: 'suporte@exemplo.com.br').
  */
-export const SUPPORT_WHATSAPP = '5584994246797';
+export const SUPPORT_WHATSAPP = '5584991951244';
 export const SUPPORT_EMAIL = 'p.marciorive10@gmail.com';
 
 export interface SupportLink {
