@@ -151,6 +151,7 @@ function GuestPageInner() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const cleanupCall = useCallback(() => {
     pcRef.current?.close();
@@ -174,7 +175,11 @@ function GuestPageInner() {
   // página sabe se o morador está com a câmara ligada, sem
   // sinalização extra nem renegociação.
   const handleRemoteStream = useCallback((remote: MediaStream) => {
-    setRemoteStream(remote);
+    // Cópia nova a cada track: o ontrack dispara uma vez por
+    // track sobre o MESMO objeto de stream; sem cópia, o React
+    // não rerenderiza quando o segundo track (áudio ou vídeo)
+    // chega e o elemento de mídia pode ficar sem ele.
+    setRemoteStream(new MediaStream(remote.getTracks()));
     const videoTrack = remote.getVideoTracks()[0];
     if (!videoTrack) {
       setRemoteVideoMuted(true);
@@ -198,7 +203,25 @@ function GuestPageInner() {
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = remoteStream;
     }
-    // Idem para o vídeo do morador.
+    // Áudio do morador num elemento <audio> PRÓPRIO, só com os
+    // tracks de áudio — nunca preso ao <video>. Com a câmera do
+    // morador desligada não chegam imagens e o navegador pode
+    // não reproduzir o elemento de vídeo (nem o áudio dentro
+    // dele): era o bug de 16/12/2026, em que o visitante só ouvia
+    // o morador depois de ele abrir a câmera. O <video> remoto
+    // vai mudo para não duplicar a voz.
+    const audioElement = remoteAudioRef.current;
+    if (audioElement) {
+      const audioTracks = remoteStream?.getAudioTracks() ?? [];
+      audioElement.srcObject =
+        audioTracks.length > 0 ? new MediaStream(audioTracks) : null;
+      if (audioTracks.length > 0) {
+        void audioElement.play().catch(() => {
+          // Autoplay recusado: o próximo track/unmute tenta de
+          // novo; a chamada em si não morre por isto.
+        });
+      }
+    }
   }, [remoteStream, callStage]);
 
   // Cronômetro da chamada conectada.
@@ -989,7 +1012,11 @@ function GuestPageInner() {
                   className="video-remote"
                   autoPlay
                   playsInline
+                  muted
                 />
+                {/* Voz do morador: elemento próprio, independente
+                    da câmera dele estar ligada ou desligada. */}
+                <audio ref={remoteAudioRef} autoPlay />
                 {remoteVideoMuted ? (
                   <div className="video-remote-off" role="status">
                     <div

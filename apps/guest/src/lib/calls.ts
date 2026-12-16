@@ -208,7 +208,11 @@ export async function createPeerConnection(
       )
     : [...ICE_SERVERS];
   const pc = new RTCPeerConnection({ iceServers });
-  for (const track of localStream.getTracks()) {
+  // Áudio primeiro, vídeo depois (voz é o canal principal).
+  for (const track of [
+    ...localStream.getAudioTracks(),
+    ...localStream.getVideoTracks(),
+  ]) {
     pc.addTrack(track, localStream);
   }
   if (localStream.getVideoTracks().length === 0) {

@@ -270,6 +270,12 @@ export async function captureLocalMedia(): Promise<LocalMediaCapture> {
     // mas desativado, por isso ligar/desligar é só `enabled` e não
     // precisa de renegociar a ligação.
     setLocalCameraEnabled(stream, false);
+    // Microfone independente da câmera: reafirmar o áudio ligado
+    // depois de desligar o vídeo. Em alguns aparelhos o track de
+    // áudio capturado junto com o vídeo fica mudo para o visitante
+    // enquanto a câmera está desligada (bug confirmado em
+    // 16/12/2026: só ouvia o morador ao abrir a câmera).
+    setLocalMicrophoneEnabled(stream, true);
     return { stream, hasCamera: stream.getVideoTracks().length > 0 };
   } catch {
     const stream = (await mediaDevices.getUserMedia({
@@ -352,7 +358,13 @@ export async function createPeerConnection(
     ? await resolveIceServers(() => getTurnCredentials(token))
     : [...ICE_SERVERS];
   const pc = new RTCPeerConnection({ iceServers });
-  for (const track of localStream.getTracks()) {
+  // Áudio primeiro, vídeo depois: a voz é o canal principal da
+  // chamada e nunca deve depender do track de vídeo (que começa
+  // desligado) para ser negociada/enviada.
+  for (const track of [
+    ...localStream.getAudioTracks(),
+    ...localStream.getVideoTracks(),
+  ]) {
     pc.addTrack(track, localStream);
   }
   // Os setters de eventos da lib não têm tipos declarados; os

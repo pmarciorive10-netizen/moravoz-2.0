@@ -60,8 +60,10 @@ import {
   captureLocalMedia,
   connectResidentCallSocket,
   createPeerConnection,
+  isLocalMicrophoneEnabled,
   requestCallPermissions,
   setLocalCameraEnabled,
+  setLocalMicrophoneEnabled,
   type CallAck,
   type CallEndedEvent,
   type CallSignalEvent,
@@ -1038,7 +1040,13 @@ export function App() {
       return;
     }
     const next = !localVideoEnabled;
+    // Preservar o estado do microfone ao mexer na câmera: ligar/
+    // desligar vídeo nunca pode silenciar (nem reativar) a voz.
+    const microphoneWasEnabled = isLocalMicrophoneEnabled(stream);
     setLocalCameraEnabled(stream, next);
+    if (microphoneWasEnabled !== null) {
+      setLocalMicrophoneEnabled(stream, microphoneWasEnabled);
+    }
     setLocalVideoEnabled(next);
   }, [localVideoEnabled]);
 
