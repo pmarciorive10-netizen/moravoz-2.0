@@ -2315,3 +2315,104 @@ export async function resetPassword(
   }
   return body as { reset: boolean };
 }
+
+// ---------------------------------------------------------------------------
+// Acesso facial (`/facial/*`) — cadastro do rosto pelo site
+// ---------------------------------------------------------------------------
+//
+// O cadastro é feito no perfil/gestão do imóvel (`/painel/facial`):
+// o template (embedding) é gerado NO NAVEGADOR com o mesmo modelo do
+// terminal (ver `lib/facial-embedding.ts`) e só o vetor de números
+// viaja — nenhuma foto é enviada nem guardada. O terminal da entrada
+// só reconhece; não cadastra.
+//
+// Papéis (o backend impõe): org_admin, syndic e resident_owner gerem
+// os cadastros do imóvel; os outros papéis só cadastram/revogam o
+// próprio rosto e só veem o próprio cadastro na lista. A sessão do
+// proprietário (global_admin, sem imóvel) não tem acesso a estas
+// rotas. Recadastrar a mesma pessoa revoga o cadastro ativo anterior
+// (o template antigo é apagado no servidor).
+
+/** Um cadastro facial visto nas listas (nunca traz o template). */
+export interface FacialEnrollment {
+  readonly id: string;
+  readonly userId: string;
+  readonly displayName: string;
+  readonly email: string;
+  /** `active` ou `revoked` (a validade é à parte: validFrom/validUntil). */
+  readonly status: string;
+  readonly modelVersion: string;
+  readonly validFrom: string | null;
+  readonly validUntil: string | null;
+  readonly consentedAt: string;
+  readonly createdAt: string;
+}
+
+export interface CreateFacialEnrollmentBody {
+  readonly userId: string;
+  /** Embedding médio das amostras, L2-normalizado (só números). */
+  readonly template: readonly number[];
+  readonly modelVersion: string;
+  /** Consentimento explícito da própria pessoa — obrigatório. */
+  readonly consentAccepted: true;
+  readonly consentVersion: string;
+  /** Validade opcional (casa de temporada: início/fim da estadia). */
+  readonly validFrom?: string;
+  readonly validUntil?: string;
+}
+
+/** Rótulo do estado de um cadastro, já contando a validade. */
+export function facialEnrollmentStatusLabel(
+  enrollment: FacialEnrollment,
+  now: Date = new Date(),
+): string {
+  if (enrollment.status === 'revoked') return 'Revogado';
+  if (enrollment.status !== 'active') return enrollment.status;
+  if (
+    enrollment.validUntil &&
+    new Date(enrollment.validUntil).getTime() <= now.getTime()
+  ) {
+    return 'Expirado';
+  }
+  if (
+    enrollment.validFrom &&
+    new Date(enrollment.validFrom).getTime() > now.getTime()
+  ) {
+    return 'Aguardando início da validade';
+  }
+  return 'Ativo';
+}
+
+/** GET /facial/enrollments (gestão vê todos do imóvel; os outros, o próprio). */
+export async function listFacialEnrollments(
+  token: string,
+): Promise<readonly FacialEnrollment[]> {
+  const body = await tenantRequest<{
+    enrollments: readonly FacialEnrollment[];
+  }>(token, '/facial/enrollments', 'GET');
+  return body.enrollments;
+}
+
+/**
+ * POST /facial/enrollments (201). Cadastra ou recadastra o rosto de
+ * uma pessoa com vínculo ativo no imóvel da sessão; o recadastro
+ * revoga o ativo anterior. A resposta não traz template.
+ */
+export async function createFacialEnrollment(
+  token: string,
+  body: CreateFacialEnrollmentBody,
+): Promise<FacialEnrollment> {
+  return tenantRequest<FacialEnrollment>(token, '/facial/enrollments', 'POST', body);
+}
+
+/** DELETE /facial/enrollments/:id (revoga e apaga o template no servidor). */
+export async function revokeFacialEnrollment(
+  token: string,
+  enrollmentId: string,
+): Promise<{ revoked: true }> {
+  return tenantRequest<{ revoked: true }>(
+    token,
+    `/facial/enrollments/${encodeURIComponent(enrollmentId)}`,
+    'DELETE',
+  );
+}

@@ -11,8 +11,11 @@
     "clean": "rm -rf .next out"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "1.4.0",
     "@moravoz/brand": "workspace:*",
     "@moravoz/shared-types": "workspace:*",
+    "@tensorflow/tfjs": "4.22.0",
+    "@tensorflow/tfjs-tflite": "0.0.1-alpha.10",
     "next": "15.5.29",
     "qrcode": "^1.5.4",
     "react": "19.0.9",

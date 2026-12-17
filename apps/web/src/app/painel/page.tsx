@@ -525,6 +525,9 @@ export default function PainelPage() {
                   Gerenciar o imóvel (moradores, módulos, QR e códigos)
                 </Link>
               ) : null}
+              <Link href="/painel/facial" className="btn btn-secondary">
+                Acesso facial
+              </Link>
               <Link href="/painel/conta" className="btn btn-secondary">
                 Minha conta
               </Link>
