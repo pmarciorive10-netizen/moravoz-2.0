@@ -13,6 +13,7 @@ import { AuthModule } from './auth/auth.module';
 import { CallModule } from './calls/call.module';
 import { CrashReportModule } from './crash-reports/crash-report.module';
 import { DatabaseModule } from './database/database.module';
+import { FacialModule } from './facial/facial.module';
 import { GateModule } from './gate/gate.module';
 import { GuestLinkModule } from './guest-links/guest-link.module';
 import { GuestModule } from './guest/guest.module';
@@ -44,6 +45,7 @@ import { TurnModule } from './turn/turn.module';
     PushModule,
     TenantPanelModule,
     TurnModule,
+    FacialModule,
   ],
   controllers: [HealthController],
   providers: [
@@ -70,6 +72,7 @@ import { TurnModule } from './turn/turn.module';
     PushModule,
     TenantPanelModule,
     TurnModule,
+    FacialModule,
     HealthService,
   ],
 })

@@ -68,6 +68,11 @@ export type GateTriggerSource =
   | 'resident_app'
   | 'guest_access_code'
   | 'guest_link'
+  // Reconhecimento facial no terminal da entrada (migration 0026):
+  // o ator na auditoria é a pessoa reconhecida, não o login do
+  // terminal — a autorização é o cadastro facial ativo +
+  // reconhecimento, não o papel de quem está logado no terminal.
+  | 'facial_terminal'
   // Teste de portão do instalador/administrador (polimento item 4):
   // o vocabulário já existia no CHECK desde a 0002, por isso o
   // teste distingue-se na auditoria de comandos sem migration.
@@ -622,6 +627,49 @@ export class GateService {
       triggerSource: 'guest_link',
       triggeredByUserId: null,
       triggeredByMembershipId: null,
+      callSessionId: null,
+      qrCallPointId: null,
+    });
+  }
+
+  /**
+   * Despacha um comando de abertura por reconhecimento facial
+   * (`POST /facial/terminal/open`, origem `facial_terminal`).
+   *
+   * É o MESMO caminho de `openGate` — módulo indicado
+   * (`gateDeviceId`, tem de ser ativo do tenant: outro imóvel ou
+   * malformado responde 404, inativo responde 409) ou o primeiro
+   * módulo do imóvel — mas a autorização NÃO vem do papel do login
+   * do terminal: o chamador (`FacialService`) já validou cadastro
+   * facial ativo/válido, score e vínculo ativo da pessoa
+   * reconhecida, que é o ator registado na auditoria. Por isso
+   * `canOpenGate` não se aplica aqui e não foi alterado. Sem
+   * módulo configurado, responde 409 como `openGate`; sem hardware
+   * ligado, o resultado honesto é `device_offline`.
+   */
+  async dispatchFacialTerminalCommand(
+    executor: QueryExecutor,
+    input: {
+      tenantId: string;
+      gateDeviceId: string | null;
+      triggeredByUserId: string;
+      triggeredByMembershipId: string;
+    },
+  ): Promise<GateOpenResult> {
+    const device =
+      input.gateDeviceId !== null
+        ? await this.resolveExplicitDevice(
+            executor,
+            input.tenantId,
+            input.gateDeviceId,
+          )
+        : await this.resolveFirstDevice(executor, input.tenantId);
+    return this.dispatchCommand(executor, {
+      tenantId: input.tenantId,
+      device,
+      triggerSource: 'facial_terminal',
+      triggeredByUserId: input.triggeredByUserId,
+      triggeredByMembershipId: input.triggeredByMembershipId,
       callSessionId: null,
       qrCallPointId: null,
     });
