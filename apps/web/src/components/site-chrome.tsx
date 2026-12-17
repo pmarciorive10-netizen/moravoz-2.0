@@ -41,6 +41,7 @@ export default function SiteChrome({ children }: { children: ReactNode }) {
           <nav className="footer-links" aria-label="Links do rodapé">
             <Link href="/privacidade">Privacidade</Link>
             <Link href="/termos">Termos de Uso</Link>
+            <Link href="/excluir-conta">Excluir conta</Link>
             <SupportLink />
             <span className="footer-version">Versão {WEB_VERSION}</span>
           </nav>

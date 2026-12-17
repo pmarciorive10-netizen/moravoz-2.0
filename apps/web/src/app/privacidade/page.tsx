@@ -9,9 +9,10 @@ export const metadata: Metadata = {
 };
 
 /**
- * Política de Privacidade (página pública), versão 2.0 de
- * 14/12/2026. O texto descreve as práticas reais da plataforma —
- * inclusive a retenção de 25 dias da foto do visitante e de 2 anos
+ * Política de Privacidade (página pública), versão 2.1 de
+ * 17/12/2026. O texto descreve as práticas reais da plataforma —
+ * inclusive a foto do visitante desativada no momento (se for
+ * ativada, retenção de 25 dias) e a retenção de 2 anos
  * dos registros de chamadas, visitas, entradas, aberturas do portão
  * e auditoria de gestão.
  * Qualquer mudança de prática (retenção, novo fornecedor, novo uso)
@@ -23,7 +24,7 @@ export default function PrivacidadePage() {
       <article className="legal">
         <h1>Política de Privacidade — MoraVoz</h1>
         <p className="legal-updated">
-          Última atualização: 14/12/2026 · Versão 2.0
+          Última atualização: 17/12/2026 · Versão 2.1
         </p>
         <p>
           O MoraVoz é uma plataforma de portaria e controle de acesso:
@@ -81,9 +82,12 @@ export default function PrivacidadePage() {
             <strong>Chamadas e visitas:</strong> quando um visitante
             chama pelo QR, registramos a data e a hora, a unidade
             chamada, quem atendeu e o resultado (atendida, recusada ou
-            sem resposta). Durante uma chamada atendida, uma foto do
-            visitante é capturada automaticamente e guardada junto ao
-            registro.{' '}
+            sem resposta).{' '}
+            <strong>
+              No momento, o MoraVoz não captura foto do visitante. Se
+              esse recurso for ativado, a foto será usada apenas para
+              identificar a visita e apagada em até 25 dias.
+            </strong>{' '}
             <strong>A conversa de voz e vídeo não é gravada.</strong> A
             câmera do morador começa desligada e ele pode atender só
             com voz.
@@ -131,7 +135,7 @@ export default function PrivacidadePage() {
           pessoais, não exibimos anúncios, não criamos perfis de
           consumo e{' '}
           <strong>
-            não usamos a foto do visitante para reconhecimento facial
+            não usamos imagem do visitante para reconhecimento facial
             ou biometria
           </strong>
           .
@@ -159,9 +163,11 @@ export default function PrivacidadePage() {
             incidente.
           </li>
           <li>
-            Guardar a foto do visitante por 25 dias para identificação
-            de quem esteve na entrada — <em>legítimo interesse</em>{' '}
-            (segurança do imóvel).
+            Se o recurso de foto do visitante for ativado no futuro,
+            guardar a foto por até 25 dias para identificação de quem
+            esteve na entrada — <em>legítimo interesse</em>{' '}
+            (segurança do imóvel). Hoje esse recurso está desativado e
+            nenhuma foto é capturada.
           </li>
           <li>
             Prevenir abusos, como tentativas repetidas de senha ou de
@@ -180,9 +186,8 @@ export default function PrivacidadePage() {
           registros. Dentro do imóvel, o acesso depende do papel — o
           morador vê as chamadas da sua unidade; o síndico ou
           administrador vê a gestão do imóvel; o técnico só vê os
-          imóveis que lhe foram atribuídos. A foto do visitante e o
-          histórico ficam visíveis apenas para as pessoas autorizadas
-          daquele imóvel.
+          imóveis que lhe foram atribuídos. O histórico fica visível
+          apenas para as pessoas autorizadas daquele imóvel.
         </p>
         <p>
           Para funcionar, o MoraVoz usa fornecedores de tecnologia que
@@ -231,15 +236,17 @@ export default function PrivacidadePage() {
         <p>
           Registros de chamadas, visitas, entradas e aberturas do
           portão e auditoria de gestão: guardados por 2 anos e
-          apagados automaticamente depois desse prazo. A foto do
-          visitante é apagada antes, aos 25 dias. Os dados da conta e
+          apagados automaticamente depois desse prazo. No momento, o
+          MoraVoz não captura foto do visitante; se esse recurso for
+          ativado, a foto será apagada em até 25 dias. Os dados da conta e
           do imóvel não são apagados por este prazo — permanecem
           enquanto a conta e o imóvel existirem.
         </p>
         <ul>
           <li>
-            <strong>Foto do visitante:</strong> 25 dias, apagada
-            automaticamente depois disso; o registro da chamada (data,
+            <strong>Foto do visitante:</strong> recurso desativado no
+            momento — nenhuma foto é capturada. Se for ativado, a foto
+            será apagada automaticamente em até 25 dias; o registro da chamada (data,
             hora, unidade e quem atendeu) permanece dentro do prazo
             de retenção de 2 anos.
           </li>
@@ -344,9 +351,8 @@ export default function PrivacidadePage() {
           identificador anonimizado, por obrigação legal, para o
           exercício de direitos ou para a segurança dos moradores,
           conforme as exceções da LGPD. Isso inclui o nome registrado
-          nas ações de gestão que você realizou como administrador e a
-          foto do visitante de chamadas atendidas, até completar 25
-          dias. Nesses casos, explicaremos o que foi excluído e o que
+          nas ações de gestão que você realizou como administrador.
+          Nesses casos, explicaremos o que foi excluído e o que
           precisou ser mantido, e por quê.
         </p>
         <p>
@@ -359,10 +365,12 @@ export default function PrivacidadePage() {
 
         <h2>9. Visitantes e hóspedes</h2>
         <p>
-          Se você é visitante e chamou um morador pelo código QR, a
-          sua imagem pode ter sido capturada durante a chamada
-          atendida e guardada por 25 dias no histórico daquele imóvel,
-          como descrito acima. Se você entrou com senha ou link de
+          Se você é visitante e chamou um morador pelo código QR,
+          registramos a data, a hora e o resultado da chamada no
+          histórico daquele imóvel. No momento, o MoraVoz não captura
+          foto do visitante; se esse recurso for ativado, a foto será
+          usada apenas para identificar a visita e apagada em até 25
+          dias. Se você entrou com senha ou link de
           visitante, o registro da abertura (data e hora) fica no
           histórico do imóvel. Você não precisa instalar aplicativo
           nem criar conta. Para pedir acesso ou exclusão dos seus
