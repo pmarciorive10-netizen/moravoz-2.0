@@ -7,13 +7,19 @@
 // terminal — ver `public/models/README.md`):
 //
 //   entrada 112×112 RGB, normalizada (p-128)/128  →  vetor de saída
-//   L2-normalizado. `modelVersion: 'mobilefacenet-v1'`.
+//   L2-normalizado. `modelVersion: 'mobilefacenet-v2-aligned'`.
 //
-// O recorte espelha o terminal (`FaceEngine.kt`): caixa do rosto com
-// 20% de margem de cada lado, redimensionada (esticada) para 112×112,
-// sem alinhamento por landmarks — nem cá, nem lá. É essa paridade que
-// faz o template cadastrado pelo site casar com o reconhecimento no
-// terminal; mudar um lado sem o outro degrada a similaridade.
+// O recorte espelha o terminal (`FaceEngine.kt`): ALINHAMENTO pelos
+// olhos (transformação de similaridade: olhos nas posições canônicas
+// do ArcFace/MobileFaceNet em 112×112) + espelho horizontal, porque o
+// terminal analisa a imagem espelhada da câmera frontal e o vídeo do
+// navegador não vem espelhado. A v1 recortava a caixa do rosto sem
+// alinhar e sem espelhar: o cadastro bom casava só 0,60–0,78 e um
+// recadastro à noite casou 0,31 no terminal (18/12/2026) — o modelo
+// foi treinado com rostos alinhados, então qualquer diferença de
+// recorte entre cadastro e terminal derrubava a similaridade.
+// Templates v1 NÃO são comparáveis com a v2: o terminal ignora
+// modelVersion diferente e a pessoa recadastra.
 //
 // Detecção do rosto: MediaPipe tasks-vision FaceDetector
 // (blaze_face_short_range), também no navegador. Os binários WASM do
@@ -39,13 +45,14 @@
 import type { FaceDetector } from '@mediapipe/tasks-vision';
 import type { TFLiteModel } from '@tensorflow/tfjs-tflite';
 
-export const FACIAL_MODEL_VERSION = 'mobilefacenet-v1';
+export const FACIAL_MODEL_VERSION = 'mobilefacenet-v2-aligned';
 export const FACIAL_CONSENT_VERSION = 'facial-v1-2026-12-17';
 
 /** Lado da entrada do modelo (112×112), igual ao terminal. */
 const INPUT_SIZE = 112;
-/** Margem em volta da caixa do rosto, igual ao terminal (20%). */
-const FACE_PAD_RATIO = 0.2;
+/** Olhos nas posições canônicas (112×112), iguais ao terminal. */
+const CANONICAL_EYE_LEFT = { x: 38.2946, y: 51.6963 } as const;
+const CANONICAL_EYE_RIGHT = { x: 73.5318, y: 51.5014 } as const;
 
 /**
  * Fração mínima da largura do vídeo que o rosto precisa ocupar para a
@@ -63,7 +70,7 @@ export const MIN_FACE_WIDTH_RATIO = 0.25;
  * 0,45 depois do recadastro degradado de 18/12/2026: amostra que mal
  * casa com a primeira não vai casar com o terminal (limiar 0,60).
  */
-export const MIN_SAMPLE_COSINE = 0.45;
+export const MIN_SAMPLE_COSINE = 0.55;
 
 const MODEL_URL = '/models/mobilefacenet.tflite';
 const TFLITE_WASM_PATH =
@@ -79,6 +86,8 @@ export interface FaceBox {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  /** Olhos em pixels do quadro (keypoints 0/1 do detector), p/ alinhar. */
+  readonly eyes: readonly { readonly x: number; readonly y: number }[] | null;
 }
 
 export interface FacialEngine {
@@ -92,9 +101,9 @@ export interface FacialEngine {
    */
   detectFaces(video: HTMLVideoElement): FaceBox[] | null;
   /**
-   * Embedding L2-normalizado do quadro atual. Com `box`, recorta a
-   * caixa +20% (paridade com o terminal); sem caixa (modo oval),
-   * recorta o quadrado central guiado pela oval da tela.
+   * Embedding L2-normalizado do quadro atual, alinhado pelos olhos
+   * (paridade com o terminal). Sem olhos detectados, lança erro: a
+   * amostra é recusada em vez de gravar template desalinhado.
    */
   embed(video: HTMLVideoElement, box: FaceBox | null): Promise<Float32Array>;
 }
@@ -194,11 +203,22 @@ async function createEngine(): Promise<FacialEngine> {
       for (const detection of result.detections) {
         const box = detection.boundingBox;
         if (box && box.width > 0 && box.height > 0) {
+          // Keypoints do blaze_face: 0 = olho direito, 1 = olho
+          // esquerdo (normalizados). Sem os dois, sem alinhamento.
+          const kp = detection.keypoints;
+          const eyes =
+            kp.length >= 2 && kp[0] && kp[1]
+              ? [
+                  { x: kp[0].x * video.videoWidth, y: kp[0].y * video.videoHeight },
+                  { x: kp[1].x * video.videoWidth, y: kp[1].y * video.videoHeight },
+                ]
+              : null;
           boxes.push({
             x: box.originX,
             y: box.originY,
             width: box.width,
             height: box.height,
+            eyes,
           });
         }
       }
@@ -248,7 +268,7 @@ async function createFaceDetector(): Promise<FaceDetector> {
 }
 
 /**
- * Recorta o rosto do quadro e devolve os pixels 112×112×3 já
+ * Alinha o rosto pelos olhos para 112×112 e devolve os pixels
  * normalizados (p-128)/128 em RGB — o mesmo pré-processamento do
  * terminal. O canvas é descartado logo a seguir; nada é guardado.
  */
@@ -261,27 +281,29 @@ function cropToInputPixels(
   if (frameWidth === 0 || frameHeight === 0) {
     throw new Error('A câmera ainda não entregou imagem. Tente de novo.');
   }
-
-  let sx: number;
-  let sy: number;
-  let sw: number;
-  let sh: number;
-  if (box) {
-    const padX = box.width * FACE_PAD_RATIO;
-    const padY = box.height * FACE_PAD_RATIO;
-    sx = Math.max(0, box.x - padX);
-    sy = Math.max(0, box.y - padY);
-    sw = Math.min(frameWidth, box.x + box.width + padX) - sx;
-    sh = Math.min(frameHeight, box.y + box.height + padY) - sy;
-  } else {
-    // Modo oval: quadrado central do tamanho da oval desenhada na tela
-    // (ver `.facial-oval` em globals.css: 62% do menor lado do vídeo).
-    const side = Math.min(frameWidth, frameHeight) * 0.62;
-    sx = (frameWidth - side) / 2;
-    sy = (frameHeight - side) / 2;
-    sw = side;
-    sh = side;
+  const eyes = box?.eyes;
+  if (!eyes || eyes.length < 2 || !eyes[0] || !eyes[1]) {
+    throw new Error(
+      'Não consegui localizar os olhos para alinhar o rosto. Fique de frente, com boa luz, e capture de novo.',
+    );
   }
+  // Ordena os olhos por x (o terminal faz o mesmo no bitmap espelhado).
+  const [eyeA, eyeB] = eyes[0].x <= eyes[1].x ? [eyes[0], eyes[1]] : [eyes[1], eyes[0]];
+  const dx = eyeB.x - eyeA.x;
+  const dy = eyeB.y - eyeA.y;
+  const eyeDist = Math.hypot(dx, dy);
+  if (eyeDist < 8) {
+    throw new Error(
+      'Aproxime-se da câmera: os olhos ficaram pequenos demais para alinhar o rosto.',
+    );
+  }
+  const canonicalDist = CANONICAL_EYE_RIGHT.x - CANONICAL_EYE_LEFT.x;
+  const scale = canonicalDist / eyeDist;
+  const angle = Math.atan2(dy, dx);
+  const srcMidX = (eyeA.x + eyeB.x) / 2;
+  const srcMidY = (eyeA.y + eyeB.y) / 2;
+  const dstMidX = (CANONICAL_EYE_LEFT.x + CANONICAL_EYE_RIGHT.x) / 2;
+  const dstMidY = (CANONICAL_EYE_LEFT.y + CANONICAL_EYE_RIGHT.y) / 2;
 
   const canvas = document.createElement('canvas');
   canvas.width = INPUT_SIZE;
@@ -290,7 +312,16 @@ function cropToInputPixels(
   if (!ctx) {
     throw new Error('Este navegador não conseguiu processar a imagem da câmera.');
   }
-  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, INPUT_SIZE, INPUT_SIZE);
+  // Espelho horizontal por fora: o terminal analisa a imagem
+  // espelhada da câmera frontal; o vídeo do navegador, não. Sem
+  // igualar a orientação, o template nasce "invertido" p/ o terminal.
+  ctx.translate(INPUT_SIZE, 0);
+  ctx.scale(-1, 1);
+  ctx.translate(dstMidX, dstMidY);
+  ctx.rotate(-angle);
+  ctx.scale(scale, scale);
+  ctx.translate(-srcMidX, -srcMidY);
+  ctx.drawImage(video, 0, 0);
   const rgba = ctx.getImageData(0, 0, INPUT_SIZE, INPUT_SIZE).data;
   const pixels = new Float32Array(INPUT_SIZE * INPUT_SIZE * 3);
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {

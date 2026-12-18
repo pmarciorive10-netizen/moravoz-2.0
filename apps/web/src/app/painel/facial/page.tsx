@@ -80,12 +80,12 @@ const SAMPLE_STEPS = [
     hint: 'Rosto inteiro dentro da oval, sem óculos escuros nem boné, com boa luz.',
   },
   {
-    title: 'Vire o rosto levemente para um lado',
-    hint: 'Só um pouco — como quem olha para o lado da porta. Continue dentro da oval.',
+    title: 'Continue de frente, aproxime um pouco',
+    hint: 'Rosto de frente para a câmera, um pouco mais perto. Não vire o rosto.',
   },
   {
-    title: 'Vire o rosto levemente para o outro lado',
-    hint: 'Última amostra. Depois é só confirmar o consentimento e enviar.',
+    title: 'Última amostra, de frente',
+    hint: 'Mesma posição, boa luz no rosto. Depois é só confirmar o consentimento e enviar.',
   },
 ] as const;
 
