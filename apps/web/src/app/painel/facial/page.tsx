@@ -12,11 +12,16 @@ import {
 import {
   ApiError,
   createFacialEnrollment,
+  createOwnerFacialEnrollment,
   facialEnrollmentStatusLabel,
+  getOrganization,
   getSession,
   listFacialEnrollments,
+  listOrganizationMembers,
+  listOwnerFacialEnrollments,
   listTenantMembers,
   revokeFacialEnrollment,
+  revokeOwnerFacialEnrollment,
   type FacialEnrollment,
   type SessionView,
   type TenantMember,
@@ -54,9 +59,8 @@ import {
  * Quem pode: a própria pessoa sempre; org_admin, síndico e morador
  * proprietário também cadastram/revogam as outras pessoas do imóvel e
  * veem a lista toda (os outros papéis só veem o próprio cadastro).
- * O backend impõe o mesmo limite. A sessão do proprietário
- * (global_admin, sem imóvel) não cadastra aqui — é preciso entrar com
- * a conta do imóvel.
+ * O backend impõe o mesmo limite. O proprietário chega aqui pelo
+ * perfil de qualquer imóvel (`?imovel=<id>`) e gere os rostos dele.
  *
  * Consentimento: texto específico (LGPD, dado biométrico) + checkbox
  * marcado pela própria pessoa cadastrada, na frente da câmera. Trocar
@@ -111,6 +115,8 @@ export default function FacialPage() {
   );
   const [members, setMembers] = useState<readonly TenantMember[]>([]);
   const [membersError, setMembersError] = useState<string | null>(null);
+  const [ownerOrgId, setOwnerOrgId] = useState<string | null>(null);
+  const [ownerOrgName, setOwnerOrgName] = useState<string | null>(null);
 
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [consentChecked, setConsentChecked] = useState(false);
@@ -136,7 +142,9 @@ export default function FacialPage() {
   const streamRef = useRef<MediaStream | null>(null);
 
   const waking = useServerWaking(loading);
-  const canManage = session !== null && MANAGE_ROLES.has(session.role);
+  const canManage =
+    session !== null &&
+    (MANAGE_ROLES.has(session.role) || ownerOrgId !== null);
   const isOwnerSession = session?.role === 'global_admin';
 
   const stopCamera = useCallback(() => {
@@ -149,19 +157,26 @@ export default function FacialPage() {
   // Desliga a câmera ao sair da página — nunca fica ligada esquecida.
   useEffect(() => stopCamera, [stopCamera]);
 
-  const loadEnrollments = useCallback(async (token: string) => {
-    try {
-      setEnrollments(await listFacialEnrollments(token));
+  const loadEnrollments = useCallback(
+    async (token: string, orgId?: string | null) => {
+      try {
+        setEnrollments(
+          orgId
+            ? await listOwnerFacialEnrollments(token, orgId)
+            : await listFacialEnrollments(token),
+        );
       setEnrollmentsError(null);
     } catch (err) {
-      setEnrollmentsError(
-        apiErrorMessage(
-          err,
-          'Não foi possível carregar os cadastros faciais. Tente novamente.',
-        ),
-      );
-    }
-  }, []);
+        setEnrollmentsError(
+          apiErrorMessage(
+            err,
+            'Não foi possível carregar os cadastros faciais. Tente novamente.',
+          ),
+        );
+      }
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     const token = readToken();
@@ -175,7 +190,19 @@ export default function FacialPage() {
       const view = await getSession(token);
       setSession(view);
       setSelectedUserId(view.userId);
-      if (view.role !== 'global_admin') {
+      const orgId = new URLSearchParams(window.location.search).get('imovel');
+      if (view.role === 'global_admin' && orgId) {
+        setOwnerOrgId(orgId);
+        const [org, orgMembers] = await Promise.all([
+          getOrganization(token, orgId),
+          listOrganizationMembers(token, orgId),
+        ]);
+        setOwnerOrgName(org.name);
+        const active = orgMembers.filter((m) => m.status === 'active');
+        setMembers(active);
+        if (active[0]) setSelectedUserId(active[0].userId);
+        await loadEnrollments(token, orgId);
+      } else if (view.role !== 'global_admin') {
         await loadEnrollments(token);
         if (MANAGE_ROLES.has(view.role)) {
           try {
@@ -213,7 +240,22 @@ export default function FacialPage() {
   }, [load]);
 
   const people = useMemo<readonly PersonOption[]>(() => {
-    if (!session || isOwnerSession) return [];
+    if (!session) return [];
+    if (isOwnerSession) {
+      if (!ownerOrgId) return [];
+      const seen = new Set<string>();
+      const options: PersonOption[] = [];
+      for (const member of members) {
+        if (member.status !== 'active' || seen.has(member.userId)) continue;
+        seen.add(member.userId);
+        options.push({
+          userId: member.userId,
+          label: memberLabel(member),
+          isSelf: member.userId === session.userId,
+        });
+      }
+      return options;
+    }
     const options: PersonOption[] = [
       {
         userId: session.userId,
@@ -234,7 +276,7 @@ export default function FacialPage() {
       }
     }
     return options;
-  }, [canManage, isOwnerSession, members, session]);
+  }, [canManage, isOwnerSession, members, ownerOrgId, session]);
 
   const selectedPerson =
     people.find((person) => person.userId === selectedUserId) ?? people[0];
@@ -402,21 +444,24 @@ export default function FacialPage() {
 
     setSubmitting(true);
     try {
-      const created = await createFacialEnrollment(token, {
+      const body = {
         userId: selectedPerson.userId,
         template: averageTemplate(samples),
         modelVersion: FACIAL_MODEL_VERSION,
-        consentAccepted: true,
+        consentAccepted: true as const,
         consentVersion: FACIAL_CONSENT_VERSION,
         validFrom,
         validUntil,
-      });
+      };
+      const created = ownerOrgId
+        ? await createOwnerFacialEnrollment(token, ownerOrgId, body)
+        : await createFacialEnrollment(token, body);
       setSubmitNotice(
         `Rosto de ${created.displayName} cadastrado. O terminal da entrada passa a reconhecê-lo na próxima sincronização.`,
       );
       resetCapture();
       stopCamera();
-      await loadEnrollments(token);
+      await loadEnrollments(token, ownerOrgId);
     } catch (err) {
       setSubmitError(
         apiErrorMessage(
@@ -441,11 +486,15 @@ export default function FacialPage() {
     }
     setRevokingId(enrollment.id);
     try {
-      await revokeFacialEnrollment(token, enrollment.id);
+      if (ownerOrgId) {
+        await revokeOwnerFacialEnrollment(token, ownerOrgId, enrollment.id);
+      } else {
+        await revokeFacialEnrollment(token, enrollment.id);
+      }
       setSubmitNotice(
         `Acesso facial de ${enrollment.displayName} revogado e template apagado.`,
       );
-      await loadEnrollments(token);
+      await loadEnrollments(token, ownerOrgId);
     } catch (err) {
       setEnrollmentsError(
         apiErrorMessage(err, 'Não foi possível revogar agora. Tente novamente.'),
@@ -464,7 +513,13 @@ export default function FacialPage() {
     <div className="container">
       <div className="card">
         <p className="subtitle">
-          <Link href="/painel">← Voltar ao painel</Link>
+          {ownerOrgId ? (
+            <Link href={`/painel/proprietario/${ownerOrgId}`}>
+              ← Voltar ao imóvel
+            </Link>
+          ) : (
+            <Link href="/painel">← Voltar ao painel</Link>
+          )}
           {canManage ? (
             <>
               {' · '}
@@ -500,17 +555,15 @@ export default function FacialPage() {
           </>
         ) : null}
 
-        {session && isOwnerSession ? (
+        {session && isOwnerSession && !ownerOrgId ? (
           <div className="alert alert-info" role="status">
-            Você entrou com a conta do proprietário, que não pertence a
-            um imóvel. O cadastro facial é por imóvel: saia e entre com
-            a conta do morador ou da gestão do imóvel (condomínio,
-            residência ou casa de temporada) para cadastrar os rostos
-            dele.
+            O cadastro facial é por imóvel: abra o condomínio, a
+            residência ou a casa de temporada no painel do proprietário
+            e toque em “Cadastrar rosto” na seção Acesso facial.
           </div>
         ) : null}
 
-        {session && !isOwnerSession ? (
+        {session && (!isOwnerSession || ownerOrgId) ? (
           <>
             <ul className="session-list">
               <li>

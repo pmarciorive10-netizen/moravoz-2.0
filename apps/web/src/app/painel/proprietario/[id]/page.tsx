@@ -1320,6 +1320,22 @@ export default function ImovelDetailPage() {
         </div>
       </div>
 
+      <div className="owner-section-head" style={{ marginTop: 28 }}>
+        <div>
+          <h2>Acesso facial</h2>
+          <p>
+            Cadastre os rostos deste imóvel pelo site. O terminal da
+            entrada só reconhece e abre o portão pelo módulo cadastrado.
+          </p>
+        </div>
+        <Link
+          className="owner-btn owner-btn-primary"
+          href={`/painel/facial?imovel=${org.id}`}
+        >
+          Cadastrar rosto
+        </Link>
+      </div>
+
       {isSingleUnit ? null : (
         <>
       <div className="owner-section-head" style={{ marginTop: 28 }}>

@@ -2328,9 +2328,9 @@ export async function resetPassword(
 //
 // Papéis (o backend impõe): org_admin, syndic e resident_owner gerem
 // os cadastros do imóvel; os outros papéis só cadastram/revogam o
-// próprio rosto e só veem o próprio cadastro na lista. A sessão do
-// proprietário (global_admin, sem imóvel) não tem acesso a estas
-// rotas. Recadastrar a mesma pessoa revoga o cadastro ativo anterior
+// próprio rosto e só veem o próprio cadastro na lista. O proprietário
+// gere qualquer imóvel pelas rotas /facial/organizations/:id/* (a opção
+// aparece no perfil de cada imóvel). Recadastrar revoga o anterior
 // (o template antigo é apagado no servidor).
 
 /** Um cadastro facial visto nas listas (nunca traz o template). */
@@ -2413,6 +2413,49 @@ export async function revokeFacialEnrollment(
   return tenantRequest<{ revoked: true }>(
     token,
     `/facial/enrollments/${encodeURIComponent(enrollmentId)}`,
+    'DELETE',
+  );
+}
+
+
+/** GET /facial/organizations/:id/enrollments (vista do proprietário). */
+export async function listOwnerFacialEnrollments(
+  token: string,
+  organizationId: string,
+): Promise<readonly FacialEnrollment[]> {
+  const body = await adminRequest<{
+    enrollments: readonly FacialEnrollment[];
+  }>(
+    token,
+    `/facial/organizations/${encodeURIComponent(organizationId)}/enrollments`,
+    'GET',
+  );
+  return body.enrollments;
+}
+
+/** POST /facial/organizations/:id/enrollments (proprietário, por imóvel). */
+export async function createOwnerFacialEnrollment(
+  token: string,
+  organizationId: string,
+  body: CreateFacialEnrollmentBody,
+): Promise<FacialEnrollment> {
+  return adminRequest<FacialEnrollment>(
+    token,
+    `/facial/organizations/${encodeURIComponent(organizationId)}/enrollments`,
+    'POST',
+    body,
+  );
+}
+
+/** DELETE /facial/organizations/:id/enrollments/:enrollmentId. */
+export async function revokeOwnerFacialEnrollment(
+  token: string,
+  organizationId: string,
+  enrollmentId: string,
+): Promise<{ revoked: true }> {
+  return adminRequest<{ revoked: true }>(
+    token,
+    `/facial/organizations/${encodeURIComponent(organizationId)}/enrollments/${encodeURIComponent(enrollmentId)}`,
     'DELETE',
   );
 }

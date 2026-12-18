@@ -19,8 +19,8 @@ import type {
 } from './facial.types';
 
 /**
- * MoraVoz Facial — só sessão de tenant (o token do proprietário
- * responde 401 nestas rotas, como nas outras rotas de imóvel).
+ * MoraVoz Facial — sessão de tenant no próprio imóvel e sessão do
+ * proprietário em qualquer imóvel pelo perfil dele.
  *
  * - `POST /facial/enrollments` (201): cadastra/recadastra o rosto
  *   de uma pessoa do imóvel (a própria ou gestão), com
@@ -28,6 +28,8 @@ import type {
  * - `GET /facial/enrollments`: estado dos cadastros (gestão vê
  *   todos do imóvel; os outros só o próprio). Sem template.
  * - `DELETE /facial/enrollments/:id`: revoga e apaga o template.
+ * - `/facial/organizations/:organizationId/enrollments` (POST/GET/DELETE):
+ *   os mesmos cadastros pela vista do proprietário, por imóvel.
  * - `GET /facial/terminal/sync`: pacote do terminal da entrada
  *   (cadastros ativos/válidos, templates decifrados só aqui).
  * - `POST /facial/terminal/events`: regista recognized/denied,
@@ -65,6 +67,45 @@ export class FacialController {
     @Param('id') id: string,
   ): Promise<{ revoked: true }> {
     return this.facialService.revokeEnrollment(requireToken(request), id);
+  }
+
+  @Post('organizations/:organizationId/enrollments')
+  @HttpCode(201)
+  async createOwnerEnrollment(
+    @Req() request: AuthenticatedRequest,
+    @Param('organizationId') organizationId: string,
+    @Body() body: unknown,
+  ): Promise<FacialEnrollmentView> {
+    return this.facialService.createOwnerEnrollment(
+      requireToken(request),
+      organizationId,
+      body,
+    );
+  }
+
+  @Get('organizations/:organizationId/enrollments')
+  async listOwnerEnrollments(
+    @Req() request: AuthenticatedRequest,
+    @Param('organizationId') organizationId: string,
+  ): Promise<{ enrollments: readonly FacialEnrollmentView[] }> {
+    const enrollments = await this.facialService.listOwnerEnrollments(
+      requireToken(request),
+      organizationId,
+    );
+    return { enrollments };
+  }
+
+  @Delete('organizations/:organizationId/enrollments/:id')
+  async revokeOwnerEnrollment(
+    @Req() request: AuthenticatedRequest,
+    @Param('organizationId') organizationId: string,
+    @Param('id') id: string,
+  ): Promise<{ revoked: true }> {
+    return this.facialService.revokeOwnerEnrollment(
+      requireToken(request),
+      organizationId,
+      id,
+    );
   }
 
   @Get('terminal/sync')

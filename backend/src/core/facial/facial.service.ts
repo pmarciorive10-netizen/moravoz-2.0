@@ -12,7 +12,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { AuthSessionService } from '../auth/auth-session.service';
-import type { VerifiedAuthSession } from '../auth/auth.types';
+import type {
+  VerifiedAuthSession,
+  VerifiedOwnerSession,
+} from '../auth/auth.types';
 import type { QueryExecutor } from '../database/database.types';
 import { GateService } from '../gate/gate.service';
 import {
@@ -24,6 +27,7 @@ import {
   validateCreateFacialEnrollmentInput,
   validateFacialTerminalEventInput,
   validateFacialTerminalOpenInput,
+  type CreateFacialEnrollmentInput,
   type FacialEnrollmentStatus,
   type FacialEnrollmentView,
   type FacialTerminalOpenResult,
@@ -183,9 +187,10 @@ function canManageFacial(session: VerifiedAuthSession): boolean {
 /**
  * MoraVoz Facial (backend).
  *
- * - Sessão de tenant apenas (caminho Neon validado no banco, como o
- *   portão): o token do proprietário não lê nem gere cadastros
- *   faciais de imóvel nenhum.
+ * - Sessão de tenant gere o próprio imóvel; a sessão do proprietário
+ *   gere qualquer imóvel pelo perfil dele (`/facial/organizations/:id/*`,
+ *   escopo global validado no banco), para a opção aparecer em todos
+ *   os perfis (condomínio, residência e casa de temporada).
  * - Cadastro: a própria pessoa ou `org_admin`/`syndic`/
  *   `resident_owner` do imóvel, sempre com consentimento explícito
  *   e vínculo ativo do alvo no tenant da sessão. Recadastro revoga
@@ -224,75 +229,105 @@ export class FacialService {
     body: unknown,
   ): Promise<FacialEnrollmentView> {
     const input = validateCreateFacialEnrollmentInput(body);
-    // Fail-closed antes de tocar no banco: sem chave, nada é guardado.
     const key = this.requireTemplateKey();
     return this.authSessionService.withNeonValidatedSession(
       rawToken,
-      async (executor, session) => {
-        if (input.userId !== session.userId && !canManageFacial(session)) {
-          throw new ForbiddenException(
-            'Só a própria pessoa ou a gestão do imóvel pode cadastrar o rosto de alguém.',
-          );
-        }
-        const target = await this.findActiveMember(
+      (executor, session) =>
+        this.createEnrollmentForTenant(
           executor,
           session.tenantId,
-          input.userId,
-        );
-        if (!target) {
-          throw new NotFoundException(
-            'Pessoa sem vínculo ativo neste imóvel.',
-          );
-        }
-        const ciphertext = encryptFacialTemplate(
-          input.template,
+          session.userId,
+          canManageFacial(session),
+          input,
           key,
-          session.tenantId,
-          input.userId,
-        );
-        // Upsert: revoga o cadastro ativo anterior (apagando o
-        // template dele) antes de inserir o novo — o índice único
-        // parcial garante um ativo por pessoa/imóvel.
-        await executor.query(
-          `-- facial:revoke-previous-active
-           UPDATE moravoz_core.facial_enrollments
-              SET status = 'revoked',
-                  template_ciphertext = NULL,
-                  revoked_at = pg_catalog.now()
-            WHERE tenant_id = $1
-              AND user_id = $2
-              AND status = 'active'`,
-          [session.tenantId, input.userId],
-        );
-        const inserted = await executor.query<EnrollmentRow>(
-          `-- facial:insert-enrollment
-           INSERT INTO moravoz_core.facial_enrollments
-             (tenant_id, user_id, template_ciphertext, model_version,
-              consent_version, consented_at, valid_from, valid_until,
-              status, created_by)
-           VALUES ($1, $2, $3, $4, $5, pg_catalog.now(), $6, $7,
-                   'active', $8)
-           RETURNING id, user_id, status, model_version,
-                     valid_from, valid_until, consented_at, created_at`,
-          [
-            session.tenantId,
-            input.userId,
-            ciphertext,
-            input.modelVersion,
-            input.consentVersion,
-            input.validFrom,
-            input.validUntil,
-            session.userId,
-          ],
-        );
-        const row = inserted.rows[0] as EnrollmentRow;
-        return mapEnrollmentRow({
-          ...row,
-          display_name: target.displayName,
-          email: target.email,
-        });
-      },
+        ),
     );
+  }
+
+  /** Proprietário: cadastra no imóvel aberto no perfil dele. */
+  async createOwnerEnrollment(
+    rawToken: string,
+    organizationId: string,
+    body: unknown,
+  ): Promise<FacialEnrollmentView> {
+    const input = validateCreateFacialEnrollmentInput(body);
+    const key = this.requireTemplateKey();
+    return this.withOwnerOrganization(
+      rawToken,
+      organizationId,
+      (executor, session, tenantId) =>
+        this.createEnrollmentForTenant(
+          executor,
+          tenantId,
+          session.userId,
+          true,
+          input,
+          key,
+        ),
+    );
+  }
+
+  private async createEnrollmentForTenant(
+    executor: QueryExecutor,
+    tenantId: string,
+    actorUserId: string,
+    canManage: boolean,
+    input: CreateFacialEnrollmentInput,
+    key: Buffer,
+  ): Promise<FacialEnrollmentView> {
+    if (input.userId !== actorUserId && !canManage) {
+      throw new ForbiddenException(
+        'Só a própria pessoa ou a gestão do imóvel pode cadastrar o rosto de alguém.',
+      );
+    }
+    const target = await this.findActiveMember(executor, tenantId, input.userId);
+    if (!target) {
+      throw new NotFoundException('Pessoa sem vínculo ativo neste imóvel.');
+    }
+    const ciphertext = encryptFacialTemplate(
+      input.template,
+      key,
+      tenantId,
+      input.userId,
+    );
+    await executor.query(
+      `-- facial:revoke-previous-active
+       UPDATE moravoz_core.facial_enrollments
+          SET status = 'revoked',
+              template_ciphertext = NULL,
+              revoked_at = pg_catalog.now()
+        WHERE tenant_id = $1
+          AND user_id = $2
+          AND status = 'active'`,
+      [tenantId, input.userId],
+    );
+    const inserted = await executor.query<EnrollmentRow>(
+      `-- facial:insert-enrollment
+       INSERT INTO moravoz_core.facial_enrollments
+         (tenant_id, user_id, template_ciphertext, model_version,
+          consent_version, consented_at, valid_from, valid_until,
+          status, created_by)
+       VALUES ($1, $2, $3, $4, $5, pg_catalog.now(), $6, $7,
+               'active', $8)
+       RETURNING id, user_id, status, model_version,
+                 valid_from, valid_until, consented_at, created_at`,
+      [
+        tenantId,
+        input.userId,
+        ciphertext,
+        input.modelVersion,
+        input.consentVersion,
+        input.validFrom,
+        input.validUntil,
+        actorUserId,
+      ],
+    );
+    const row = inserted.rows[0] as EnrollmentRow;
+    return mapEnrollmentRow({
+      ...row,
+      display_name: target.displayName,
+      email: target.email,
+    });
   }
 
   async listEnrollments(
@@ -300,67 +335,155 @@ export class FacialService {
   ): Promise<readonly FacialEnrollmentView[]> {
     return this.authSessionService.withNeonValidatedSession(
       rawToken,
-      async (executor, session) => {
-        const seeAll = canManageFacial(session);
-        const result = await executor.query<EnrollmentRow>(
-          `-- facial:list-enrollments
-           ${ENROLLMENT_SELECT}
-            WHERE fe.tenant_id = $1
-              AND ($2::boolean OR fe.user_id = $3)
-            ORDER BY fe.created_at DESC, fe.id DESC`,
-          [session.tenantId, seeAll, session.userId],
-        );
-        return result.rows.map(mapEnrollmentRow);
-      },
+      (executor, session) =>
+        this.listEnrollmentsForTenant(
+          executor,
+          session.tenantId,
+          canManageFacial(session),
+          session.userId,
+        ),
     );
+  }
+
+  async listOwnerEnrollments(
+    rawToken: string,
+    organizationId: string,
+  ): Promise<readonly FacialEnrollmentView[]> {
+    return this.withOwnerOrganization(
+      rawToken,
+      organizationId,
+      (executor, session, tenantId) =>
+        this.listEnrollmentsForTenant(executor, tenantId, true, session.userId),
+    );
+  }
+
+  private async listEnrollmentsForTenant(
+    executor: QueryExecutor,
+    tenantId: string,
+    seeAll: boolean,
+    actorUserId: string,
+  ): Promise<readonly FacialEnrollmentView[]> {
+    const result = await executor.query<EnrollmentRow>(
+      `-- facial:list-enrollments
+       ${ENROLLMENT_SELECT}
+        WHERE fe.tenant_id = $1
+          AND ($2::boolean OR fe.user_id = $3)
+        ORDER BY fe.created_at DESC, fe.id DESC`,
+      [tenantId, seeAll, actorUserId],
+    );
+    return result.rows.map(mapEnrollmentRow);
   }
 
   async revokeEnrollment(
     rawToken: string,
     enrollmentId: string,
   ): Promise<{ revoked: true }> {
+    return this.authSessionService.withNeonValidatedSession(
+      rawToken,
+      (executor, session) =>
+        this.revokeEnrollmentForTenant(
+          executor,
+          session.tenantId,
+          session.userId,
+          canManageFacial(session),
+          enrollmentId,
+        ),
+    );
+  }
+
+  async revokeOwnerEnrollment(
+    rawToken: string,
+    organizationId: string,
+    enrollmentId: string,
+  ): Promise<{ revoked: true }> {
+    return this.withOwnerOrganization(
+      rawToken,
+      organizationId,
+      (executor, session, tenantId) =>
+        this.revokeEnrollmentForTenant(
+          executor,
+          tenantId,
+          session.userId,
+          true,
+          enrollmentId,
+        ),
+    );
+  }
+
+  private async revokeEnrollmentForTenant(
+    executor: QueryExecutor,
+    tenantId: string,
+    actorUserId: string,
+    canManage: boolean,
+    enrollmentId: string,
+  ): Promise<{ revoked: true }> {
     if (!isUuid(enrollmentId)) {
       throw new NotFoundException('Cadastro facial não encontrado.');
     }
-    return this.authSessionService.withNeonValidatedSession(
+    const result = await executor.query<{
+      id: string;
+      user_id: string;
+      status: string;
+    }>(
+      `-- facial:find-enrollment
+       SELECT id, user_id, status
+         FROM moravoz_core.facial_enrollments
+        WHERE tenant_id = $1
+          AND id = $2`,
+      [tenantId, enrollmentId.toLowerCase()],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      throw new NotFoundException('Cadastro facial não encontrado.');
+    }
+    if (row.user_id !== actorUserId && !canManage) {
+      throw new ForbiddenException(
+        'Só a própria pessoa ou a gestão do imóvel pode revogar este cadastro facial.',
+      );
+    }
+    if (row.status === 'active') {
+      await executor.query(
+        `-- facial:revoke-enrollment
+         UPDATE moravoz_core.facial_enrollments
+            SET status = 'revoked',
+                template_ciphertext = NULL,
+                revoked_at = pg_catalog.now()
+          WHERE tenant_id = $1
+            AND id = $2
+            AND status = 'active'`,
+        [tenantId, row.id],
+      );
+    }
+    return { revoked: true as const };
+  }
+
+  /** Sessão do dono + imóvel existente/ativo; tenant vem da URL só aqui. */
+  private async withOwnerOrganization<T>(
+    rawToken: string,
+    organizationId: string,
+    operation: (
+      executor: QueryExecutor,
+      session: VerifiedOwnerSession,
+      tenantId: string,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!isUuid(organizationId)) {
+      throw new NotFoundException('Imóvel não encontrado.');
+    }
+    const tenantId = organizationId.toLowerCase();
+    return this.authSessionService.withOwnerValidatedSession(
       rawToken,
       async (executor, session) => {
-        const result = await executor.query<{
-          id: string;
-          user_id: string;
-          status: string;
-        }>(
-          `-- facial:find-enrollment
-           SELECT id, user_id, status
-             FROM moravoz_core.facial_enrollments
-            WHERE tenant_id = $1
-              AND id = $2`,
-          [session.tenantId, enrollmentId.toLowerCase()],
+        const result = await executor.query<{ id: string }>(
+          `-- facial:owner-organization
+           SELECT id FROM moravoz_core.organizations
+            WHERE id = $1 AND status = 'active'`,
+          [tenantId],
         );
-        const row = result.rows[0];
-        if (!row) {
-          throw new NotFoundException('Cadastro facial não encontrado.');
+        if (!result.rows[0]) {
+          throw new NotFoundException('Imóvel não encontrado.');
         }
-        if (row.user_id !== session.userId && !canManageFacial(session)) {
-          throw new ForbiddenException(
-            'Só a própria pessoa ou a gestão do imóvel pode revogar este cadastro facial.',
-          );
-        }
-        if (row.status === 'active') {
-          await executor.query(
-            `-- facial:revoke-enrollment
-             UPDATE moravoz_core.facial_enrollments
-                SET status = 'revoked',
-                    template_ciphertext = NULL,
-                    revoked_at = pg_catalog.now()
-              WHERE tenant_id = $1
-                AND id = $2
-                AND status = 'active'`,
-            [session.tenantId, row.id],
-          );
-        }
-        // Idempotente: revogar um já revogado continua sucesso.
-        return { revoked: true as const };
+        return operation(executor, session, tenantId);
       },
     );
   }

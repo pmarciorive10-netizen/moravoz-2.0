@@ -128,6 +128,9 @@ function makeExecutor(store) {
         }
         return { rows: [] };
       }
+      if (sql.includes('facial:owner-organization')) {
+        return { rows: params[0] === TENANT ? [{ id: TENANT }] : [] };
+      }
       if (sql.includes('facial:organization')) {
         return { rows: [{ name: 'Casa Teste', organization_type: 'residence' }] };
       }
@@ -172,6 +175,17 @@ function makeHarness({ gateBehavior } = {}) {
         throw new HttpException('Sessão inválida.', 401);
       }
       return operation(executor, session);
+    },
+    async withOwnerValidatedSession(rawToken, operation) {
+      if (rawToken !== 'token-owner') {
+        throw new HttpException('Sessão inválida.', 401);
+      }
+      return operation(executor, {
+        userId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa99',
+        tenantId: null,
+        role: 'global_admin',
+        unitId: null,
+      });
     },
   };
   const gateCalls = [];
@@ -460,4 +474,25 @@ test('terminal/open: módulo offline devolve opened=false honesto', withKey(asyn
   });
   assert.equal(result.opened, false);
   assert.equal(result.result, 'device_offline');
+}));
+
+
+test('proprietário: cadastra/lista/revoga em qualquer imóvel pelo perfil', withKey(async () => {
+  const { service } = makeHarness();
+  const created = await service.createOwnerEnrollment(
+    'token-owner', TENANT, enrollmentBody(RESIDENT),
+  );
+  assert.equal(created.userId, RESIDENT);
+  assert.equal(created.status, 'active');
+  const listed = await service.listOwnerEnrollments('token-owner', TENANT);
+  assert.equal(listed.length, 1);
+  await service.revokeOwnerEnrollment('token-owner', TENANT, created.id);
+  const after = await service.listOwnerEnrollments('token-owner', TENANT);
+  assert.equal(after[0].status, 'revoked');
+  await assertHttpStatus(
+    service.listOwnerEnrollments('token-owner', randomUUID()), 404,
+  );
+  await assertHttpStatus(
+    service.listOwnerEnrollments('token-resident', TENANT), 401,
+  );
 }));
