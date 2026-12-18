@@ -23,10 +23,10 @@
 // WASM do próprio domínio custaria ~45 MB de binários no repositório/
 // deploy; se um dia isso importar, é trocar as constantes de URL abaixo
 // por caminhos locais. Se o detector não carregar (sem rede, CDN fora,
-// navegador antigo), a captura cai para o recorte guiado pela oval no
-// centro do vídeo — funciona, mas o recorte é menos preciso que o do
-// terminal e a similaridade pode cair; a tela avisa quando isso
-// acontece.
+// navegador antigo), o cadastro é RECUSADO com opção de tentar de
+// novo: o recorte guiado pela oval desalinhava o rosto e o template
+// resultante casava só ~0,2–0,3 no terminal (18/12/2026) — a pessoa
+// cadastrada era recusada na entrada sem entender por quê.
 //
 // Nenhuma foto é enviada ou guardada: desta página só sai o template
 // (vetor de números) para `POST /facial/enrollments`.
@@ -49,19 +49,21 @@ const FACE_PAD_RATIO = 0.2;
 
 /**
  * Fração mínima da largura do vídeo que o rosto precisa ocupar para a
- * amostra valer (o terminal pede >25% no cadastro; aqui 20% porque a
- * webcam costuma ficar mais longe que o tablet da entrada).
+ * amostra valer — a mesma exigência do terminal (>25%). Rosto pequeno
+ * na webcam gera template fraco: em 18/12/2026 um recadastro aceito
+ * com captura degradada casou só 0,13–0,34 no terminal (limiar 0,60),
+ * enquanto o cadastro bom da manhã casava 0,60–0,78.
  */
-export const MIN_FACE_WIDTH_RATIO = 0.2;
+export const MIN_FACE_WIDTH_RATIO = 0.25;
 
 /**
  * Similaridade mínima entre amostras do mesmo cadastro. Abaixo disto a
  * amostra é recusada (provavelmente outra pessoa na frente da câmera
- * ou recorte ruim) em vez de contaminar a média. Heurística de
- * bancada, a calibrar com os números reais do teste no aparelho —
- * o limiar de reconhecimento do terminal é 0.60.
+ * ou recorte ruim) em vez de contaminar a média. Subiu de 0,30 para
+ * 0,45 depois do recadastro degradado de 18/12/2026: amostra que mal
+ * casa com a primeira não vai casar com o terminal (limiar 0,60).
  */
-export const MIN_SAMPLE_COSINE = 0.3;
+export const MIN_SAMPLE_COSINE = 0.45;
 
 const MODEL_URL = '/models/mobilefacenet.tflite';
 const TFLITE_WASM_PATH =
@@ -117,6 +119,17 @@ export function loadFacialEngine(): Promise<FacialEngine> {
   return enginePromise;
 }
 
+/**
+ * Descarta o motor carregado para a próxima chamada recarregar modelo
+ * e detector do zero. Usado quando o detector não carregou: sem ele o
+ * cadastro é recusado (recorte pela oval gera template que o terminal
+ * não reconhece), então a pessoa precisa de um caminho de retry sem
+ * recarregar a página inteira.
+ */
+export function resetFacialEngine(): void {
+  enginePromise = null;
+}
+
 async function createEngine(): Promise<FacialEngine> {
   const [tf, tflite] = await Promise.all([
     import('@tensorflow/tfjs'),
@@ -153,11 +166,19 @@ async function createEngine(): Promise<FacialEngine> {
 
   let detector: FaceDetector | null = null;
   let detectorError: string | null = null;
-  try {
-    detector = await createFaceDetector();
-  } catch (err) {
-    detectorError =
-      err instanceof Error ? err.message : 'Detector de rosto indisponível.';
+  // O detector é obrigatório para cadastrar (sem ele o recorte sai
+  // desalinhado e o terminal recusa a pessoa). Falha de rede/CDN é
+  // transitória com frequência: tenta 3 vezes antes de desistir.
+  for (let attempt = 0; attempt < 3 && !detector; attempt += 1) {
+    try {
+      detector = await createFaceDetector();
+    } catch (err) {
+      detectorError =
+        err instanceof Error ? err.message : 'Detector de rosto indisponível.';
+      if (attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
+    }
   }
 
   return {

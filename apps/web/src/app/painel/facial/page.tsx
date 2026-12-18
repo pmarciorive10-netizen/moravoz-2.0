@@ -35,6 +35,7 @@ import {
   averageTemplate,
   cosineSimilarity,
   loadFacialEngine,
+  resetFacialEngine,
   type FacialEngine,
 } from '@/lib/facial-embedding';
 import { roleLabel, sessionPropertyLabel } from '@/lib/roles';
@@ -353,6 +354,22 @@ export default function FacialPage() {
     }
   }
 
+  /** Recarrega modelo+detector do zero (detector é obrigatório). */
+  async function retryDetector() {
+    setCaptureBusy(true);
+    setCaptureError(null);
+    try {
+      resetFacialEngine();
+      setEngine(await loadFacialEngine());
+    } catch {
+      setEngineError(
+        'Não foi possível preparar o cadastro facial neste navegador (o modelo de reconhecimento não carregou). Verifique a conexão e tente de novo.',
+      );
+    } finally {
+      setCaptureBusy(false);
+    }
+  }
+
   async function captureSample() {
     const video = videoRef.current;
     if (!video || !engine || samples.length >= SAMPLE_STEPS.length) return;
@@ -362,7 +379,17 @@ export default function FacialPage() {
     try {
       let box = null;
       const faces = engine.detectFaces(video);
-      if (faces !== null) {
+      if (faces === null) {
+        // Sem detector o recorte sai desalinhado e o terminal recusa
+        // a pessoa cadastrada (aconteceu em 18/12/2026). Recusar a
+        // amostra aqui, com caminho de retry, é o comportamento
+        // honesto — nunca gravar template que não reconhece.
+        setCaptureError(
+          'O detector automático de rosto não carregou, e sem ele o cadastro não reconhece no terminal. Toque em “Tentar carregar o detector de novo” e capture com boa luz, rosto bem perto da câmera.',
+        );
+        return;
+      }
+      {
         if (faces.length === 0) {
           setCaptureError(
             'Nenhum rosto encontrado. Fique de frente para a câmera, com boa luz, e tente de novo.',
@@ -457,7 +484,7 @@ export default function FacialPage() {
         ? await createOwnerFacialEnrollment(token, ownerOrgId, body)
         : await createFacialEnrollment(token, body);
       setSubmitNotice(
-        `Rosto de ${created.displayName} cadastrado. O terminal da entrada passa a reconhecê-lo na próxima sincronização.`,
+        `Rosto de ${created.displayName} cadastrado. No terminal da entrada, sincronize antes de testar (Admin + PIN → Sincronizar) — sem sincronizar ele continua com o cadastro antigo e recusa.`,
       );
       resetCapture();
       stopCamera();
@@ -712,11 +739,21 @@ export default function FacialPage() {
               </div>
             ) : null}
             {cameraOn && engine && engine.detector === null ? (
-              <div className="alert alert-info" role="status">
+              <div className="alert alert-error" role="alert">
                 O detector automático de rosto não carregou neste
-                navegador. Alinhe o rosto bem no centro da oval em cada
-                amostra — funciona, mas o recorte é menos preciso e o
-                reconhecimento no terminal pode ficar mais fraco.
+                navegador, e sem ele o cadastro não reconhece no
+                terminal. Verifique a conexão e tente carregar de novo
+                antes de capturar.{' '}
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void retryDetector()}
+                  disabled={captureBusy}
+                >
+                  {captureBusy
+                    ? 'Carregando detector…'
+                    : 'Tentar carregar o detector de novo'}
+                </button>
               </div>
             ) : null}
 

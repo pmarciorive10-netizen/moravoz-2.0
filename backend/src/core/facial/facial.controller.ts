@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   Param,
   Post,
@@ -108,7 +109,11 @@ export class FacialController {
     );
   }
 
+  // Templates decifrados e estado de revogação: nunca cachear — um
+  // pacote velho faria o terminal recusar quem acabou de recadastrar
+  // (ou aceitar quem foi revogado).
   @Get('terminal/sync')
+  @Header('Cache-Control', 'no-store')
   async terminalSync(
     @Req() request: AuthenticatedRequest,
   ): Promise<FacialTerminalSyncView> {
