@@ -405,9 +405,23 @@ export default function ImovelDetailPage() {
   // imóvel); na residência / casa de temporada, a unidade é a única.
   const [editAdminEmail, setEditAdminEmail] = useState('');
   const [editAdminName, setEditAdminName] = useState('');
+  // Começa com uma linha de morador visível: sem isto, quem abre a
+  // edição só vê os campos do administrador e o rótulo "Moradores
+  // novos", sem campo para preencher (reclamação de 2026-12-18).
   const [editResidents, setEditResidents] = useState<
     { email: string; name: string; unitId: string }[]
-  >([]);
+  >([{ email: '', name: '', unitId: '' }]);
+  // Retorno junto ao formulário de edição / de convite: o aviso do
+  // topo fica longe demais numa página longa no celular — salvar e
+  // não ver nada acontecer parecia "não adicionou".
+  const [editFeedback, setEditFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [inviteFeedback, setInviteFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Formulário de novo módulo.
   const [devName, setDevName] = useState('');
@@ -644,10 +658,15 @@ export default function ImovelDetailPage() {
       editResidents.some((r) => r.email.trim() !== '' && r.unitId === '')
     ) {
       setError('Indique a unidade de cada morador novo.');
+      setEditFeedback({
+        ok: false,
+        text: 'Indique a unidade de cada morador novo.',
+      });
       return;
     }
     setError(null);
     setNotice(null);
+    setEditFeedback(null);
     setSavingEdit(true);
     try {
       const updated = await updateOrganization(token, org.id, {
@@ -689,7 +708,7 @@ export default function ImovelDetailPage() {
         setInvitations((current) => [...created, ...current]);
         setEditAdminEmail('');
         setEditAdminName('');
-        setEditResidents([]);
+        setEditResidents([{ email: '', name: '', unitId: '' }]);
         // As unidades podem ter sido criadas automaticamente (morador
         // novo de condomínio sem unidade registada) — recarregar.
         try {
@@ -715,16 +734,30 @@ export default function ImovelDetailPage() {
         if (manual.length > 0) {
           parts.push('compartilhe os links abaixo — o email não foi enviado');
         }
-        setNotice(`Dados do imóvel atualizados. ${parts.join('; ')}.`);
+        const text = `Dados do imóvel atualizados. ${parts.join('; ')}.`;
+        setNotice(text);
+        setEditFeedback({ ok: true, text });
       } else if (skipped.length > 0) {
-        setNotice(
-          'Dados do imóvel atualizados. Os emails indicados já tinham convite ou já eram membros — nenhum convite novo.',
-        );
+        const text =
+          'Dados do imóvel atualizados. Os emails indicados já tinham convite ou já eram membros — nenhum convite novo.';
+        setNotice(text);
+        setEditFeedback({ ok: false, text });
       } else {
         setNotice('Dados do imóvel atualizados.');
+        setEditFeedback({ ok: true, text: 'Dados do imóvel atualizados.' });
+      }
+      // Moradores/convites novos têm de aparecer já na lista de
+      // membros e na contagem, sem recarregar a página.
+      try {
+        setMembers(await listOrganizationMembers(token, org.id));
+        setMembersError(null);
+      } catch {
+        // A lista atual fica como está; o convite já foi criado.
       }
     } catch (err: unknown) {
-      setError(apiErrorMessage(err, 'Não foi possível atualizar o imóvel.'));
+      const text = apiErrorMessage(err, 'Não foi possível atualizar o imóvel.');
+      setError(text);
+      setEditFeedback({ ok: false, text });
     } finally {
       setSavingEdit(false);
     }
@@ -1071,6 +1104,7 @@ export default function ImovelDetailPage() {
     if (!token || !org) return;
     setError(null);
     setNotice(null);
+    setInviteFeedback(null);
     setRevealedInvitations([]);
     setSavingInvitation(true);
     try {
@@ -1089,16 +1123,29 @@ export default function ImovelDetailPage() {
       setInvName('');
       setInvEmail('');
       setInvUnitId('');
+      try {
+        setMembers(await listOrganizationMembers(token, org.id));
+        setMembersError(null);
+      } catch {
+        // A lista atual fica como está; o convite já foi criado.
+      }
       if (created.emailSent) {
-        setNotice(`Convite enviado por email para ${created.email}.`);
+        const text = `Convite enviado por email para ${created.email}.`;
+        setNotice(text);
+        setInviteFeedback({ ok: true, text });
       } else {
         // Sem serviço de email configurado, o link é a única via: mostra-se
         // uma vez, nesta sessão, para partilhar manualmente.
         setRevealedInvitations([created]);
-        setNotice('Convite criado. O email não foi enviado — compartilhe o link abaixo.');
+        const text =
+          'Convite criado. O email não foi enviado — compartilhe o link abaixo.';
+        setNotice(text);
+        setInviteFeedback({ ok: true, text });
       }
     } catch (err: unknown) {
-      setError(apiErrorMessage(err, 'Não foi possível criar o convite.'));
+      const text = apiErrorMessage(err, 'Não foi possível criar o convite.');
+      setError(text);
+      setInviteFeedback({ ok: false, text });
     } finally {
       setSavingInvitation(false);
     }
@@ -1709,7 +1756,7 @@ export default function ImovelDetailPage() {
               }
               disabled={savingEdit}
             >
-              + Adicionar{' '}
+              + Adicionar outro{' '}
               {org?.type === 'seasonal_house' ? 'gestor' : 'morador'}
             </button>
             <p className="owner-hint" style={{ marginTop: 8 }}>
@@ -1719,6 +1766,15 @@ export default function ImovelDetailPage() {
           </div>
         </div>
 
+        {editFeedback ? (
+          <div
+            className={`owner-alert ${editFeedback.ok ? 'owner-alert-info' : 'owner-alert-error'}`}
+            role={editFeedback.ok ? 'status' : 'alert'}
+            style={{ marginTop: 16 }}
+          >
+            {editFeedback.text}
+          </div>
+        ) : null}
         <div className="owner-form-actions">
           <button
             type="button"
@@ -2279,6 +2335,15 @@ export default function ImovelDetailPage() {
             </div>
           )}
         </div>
+        {inviteFeedback ? (
+          <div
+            className={`owner-alert ${inviteFeedback.ok ? 'owner-alert-info' : 'owner-alert-error'}`}
+            role={inviteFeedback.ok ? 'status' : 'alert'}
+            style={{ marginTop: 16 }}
+          >
+            {inviteFeedback.text}
+          </div>
+        ) : null}
         <div className="owner-form-actions">
           <button
             type="submit"
